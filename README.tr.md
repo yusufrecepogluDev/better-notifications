@@ -22,10 +22,21 @@ Windows, oyun oynarken bildirimlerini gizler. Better Notifications onları oyunu
 
 - **Oyundan çıkmazsın.** Oyun odağını kaybetmez, nişan alırken yaptığın tıklamalar kartın içinden geçer.
 - **Tek tıkla sohbet açılır.** İmlecin görünürken karta tıklarsan o mesaj açılır.
+- **Aramalar hemen belli olur.** Kart dar ve uzun olur, ekranın kenarları çalma bitene kadar yanıp söner.
 - **İzleyenler görmez.** Kart yayında ve kayıtta çıkmaz. İstersen bunu değiştirebilirsin.
 - **Kimin geçeceğini sen seçersin.** Her uygulamayı, siteyi, kişiyi ve grubu ayrı ayrı açıp kapatabilirsin.
 - **Kullandığın uygulamalarla çalışır.** WhatsApp, Discord, Telegram, tarayıcılar ve Windows bildirimi gönderen her şey.
 - **Hafiftir.** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez.
+
+## Oyun içinde
+
+![Counter-Strike 2 içinde arama: altta dar bir kart, parlayan ekran kenarları](assets/game-call-tr.jpg)
+
+| Counter-Strike 2 içinde mesaj | Battlefield 6 içinde arama |
+|---|---|
+| ![Üstte Discord mesaj kartı](assets/game-message-tr.jpg) | ![Sağ üst köşede arama kartı](assets/game-corner-tr.jpg) |
+
+Kart ve efekt ekran görüntüsünde çıkmaz, bu yüzden uygulama onları bu oyun görüntülerinin üstüne çizdi. Oyuncu adları bulanıklaştırıldı, yazan kişi uydurma.
 
 ## İndir ve başlat
 
@@ -72,4 +83,4 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 Uygulama 15 dil konuşur ve her dil tek bir metin dosyasıdır. Düzeltmek ya da yeni dil eklemek için bkz. [CONTRIBUTING.md](CONTRIBUTING.md) (İngilizce).
 
-[MIT lisansı](LICENSE). WhatsApp, Discord ya da burada adı geçen başka bir uygulamayla bağlantısı yoktur.
+[MIT lisansı](LICENSE). WhatsApp, Discord ya da burada adı geçen başka bir uygulama veya oyunla bağlantısı yoktur. Oyun görüntüleri sahiplerine aittir, lisansa dahil değildir.

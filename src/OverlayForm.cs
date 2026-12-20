@@ -18,6 +18,7 @@ namespace BetterNotifications
     {
         enum Mode { Hidden, In, Hold, Out }
         const float InSec = 0.5f, OutSec = 0.65f;
+        const double MaxRing = 60;      // seconds, in case an app leaves its notification behind after a call
 
         Settings cfg, baseCfg;        // cfg differs from baseCfg only while a test card is up
         Mode mode = Mode.Hidden;
@@ -34,6 +35,28 @@ namespace BetterNotifications
         Face face;
         bool armed;            // the cursor has been off the card since it came up, see CanClick
         DateTime shownAt, hoverStart;
+
+        /// <summary>The card of a call has left: it ended, was clicked, or rang for too long.</summary>
+        public event Action CallOver;
+
+        /// <summary>A call is ringing and its card is up.</summary>
+        public bool Ringing { get { return toast.Ringing && (mode == Mode.In || mode == Mode.Hold); } }
+
+        /// <summary>The call with this number stopped ringing.</summary>
+        public void EndCall(uint id)
+        {
+            if (!Ringing || toast.Id != id) return;
+            GoAway();
+            anim.Start();
+        }
+
+        void GoAway()
+        {
+            bool call = Ringing;
+            Clickable = false;
+            Begin(Mode.Out);
+            var h = CallOver; if (call && h != null) h();
+        }
 
         /// <summary>The card was clicked. It is already on its way out.</summary>
         public event Action<Toast> Clicked;
@@ -228,8 +251,9 @@ namespace BetterNotifications
                 case Mode.Hold:
                     Hover();
                     // Stays while the cursor is on it, but not for ever: it may just be parked there
-                    if (Clickable && (DateTime.Now - hoverStart).TotalSeconds < 10 && t > cfg.Seconds - 1.5) { phaseStart = DateTime.Now.AddSeconds(1.5 - cfg.Seconds); t = 0; }
-                    if (t >= cfg.Seconds) { Clickable = false; Begin(Mode.Out); return; }
+                    if (toast.Ringing) { if (t >= MaxRing) { GoAway(); return; } }
+                    else if (Clickable && (DateTime.Now - hoverStart).TotalSeconds < 10 && t > cfg.Seconds - 1.5) { phaseStart = DateTime.Now.AddSeconds(1.5 - cfg.Seconds); t = 0; }
+                    if (!toast.Ringing && t >= cfg.Seconds) { GoAway(); return; }
                     if (cfg.Style == CardStyle.Glass && backdrop == null && GlassIsOld) RenderCard(1, 1);
                     return;
                 case Mode.Out:
@@ -273,8 +297,7 @@ namespace BetterNotifications
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left || mode != Mode.Hold || !Clickable || !cardRect.Contains(PointToScreen(e.Location))) return;
             var t = toast;
-            Clickable = false;
-            Begin(Mode.Out);
+            GoAway();
             var h = Clicked; if (h != null) h(t);
         }
 
@@ -319,7 +342,8 @@ namespace BetterNotifications
                 return;
             }
             head = t.Title;
-            if (call) line = Lang.T("card.call");
+            if (t.Ringing || (call && t.Body.Length == 0)) line = Lang.T("card.call");
+            else if (call) line = t.Body.Replace('\n', ' ');         // a missed call says so itself
             else if (content == CardContent.Message && t.Body.Length > 0)
                 line = (t.Sender.Length > 0 ? t.Sender + ": " : "") + t.Body.Replace('\n', ' ');
             else if (t.Kind == ToastKind.Other) line = Lang.T("card.new");
@@ -364,6 +388,7 @@ namespace BetterNotifications
         sealed class Face : IDisposable
         {
             public Toast Toast; public Settings Cfg; public Bitmap Avatar; public bool Names, Hover; public float Scale;
+            public float Radius;
             public Rectangle Card;              // inside the picture, which also has room for the shadow
             public Dib Frame, Back;             // what is shown; what is behind the card
             public Bitmap Picture, Behind;      // the same memory, for GDI+
@@ -405,13 +430,20 @@ namespace BetterNotifications
             using (var fLine = new Font("Segoe UI", 15f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
             using (var fSource = new Font("Segoe UI", 12.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
             {
-                int pad = S(14), pic = S(50), gap = S(14), maxText = S(350);
-                float srcW = showSource ? TextRun.Measure(toast.Source, fSource) + S(18) : 0;
+                // A ringing call gets a card of its own shape: slim and tall, with everything on one middle line
+                bool tall = toast.Ringing;
+                int pad = S(tall ? 18 : 14), pic = S(tall ? 84 : 50), gap = S(14), maxText = S(tall ? 190 : 350);
+                float srcW = showSource && !tall ? TextRun.Measure(toast.Source, fSource) + S(18) : 0;
                 var headRun = TextRun.Make(head, fHead, 600, Color.White, maxText - srcW, scale);
                 var lineRun = TextRun.Make(line, fLine, 400, Color.FromArgb(240, 255, 255, 255), maxText, scale);
                 int W = Math.Max(S(290), (int)(pad + pic + gap + Math.Max(headRun.Width + srcW, lineRun.Width) + S(20)));
                 int H = pic + pad * 2, sh = S(22);
-                float radius = S(16);
+                float radius = f.Radius = S(tall ? 28 : 16);
+                if (tall)
+                {
+                    W = Math.Max(S(176), (int)Math.Max(headRun.Width, lineRun.Width) + pad * 2);
+                    H = S(showSource ? 226 : 202);
+                }
 
                 f.Card = new Rectangle(sh, sh, W, H);
                 f.Frame = new Dib(W + sh * 2, H + sh * 2);
@@ -442,15 +474,28 @@ namespace BetterNotifications
                         else using (var pen = new Pen(Color.FromArgb(45, 255, 255, 255), Math.Max(1f, scale))) g.DrawPath(pen, path);
                     }
 
-                    var av = new RectangleF(card.X + pad, card.Y + pad, pic, pic);
+                    var av = new RectangleF(tall ? card.X + (W - pic) / 2f : card.X + pad, card.Y + (tall ? S(24) : pad), pic, pic);
+                    int mark = S(tall ? 30 : 22), over = S(tall ? 25 : 18);
                     var icon = toast.AppId.Length > 0 ? AppCatalog.IconOf(toast.AppId) : null;
                     if (!names && icon != null) g.DrawImage(icon, av);
                     else
                     {
                         Avatars.Draw(g, av, names ? avatar : null, names ? head : toast.Source);
-                        if (icon != null) g.DrawImage(icon, av.Right - S(18), av.Bottom - S(18), S(22), S(22));
+                        if (icon != null) g.DrawImage(icon, av.Right - over, av.Bottom - over, mark, mark);
                     }
 
+                    if (tall)
+                    {
+                        float mid = card.X + W / 2f;
+                        headRun.Draw(g, mid - headRun.Width / 2, card.Y + S(124));
+                        lineRun.Draw(g, mid - lineRun.Width / 2, card.Y + S(152));
+                        if (showSource)
+                        {
+                            var src = TextRun.Make(toast.Source, fSource, 400, Color.FromArgb(215, 255, 255, 255), maxText, 0);
+                            src.Draw(g, mid - src.Width / 2, card.Y + S(186));
+                        }
+                        return f;
+                    }
                     float tx = av.Right + gap;
                     headRun.Draw(g, tx, card.Y + S(15));
                     lineRun.Draw(g, tx, card.Y + S(40));
@@ -466,7 +511,7 @@ namespace BetterNotifications
         {
             lastGlass = DateTime.Now;
             GrabBehind(f, screenDc);
-            float radius = S(16);
+            float radius = f.Radius;
             using (var g = Smooth(f.Picture))
             using (var path = Round(f.Card, radius))
             using (var glass = Glass.Make(f.Behind, radius, scale, ref tint))

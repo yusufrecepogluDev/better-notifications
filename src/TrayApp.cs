@@ -27,6 +27,8 @@ namespace BetterNotifications
         int pending;
         string lastKey = "";
         DateTime lastTime;
+        Toast waiting;         // the newest message that came while a call was ringing
+        readonly Timer testCall = new Timer { Interval = 8000 }, afterCall = new Timer { Interval = 800 };
 
         public TrayApp(bool firstRun)
         {
@@ -52,6 +54,16 @@ namespace BetterNotifications
             watcher = new NotificationWatcher(Settings.Clone());
             watcher.Arrived += t => OnUi(() => Show(t));
             overlay.Clicked += t => Opener.Open(t, ok => { if (ok && t.Id != 0) watcher.Remove(t.Id); });
+            watcher.Gone += id => OnUi(() => overlay.EndCall(id));
+            overlay.CallOver += CallOver;
+            afterCall.Tick += delegate      // by now the call's card has left
+            {
+                afterCall.Stop();
+                var t = waiting;
+                waiting = null;
+                if (t != null && !paused && !overlay.Ringing) Alert(t, null);
+            };
+            testCall.Tick += delegate { testCall.Stop(); overlay.EndCall(0); };
             watcher.PendingChanged += n => OnUi(() => { pending = n; UpdateBadge(); Status(); });
             watcher.StateChanged += s => OnUi(OnState);
             watcher.SourceSeen += (id, name, host) => OnUi(() => Learn(id, name, host));
@@ -85,7 +97,16 @@ namespace BetterNotifications
             string key = t.CountKey + "\u0001" + t.Body;
             if (key == lastKey && (DateTime.Now - lastTime).TotalSeconds < 3) return;
             lastKey = key; lastTime = DateTime.Now;
+            // A message does not push a ringing call aside, it follows when the call is over
+            if (overlay.Ringing && !t.Ringing) { waiting = t; return; }
             Alert(t, null);
+        }
+
+        void CallOver()
+        {
+            testCall.Stop();
+            haze.Finish();
+            if (waiting != null) afterCall.Start();
         }
 
         void UpdateBadge()
@@ -101,7 +122,8 @@ namespace BetterNotifications
             var s = test ?? Settings;
             bool exclusive = Native.IsExclusiveFullscreen();
             // Effect first, so the card ends up on top of it
-            if (s.Edge > 0 && t.Alert == AlertLevel.Full) PlayEdge(s.Edge);
+            if (s.Edge > 0 && t.Alert == AlertLevel.Full) PlayEdge(s.Edge, t.Ringing);
+            else if (t.Ringing) haze.Finish();      // of a call before this one
             var pic = t.AppId.Length > 0 ? Avatars.GetNow(t) : null;
             overlay.ShowToast(t, pic, test);
             if (s.Content != CardContent.AppOnly && Avatars.NeedsDownload(t))
@@ -110,11 +132,11 @@ namespace BetterNotifications
             if (t.Alert != AlertLevel.CardOnly || exclusive) Chime.Play(s, exclusive);
         }
 
-        void PlayEdge(int edge)
+        void PlayEdge(int edge, bool repeat)
         {
             IntPtr fg = Native.GetForegroundWindow();
             var scr = fg != IntPtr.Zero ? Screen.FromHandle(fg) : Screen.PrimaryScreen;
-            haze.Play(scr.Bounds, Native.DpiScaleForWindow(fg != IntPtr.Zero ? fg : overlay.Handle), edge - 1);
+            haze.Play(scr.Bounds, Native.DpiScaleForWindow(fg != IntPtr.Zero ? fg : overlay.Handle), edge - 1, repeat);
         }
 
         public static Toast SampleToast()
@@ -122,7 +144,15 @@ namespace BetterNotifications
             return new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Kind = ToastKind.Direct, Title = Lang.T("sample.name"), Body = Lang.T("sample.body"), Count = 2 };
         }
 
-        public void Test() { Alert(SampleToast(), Settings.Clone()); }
+        /// <summary>A pretend call that rings for a few seconds.</summary>
+        void TestCall()
+        {
+            if (overlay.Ringing) return;
+            Alert(new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Kind = ToastKind.Call, Ringing = true, Title = Lang.T("sample.name") }, Settings.Clone());
+            testCall.Start();
+        }
+
+        public void Test() { if (overlay.Ringing) return; Alert(SampleToast(), Settings.Clone()); }
 
         // ------------------------------------------------------------------ settings
 
@@ -227,7 +257,7 @@ namespace BetterNotifications
         public void TogglePause()
         {
             paused = !paused;
-            if (paused) overlay.HideNow(); else UpdateBadge();
+            if (paused) { testCall.Stop(); waiting = null; haze.Stop(); overlay.HideNow(); } else UpdateBadge();
             Status();
         }
 
@@ -240,6 +270,7 @@ namespace BetterNotifications
             m.Add(new ToolStripSeparator());
             m.Add(Lang.T("tray.settings"), null, delegate { OpenSettings(); });
             m.Add(Lang.T("tray.test"), null, delegate { Test(); });
+            m.Add(Lang.T("tray.testcall"), null, delegate { TestCall(); });
             m.Add(Lang.T(paused ? "tray.resume" : "tray.pause"), null, delegate { TogglePause(); });
             if (pending > 0) m.Add(Lang.T("tray.clear"), null, delegate { watcher.DismissAll(); });
             if (watcher != null && watcher.State == WatcherState.NoPermission) m.Add(Lang.T("tray.permission"), null, delegate { OpenPermission(); });
@@ -262,6 +293,8 @@ namespace BetterNotifications
             if (saveTimer.Enabled) { saveTimer.Stop(); Settings.Save(); }
             Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
             badgeTimer.Stop();
+            testCall.Dispose();
+            afterCall.Dispose();
             watcher.Stop();
             tray.Visible = false;
             tray.Dispose();

@@ -18,6 +18,7 @@ namespace BetterNotifications
     class NotificationWatcher
     {
         public event Action<Toast> Arrived;
+        public event Action<uint> Gone;             // a call that stopped ringing
         public event Action<int> PendingChanged;
         public event Action<WatcherState> StateChanged;
         public event Action<string, string, string> SourceSeen;   // app id, app name, web site
@@ -153,7 +154,14 @@ namespace BetterNotifications
             lock (gate)
             {
                 // Apps remove their own notification once you have read the message
-                foreach (var id in present.Keys.Where(x => !ids.Contains(x)).ToList()) { present.Remove(id); dismissed.Remove(id); }
+                foreach (var id in present.Keys.Where(x => !ids.Contains(x)).ToList())
+                {
+                    bool rang = present[id].Ringing;
+                    present.Remove(id); dismissed.Remove(id);
+                    if (!rang) continue;
+                    Log.Write("Call " + id + " is over");
+                    var h = Gone; if (h != null) h(id);
+                }
 
                 foreach (var t in fresh.OrderBy(x => x.Id))
                 {

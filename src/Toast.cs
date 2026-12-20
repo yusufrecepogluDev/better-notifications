@@ -23,6 +23,7 @@ namespace BetterNotifications
         public string Launch = "";      // what the app wants back when the notification is clicked
         public bool Protocol;           // Launch is a link
         public string Tag = "", Group = "";
+        public bool Ringing;            // a call that has not been answered yet
         public bool Skip;               // not worth an alert (e.g. "call answered on another device")
         public double AgeSeconds;
         public int Count = 1;           // unread from the same source
@@ -98,7 +99,8 @@ namespace BetterNotifications
                 ReadWhatsApp(t, launch, actions, scenario, tag ?? "");
             else if (AppCatalog.IsDiscord(t.AppId) || AppCatalog.SiteName(t.Host) == "Discord")
                 ReadDiscord(t);
-            else if (scenario == "incomingCall") t.Kind = ToastKind.Call;
+            if (scenario == "incomingCall") t.Kind = ToastKind.Call;
+            t.Ringing = t.Kind == ToastKind.Call && !t.Skip && (scenario == "incomingCall" || t.Tag.IndexOf("Incoming", StringComparison.OrdinalIgnoreCase) >= 0);
             return t;
         }
 

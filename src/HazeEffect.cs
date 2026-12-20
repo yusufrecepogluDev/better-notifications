@@ -7,7 +7,8 @@ using System.Windows.Forms;
 namespace BetterNotifications
 {
     /// <summary>
-    /// Edge effect: one to two seconds of heat shimmer moving in from all four screen edges.
+    /// Edge effect: one to two seconds of heat shimmer moving in from all four screen edges. During a call it comes back
+    /// in pulses until the call is over.
     ///
     /// It is real refraction: the edge strips are captured (BitBlt), bent by a wave function and
     /// drawn again. The windows are excluded from capture (WDA_EXCLUDEFROMCAPTURE), so
@@ -18,6 +19,8 @@ namespace BetterNotifications
     class HazeEffect : IDisposable
     {
         const float DurationSec = 1.6f;
+        const int FrameMs = 30;       // about 30 fps: smooth without taking CPU/GPU from the game
+        const int RestMs = 450;       // between two pulses; nothing is read or drawn then
 
         readonly EdgeWindow[] edges = new EdgeWindow[4];
         readonly Timer timer = new Timer();
@@ -28,23 +31,40 @@ namespace BetterNotifications
         float scale = 1f, amp, glow;
         int depthX, depthY;
         float[] rowA, rowB, colA, colB, curtain, hue, ray, vprof;
-        bool running;
+        bool running, again;
+        double before;     // length of the pulses so far, so the waves do not start the same way each time
 
         public bool Supported { get; private set; }
 
         public HazeEffect()
         {
-            timer.Interval = 30; // about 30 fps: smooth without taking CPU/GPU from the game
+            timer.Interval = FrameMs;
             timer.Tick += delegate { Tick(); };
             for (int i = 0; i < 4; i++) { edges[i] = new EdgeWindow(); var h = edges[i].Handle; }
             Supported = OverlayForm.CaptureSupported && edges[0].Excluded;
             if (!Supported) Log.Write("Edge effect off: this Windows version cannot exclude windows from capture.");
         }
 
+        /// <summary>No more pulses. The one on the screen fades out by itself.</summary>
+        public void Finish() { again = false; }
+
         /// <param name="strength">0 light, 1 medium, 2 strong</param>
-        public void Play(Rectangle monitor, float dpiScale, int strength)
+        /// <param name="repeat">keep pulsing until Finish or Stop</param>
+        public void Play(Rectangle monitor, float dpiScale, int strength, bool repeat = false)
         {
             if (!Supported) return;
+            SetUp(monitor, dpiScale, strength);
+            running = true;
+            again = repeat;
+            before = 0;
+            clock.Restart();
+            Tick();
+            for (int i = 0; i < 4; i++) edges[i].ShowNoActivate();
+            timer.Start();
+        }
+
+        void SetUp(Rectangle monitor, float dpiScale, int strength)
+        {
             Stop();
             mon = monitor;
             scale = Math.Max(1f, dpiScale);
@@ -67,17 +87,13 @@ namespace BetterNotifications
             margin = (int)Math.Ceiling(amp * 2.4f) + 2;
             turn = 0;
             for (int i = 0; i < 4; i++) edges[i].Prepare(rects[i], mon);
-
-            running = true;
-            clock.Restart();
-            Tick();
-            for (int i = 0; i < 4; i++) edges[i].ShowNoActivate();
-            timer.Start();
         }
 
         public void Stop()
         {
             timer.Stop();
+            timer.Interval = FrameMs;
+            again = false;
             if (!running) return;
             running = false;
             Release();
@@ -93,14 +109,29 @@ namespace BetterNotifications
         {
             if (!running) return;
             double el = clock.Elapsed.TotalSeconds;
-            if (el >= DurationSec) { Stop(); return; }
+            if (timer.Interval == RestMs)       // the rest is over
+            {
+                if (!again) { Stop(); return; }
+                timer.Interval = FrameMs;
+                before += el;
+                clock.Restart();
+                foreach (var e in edges) e.ShowNoActivate();      // on top again, whatever came up meanwhile
+                el = 0;
+            }
+            else if (el >= DurationSec)
+            {
+                if (!again) { Stop(); return; }
+                RenderAt(DurationSec, true);        // fully clear
+                timer.Interval = RestMs;
+                return;
+            }
             RenderAt(el, true);
         }
 
         void RenderAt(double el, bool present)
         {
             float t = (float)(el / DurationSec);
-            float tau = (float)el;
+            float tau = (float)(before + el);
             float k = 1f / scale;
 
             var f = new HazeFrame();
@@ -146,7 +177,7 @@ namespace BetterNotifications
             {
                 // Reading the screen makes the graphics card wait, which the game feels. So after the first frame only two
                 // of the four strips are read at a time; the waves still move in every frame.
-                for (int i = 0; i < 4; i++)
+                for (int i = 0; i < 4 && present; i++)
                 {
                     if (turn > 0 && i / 2 != turn % 2) continue;
                     var c = Rectangle.Inflate(edges[i].Rect, margin, margin);
@@ -162,33 +193,16 @@ namespace BetterNotifications
 
         }
 
-        /// <summary>Developer tool: writes one moment of the effect, over a screenshot, to a PNG.
+        /// <summary>Developer tool: draws one moment of the effect onto a picture. Nothing appears on the screen.
         /// (The real effect is excluded from capture, so a normal screenshot does not show it.)</summary>
-        public void DebugSnapshot(Rectangle monitor, float dpiScale, int strength, double atSec, string path)
+        public void Compose(Bitmap scene, float dpiScale, int strength, double atSec)
         {
-            Play(monitor, dpiScale, strength);
-            timer.Stop();
+            SetUp(new Rectangle(0, 0, scene.Width, scene.Height), dpiScale, strength);
+            using (var b = new Bitmap(screen.W, screen.H, screen.W * 4, System.Drawing.Imaging.PixelFormat.Format32bppRgb, screen.Bits))
+            using (var g = Graphics.FromImage(b)) g.DrawImage(scene, 0, 0, scene.Width, scene.Height);
             RenderAt(atSec, false);
-            using (var bmp = new Bitmap(mon.Width, mon.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
-            {
-                using (var g = Graphics.FromImage(bmp))
-                {
-                    g.CopyFromScreen(mon.Location, Point.Empty, mon.Size);
-                    foreach (var e in edges) e.DrawTo(g, mon.Location);
-                }
-                bmp.Save(path);
-            }
-            Stop();
-        }
-
-        /// <summary>Developer tool: draws one moment of the effect onto a given screenshot.</summary>
-        public void DebugCompose(Graphics g, Rectangle monitor, float dpiScale, int strength, double atSec)
-        {
-            Play(monitor, dpiScale, strength);
-            timer.Stop();
-            RenderAt(atSec, false);
-            foreach (var e in edges) e.DrawTo(g, mon.Location);
-            Stop();
+            using (var g = Graphics.FromImage(scene)) foreach (var e in edges) e.DrawTo(g, Point.Empty);
+            Release();
         }
 
         static float Smooth(float e0, float e1, float x)

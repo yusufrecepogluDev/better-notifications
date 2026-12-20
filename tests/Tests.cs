@@ -57,6 +57,14 @@ namespace BetterNotifications
             string call = "<toast launch=\"todo\" scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>Deniz</text><text>Voice call</text></binding></visual></toast>";
             Eq(ToastKind.Call, P(WA, call).Kind, "call by scenario");
             Eq(ToastKind.Call, P(WA, call.Replace(" scenario=\"incomingCall\"", ""), "VoipToast.Incoming").Kind, "call by tag");
+            Eq(true, P(WA, call).Ringing, "an incoming call rings");
+            Eq(true, P("com.squirrel.Discord.Discord", call).Ringing, "so does one from another app");
+            Eq(false, P(WA, call, "VoipToast.AcceptedElsewhere").Ringing, "a call answered elsewhere does not ring");
+            var missed = P(WA, call.Replace(" scenario=\"incomingCall\"", "").Replace("Voice call", "Missed voice call"), "VoipToast.Missed");
+            Eq("Call False", missed.Kind + " " + missed.Ringing, "a missed call does not ring");
+            string head, line;
+            OverlayForm.CardText(missed, CardContent.Sender, true, out head, out line);
+            Eq("Deniz|Missed voice call", head + "|" + line, "a missed call is not shown as an incoming one");
             Eq(true, P(WA, call, "VoipToast.AcceptedElsewhere").Skip, "answered elsewhere is skipped");
 
             t = ToastParser.Parse(1, WA, "WhatsApp", null, null, new[] { "Deniz", "hi" });
@@ -264,7 +272,7 @@ namespace BetterNotifications
                 for (int i = 0; i < 220; i++)
                 {
                     if (i == 20) { GC.Collect(); GC.WaitForPendingFinalizers(); me.Refresh(); start = GetGuiResources(me.Handle, 0); memory = me.PrivateMemorySize64; }
-                    o.DrawForScreenshot(g, new Rectangle(0, 0, 900, 300), new Toast { AppName = "WhatsApp", Kind = ToastKind.Direct, Title = "Ada " + i, Body = "x", Count = 1 }, new Bitmap(160, 160),
+                    o.DrawForScreenshot(g, new Rectangle(0, 0, 900, 300), new Toast { AppName = "WhatsApp", Kind = ToastKind.Direct, Ringing = i % 3 == 0, Title = "Ada " + i, Body = "x", Count = 1 }, new Bitmap(160, 160),
                         new Settings { Style = i % 2 == 0 ? CardStyle.Glass : CardStyle.Solid }, bmp);
                 }
                 GC.Collect(); GC.WaitForPendingFinalizers(); me.Refresh();

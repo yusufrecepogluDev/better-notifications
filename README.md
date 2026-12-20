@@ -22,10 +22,21 @@ Windows hides your notifications while you play a game. Better Notifications sho
 
 - **You stay in the game.** It keeps focus, and while you aim your clicks go straight through the card.
 - **One click opens the chat.** When your cursor is visible, click the card to open that message.
+- **Calls stand out.** The card turns slim and tall, and the edges of the screen keep pulsing until the call stops ringing.
 - **Your viewers do not see it.** The card is left out of streams and recordings. You can change that.
 - **You choose who gets through.** Every app, website, person and group can be switched on or off.
 - **It works with your apps.** WhatsApp, Discord, Telegram, browsers and anything else that sends Windows notifications.
 - **It is light.** It uses about 30 MB of memory in the background and almost no processor time.
+
+## In games
+
+![A call in Counter-Strike 2: a slim card at the bottom, with glowing screen edges](assets/game-call-en.jpg)
+
+| A message in Counter-Strike 2 | A call in Battlefield 6 |
+|---|---|
+| ![Discord message card at the top](assets/game-message-en.jpg) | ![Call card in the top right corner](assets/game-corner-en.jpg) |
+
+The card and the effect cannot be captured, so the app drew them onto these game screenshots. Player names are blurred, and the sender is made up.
 
 ## Download and start
 
@@ -72,4 +83,4 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 
 The app speaks 15 languages, and each one is a single text file. To fix or add one, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-[MIT license](LICENSE). Not affiliated with WhatsApp, Discord or any other app named here.
+[MIT license](LICENSE). Not affiliated with WhatsApp, Discord or any other app or game named here. The game screenshots belong to their owners and are not covered by the license.

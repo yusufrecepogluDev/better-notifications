@@ -10,8 +10,8 @@ using System.Windows.Media.Imaging;
 [assembly: AssemblyTitle("Better Notifications")]
 [assembly: AssemblyProduct("Better Notifications")]
 [assembly: AssemblyDescription("See your notifications while you are in a game")]
-[assembly: AssemblyVersion("1.0.1.0")]
-[assembly: AssemblyFileVersion("1.0.1.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyFileVersion("1.1.0.0")]
 // Without this the compiler targets .NET 4.0 and WPF turns off per-monitor scaling
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
@@ -62,6 +62,7 @@ namespace BetterNotifications
             string lang = a.Length > 2 ? a[2] : "en";
             Lang.Use(lang);
             if (a[0] == "--make-card") Card(a[1]);
+            if (a[0] == "--make-shot") { Shot(a[1], a[3], a[4] == "call", (CardPosition)int.Parse(a[5])); return; }
             if (a[0] == "--make-demo") { new System.Windows.Application().Run(new Ui.SettingsWindow(new DemoApp(a.Length > 3 ? a[3] : "auto"))); return; }   // to try the window without touching real settings
             if (a[0] == "--make-window") Window(a[1], a.Length > 3 ? a[3] : "apps", a.Length > 4 && a[4] != "-" ? a[4] : null, a.Length > 5 ? a[5] : "light", a.Length > 6 ? a[6] : "");
         }
@@ -94,7 +95,7 @@ namespace BetterNotifications
                 {
                     new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Kind = ToastKind.Direct, Title = Lang.T("sample.name"), Body = Lang.T("sample.body"), Count = 2 },
                     new Toast { AppId = "com.squirrel.Discord.Discord", AppName = "Discord", Kind = ToastKind.Group, Title = "#squad", Sender = "Mert", Body = Lang.T("sample.group") },
-                    new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Kind = ToastKind.Call, Title = Lang.T("sample.name") },
+                    new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Kind = ToastKind.Call, Ringing = true, Title = Lang.T("sample.name") },
                 };
                 var pos = new[] { CardPosition.Bottom, CardPosition.TopLeft, CardPosition.TopRight };
                 for (int i = 0; i < items.Length; i++)
@@ -104,6 +105,26 @@ namespace BetterNotifications
                         var c = s.Clone(); c.Position = pos[i]; c.Content = i == 1 ? CardContent.Message : CardContent.Sender;
                         o.DrawForScreenshot(g, new Rectangle(0, 0, W, H), items[i], null, c, scene);
                     }
+                bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
+        /// <summary>Puts the card and the edge effect on a real game screenshot: both are invisible to screen capture.</summary>
+        static void Shot(string path, string source, bool call, CardPosition where)
+        {
+            using (var file = Image.FromFile(source))
+            using (var bmp = new Bitmap(file))
+            using (var haze = new HazeEffect())
+            {
+                var s = Demo();
+                s.Position = where;
+                s.Content = CardContent.Message;
+                haze.Compose(bmp, 1.25f, s.Edge - 1, 0.65);
+                var t = call ? new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Kind = ToastKind.Call, Ringing = true, Title = Lang.T("sample.name") }
+                    : new Toast { AppId = "com.squirrel.Discord.Discord", AppName = "Discord", Kind = ToastKind.Group, Title = "#squad", Sender = "Mert", Body = Lang.T("sample.group") };
+                using (var scene = (Bitmap)bmp.Clone())
+                using (var g = Graphics.FromImage(bmp))
+                using (var o = new OverlayForm(s)) o.DrawForScreenshot(g, new Rectangle(0, 0, bmp.Width, bmp.Height), t, null, s, scene);
                 bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
             }
         }
