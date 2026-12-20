@@ -44,6 +44,7 @@ namespace BetterNotifications
     class Settings
     {
         public string Language = "auto";
+        public string Theme = "auto";    // settings window: auto, light, dark
         public bool OnlyInGame = false;
         public CardPosition Position = CardPosition.Bottom;
         public CardContent Content = CardContent.Sender;
@@ -134,6 +135,7 @@ namespace BetterNotifications
             switch (k.ToLowerInvariant())
             {
                 case "language": Language = v.Length > 0 ? v : "auto"; break;
+                case "theme": Theme = v.ToLowerInvariant() == "light" || v.ToLowerInvariant() == "dark" ? v.ToLowerInvariant() : "auto"; break;
                 case "onlyingame": OnlyInGame = Bool(v, OnlyInGame); break;
                 case "position": Position = Enum_(v, Position); break;
                 case "content": Content = Enum_(v, Content); break;
@@ -171,6 +173,7 @@ namespace BetterNotifications
             var sb = new StringBuilder();
             sb.AppendLine("# Better Notifications settings");
             sb.AppendLine("Language=" + Language);
+            sb.AppendLine("Theme=" + Theme);
             sb.AppendLine("OnlyInGame=" + B(OnlyInGame));
             sb.AppendLine("Position=" + Position);
             sb.AppendLine("Content=" + Content);

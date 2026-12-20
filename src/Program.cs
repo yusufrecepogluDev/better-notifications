@@ -53,7 +53,8 @@ namespace BetterNotifications
             string lang = a.Length > 2 ? a[2] : "en";
             Lang.Use(lang);
             if (a[0] == "--make-card") Card(a[1]);
-            if (a[0] == "--make-window") Window(a[1], a.Length > 3 ? a[3] : "apps", a.Length > 4 ? a[4] : null);
+            if (a[0] == "--make-demo") { new System.Windows.Application().Run(new Ui.SettingsWindow(new DemoApp(a.Length > 3 ? a[3] : "auto"))); return; }   // to try the window without touching real settings
+            if (a[0] == "--make-window") Window(a[1], a.Length > 3 ? a[3] : "apps", a.Length > 4 && a[4] != "-" ? a[4] : null, a.Length > 5 ? a[5] : "light");
         }
 
         static Settings Demo()
@@ -72,12 +73,13 @@ namespace BetterNotifications
             using (var bmp = new Bitmap(W, H))
             using (var g = Graphics.FromImage(bmp))
             {
-                // A quiet landscape, so the picture does not use any real game's art
-                g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
-                g.Clear(System.Drawing.Color.FromArgb(0x8F, 0xA7, 0xA6));
-                Hill(g, 0x6E8B8C, 0, 190, 170, 120, 330, 185, 520, 80, 700, 175, 900, 110, 1090, 190, 1280, 125);
-                Hill(g, 0x4E6C6D, 0, 260, 230, 205, 470, 255, 720, 210, 1000, 262, 1280, 215);
-                Hill(g, 0x355050, 0, 330, 300, 295, 640, 325, 980, 300, 1280, 322);
+                // Our own scene, so the picture does not use any real game's art
+                using (var scene0 = Image.FromStream(typeof(DevTools).Assembly.GetManifestResourceStream("scene.jpg")))
+                {
+                    float k = Math.Max((float)W / scene0.Width, (float)H / scene0.Height);
+                    g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic;
+                    g.DrawImage(scene0, (W - scene0.Width * k) / 2, (H - scene0.Height * k) / 2, scene0.Width * k, scene0.Height * k);
+                }
                 var s = Demo();
                 var items = new[]
                 {
@@ -97,17 +99,10 @@ namespace BetterNotifications
             }
         }
 
-        static void Hill(Graphics g, int rgb, params int[] xy)
-        {
-            var p = new System.Collections.Generic.List<System.Drawing.Point>();
-            for (int i = 0; i < xy.Length; i += 2) p.Add(new System.Drawing.Point(xy[i], xy[i + 1]));
-            p.Add(new System.Drawing.Point(1280, 420)); p.Add(new System.Drawing.Point(0, 420));
-            using (var b = new SolidBrush(System.Drawing.Color.FromArgb(255, rgb >> 16, rgb >> 8 & 255, rgb & 255))) g.FillPolygon(b, p.ToArray());
-        }
-
         class DemoApp : Ui.IApp
         {
             readonly Settings s = Demo();
+            public DemoApp(string theme) { s.Theme = theme; }
             public Settings Settings { get { return s; } }
             public bool Paused { get { return false; } }
             public WatcherState State { get { return WatcherState.Listening; } }
@@ -117,9 +112,9 @@ namespace BetterNotifications
             public event Action AppsChanged { add { } remove { } }
         }
 
-        static void Window(string path, string page, string open)
+        static void Window(string path, string page, string open, string theme)
         {
-            var w = new Ui.SettingsWindow(new DemoApp()) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000, Top = 0, ShowInTaskbar = false, ShowActivated = false };
+            var w = new Ui.SettingsWindow(new DemoApp(theme)) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000, Top = 0, ShowInTaskbar = false, ShowActivated = false };
             w.Show();
             w.ShowPage(page);
             if (open != null) w.OpenForScreenshot(open);

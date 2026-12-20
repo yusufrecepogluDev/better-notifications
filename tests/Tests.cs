@@ -153,7 +153,7 @@ namespace BetterNotifications
 
         static void Config()
         {
-            var s = new Settings { Position = CardPosition.TopLeft, Content = CardContent.Message, Edge = 0, Volume = 30, Seconds = 15, Sound = SoundKind.Drop, Language = "tr" };
+            var s = new Settings { Position = CardPosition.TopLeft, Content = CardContent.Message, Edge = 0, Volume = 30, Seconds = 15, Sound = SoundKind.Drop, Language = "tr", Theme = "dark" };
             s.Vip.AddRange(new[] { "Ayşe", "Can" });
             var r = Settings.DefaultRule("Chrome._crx_x=y", "A = B"); r.Sites["youtube.com"] = true; r.Group = false; r.Only.Add("Ali Veli"); r.Alert = AlertLevel.CardOnly;
             s.Apps[r.Id] = r;

@@ -267,7 +267,7 @@ namespace BetterNotifications
 
         class MenuColors : ProfessionalColorTable
         {
-            static readonly Color Back = Color.FromArgb(0x1B, 0x2A, 0x31), Line = Color.FromArgb(0x3A, 0x50, 0x59);
+            static readonly Color Back = Color.FromArgb(0x2A, 0x2A, 0x2D), Line = Color.FromArgb(0x47, 0x47, 0x4C);
             public override Color ToolStripDropDownBackground { get { return Back; } }
             public override Color MenuBorder { get { return Line; } }
             public override Color MenuItemBorder { get { return Line; } }
@@ -280,7 +280,7 @@ namespace BetterNotifications
     /// <summary>The app's mark: a screen frame with a notification dot sitting on its corner. Drawn in code at any size.</summary>
     static class Mark
     {
-        static readonly Color Ink = Color.FromArgb(0xE6, 0xEC, 0xEA), Amber = Color.FromArgb(0xFF, 0xC4, 0x4D), Petrol = Color.FromArgb(0x1F, 0x32, 0x3A);
+        static readonly Color Ink = Color.White, Red = Color.FromArgb(0xFF, 0x3B, 0x30), Blue = Color.FromArgb(0x0A, 0x7A, 0xFF), Grey = Color.FromArgb(0x5C, 0x5C, 0x62);
 
         public static Bitmap Draw(int size, bool tile, bool dot, bool dim)
         {
@@ -290,16 +290,16 @@ namespace BetterNotifications
                 g.SmoothingMode = SmoothingMode.AntiAlias;
                 float u = size / 32f;
                 if (tile)
-                    using (var p = Rounded(0, 0, size, size, 7 * u)) using (var br = new SolidBrush(Petrol)) g.FillPath(br, p);
+                    using (var p = Rounded(0, 0, size, size, 7 * u)) using (var br = new SolidBrush(dim ? Grey : Blue)) g.FillPath(br, p);
                 float k = tile ? 0.78f : 1f;
                 g.TranslateTransform(size / 2f, size / 2f); g.ScaleTransform(k, k); g.TranslateTransform(-size / 2f, -size / 2f);
-                using (var pen = new Pen(dim ? Color.FromArgb(150, 150, 150) : Ink, 3.4f * u) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
+                using (var pen = new Pen(dim ? Color.FromArgb(205, 205, 210) : Ink, 3.4f * u) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
                 {
                     // Frame, left open at the top right where the dot is
                     g.DrawLines(pen, new[] { new PointF(16 * u, 6 * u), new PointF(3 * u, 6 * u), new PointF(3 * u, 26 * u), new PointF(29 * u, 26 * u), new PointF(29 * u, 17 * u) });
                     g.DrawLine(pen, 10 * u, 19 * u, 18 * u, 19 * u);
                 }
-                using (var br = new SolidBrush(dim ? Color.FromArgb(150, 150, 150) : dot ? Amber : Ink)) g.FillEllipse(br, 20 * u, 1.5f * u, 11 * u, 11 * u);
+                using (var br = new SolidBrush(dim ? Color.FromArgb(205, 205, 210) : dot ? Red : Ink)) g.FillEllipse(br, 20 * u, 1.5f * u, 11 * u, 11 * u);
             }
             return b;
         }

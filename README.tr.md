@@ -12,6 +12,8 @@
 
 ![Ayarlar penceresi](assets/settings-tr.png)
 
+![Ayarlar penceresi, koyu](assets/settings-dark-tr.png)
+
 ## Neleri ayarlayabilirsin
 
 | | |
@@ -25,7 +27,7 @@
 | **Uyarı** | Ekran kenarı efekti, ses, ses düzeyi, kendi WAV dosyan |
 | **Oyun** | Her zaman ya da yalnızca tam ekranda |
 
-Ayarların tamamı ok tuşlarıyla kullanılabilir.
+Ayarlar Windows'un açık ya da koyu görünümüne uyar, hepsine klavyeyle de ulaşılır.
 
 ## Kurulum
 

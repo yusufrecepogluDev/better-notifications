@@ -1,13 +1,14 @@
-﻿# Builds dist\BetterNotifications.exe with the C# compiler that is part of Windows. Nothing to install.
+# Builds dist\BetterNotifications.exe with the C# compiler that is part of Windows. Nothing to install.
 #   .\build.ps1            build
 #   .\build.ps1 -Test      build and run the tests
 #   .\build.ps1 -Assets    also redraw the icon and the README pictures
-param([switch]$Test, [switch]$Assets)
+#   .\build.ps1 -OutDir dist2 build into another folder, for when the app is running
+param([switch]$Test, [switch]$Assets, [string]$OutDir = 'dist')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
 $wm = "$env:WINDIR\System32\WinMetadata"
-$out = Join-Path $root 'dist'
+$out = Join-Path $root $OutDir
 $exe = Join-Path $out 'BetterNotifications.exe'
 New-Item -ItemType Directory -Force $out | Out-Null
 
@@ -19,7 +20,7 @@ $refs = @(
 ) | ForEach-Object { "/r:$_" }
 $src = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
 $lang = Get-ChildItem (Join-Path $root 'src\lang') -Filter *.ini | ForEach-Object { "/resource:$($_.FullName),lang.$($_.Name)" }
-$common = @('/nologo', '/codepage:65001', '/unsafe', '/platform:x64', '/optimize+', '/warn:4') + $refs + $lang
+$common = @('/nologo', '/codepage:65001', '/unsafe', '/platform:x64', '/optimize+', '/warn:4') + $refs + $lang + "/resource:$root\src\ui\scene.jpg,scene.jpg"
 
 function Invoke-Compiler([string[]]$Arguments) {
   & "$fw\csc.exe" @Arguments
@@ -48,6 +49,7 @@ if ($Assets) {
   Start-Tool '--make-icon', "`"$ico`""
   foreach ($l in 'en', 'tr') {
     Start-Tool '--make-card', "`"$a\card-$l.png`"", $l
-    Start-Tool '--make-window', "`"$a\settings-$l.png`"", $l, 'apps', '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App'
+    Start-Tool '--make-window', "`"$a\settings-$l.png`"", $l, 'apps', '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App', 'light'
+    Start-Tool '--make-window', "`"$a\settings-dark-$l.png`"", $l, 'card', '-', 'dark'
   }
 }

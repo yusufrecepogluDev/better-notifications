@@ -2,11 +2,14 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
+using System.Windows.Shell;
 
 namespace BetterNotifications.Ui
 {
@@ -27,50 +30,60 @@ namespace BetterNotifications.Ui
     }
 
     /// <summary>
-    /// Settings, laid out like the options screen of a game: categories on the left, one setting per line,
-    /// what the selected setting does on the right. Everything works with the arrow keys. Changes apply at once.
+    /// Settings window: sidebar on the left, grouped rows on the right, in a light or dark look.
+    /// Standard controls with their own styles (see Look), so keyboard and screen readers work. Changes apply at once.
     /// </summary>
     class SettingsWindow : Window
     {
         static readonly string[] Pages = { "apps", "card", "alert", "game", "general", "about" };
+        static readonly string[] Glyphs = { "\uE80A", "\uE8BD", "\uE767", "\uE7FC", "\uE713", "\uE946" };
+        static readonly uint[] Tints = { 0xFF3B30, 0x34C759, 0xFF2D55, 0xFF9500, 0x8E8E93, 0x5856D6 };
 
         readonly IApp app;
         Settings S { get { return app.Settings; } }
-        string page = "apps", openApp, selectedKey;
-        readonly List<Row> rows = new List<Row>();
-        StackPanel list, rail;
+        string page = "apps", openApp;
+        readonly List<Action> commits = new List<Action>();
+        StackPanel column, group;
+        Border header;
         ScrollViewer scroll;
-        TextBlock helpTitle, helpText, status;
-        Border statusDot;
+        TextBlock status;
+        Ellipse statusDot;
+        Button statusButton;
         Preview preview;
-        bool building;
+        CheckBox pauseBox;
+        bool dark;
 
         public SettingsWindow(IApp app)
         {
             this.app = app;
             Title = "Better Notifications";
-            Width = 1080; Height = 690; MinWidth = 960; MinHeight = 560;
+            var screen = SystemParameters.WorkArea;     // small or strongly scaled screens
+            Width = Math.Min(936, screen.Width); Height = Math.Min(700, screen.Height);
+            MinWidth = Math.Min(760, screen.Width); MinHeight = Math.Min(420, screen.Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            Background = Look.Back;
-            FontFamily = Look.Font;
+            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+            FontSize = 13.5;
             UseLayoutRounding = true;
-            TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
-            Resources = Look.Styles();
             using (var b = Mark.Draw(64, true, true, false)) Icon = ToSource(b);
-            SourceInitialized += delegate
-            {
-                var h = new WindowInteropHelper(this).Handle;
-                Native.DarkTitleBar(h);
-                int caption = 0x2F2818;                       // rail colour as 0x00BBGGRR; Windows 11 only
-                Native.DwmSetWindowAttribute(h, 35, ref caption, 4);
-            };
+            // Our own title bar: the sidebar runs to the top edge of the window
+            WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 46, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
+            SourceInitialized += delegate { FrameColors(); };
+            StateChanged += delegate { ((FrameworkElement)Content).Margin = new Thickness(WindowState == WindowState.Maximized ? 8 : 0); };
             PreviewKeyDown += OnKey;
             app.StatusChanged += UpdateStatus;
             app.AppsChanged += OnAppsChanged;
-            Closing += delegate { CommitText(); };
+            Closing += delegate { Commit(); };
             Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; };
-            BuildFrame();
-            Loaded += delegate { if (rows.Count > 0) rows[0].Focus(); };
+            Build();
+        }
+
+        void FrameColors()
+        {
+            var h = new WindowInteropHelper(this).Handle;
+            if (h == IntPtr.Zero) return;
+            int on = dark ? 1 : 0, round = 2;
+            Native.DwmSetWindowAttribute(h, 20, ref on, 4);
+            Native.DwmSetWindowAttribute(h, 33, ref round, 4);       // Windows 11 only
         }
 
         static BitmapSource ToSource(System.Drawing.Bitmap b)
@@ -84,224 +97,444 @@ namespace BetterNotifications.Ui
             }
         }
 
+        static readonly Dictionary<string, BitmapSource> icons = new Dictionary<string, BitmapSource>();
+        public static BitmapSource IconSource(string appId)
+        {
+            BitmapSource s;
+            if (!icons.TryGetValue(appId, out s)) icons[appId] = s = ToSource(AppCatalog.IconOf(appId));
+            return s;
+        }
+
         // ------------------------------------------------------------------ frame
 
-        void BuildFrame()
+        void Build()
         {
+            dark = Look.IsDark(S.Theme);
+            Resources = Look.Resources(dark);
+            SetResourceReference(BackgroundProperty, "Window");
+            SetResourceReference(ForegroundProperty, "Text");
+            FrameColors();
+
             var root = new Grid();
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(216) });
+            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(224) });
             root.ColumnDefinitions.Add(new ColumnDefinition());
-            root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(364) });
-            root.RowDefinitions.Add(new RowDefinition());
-            root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(46) });
 
-            rail = new StackPanel { Margin = new Thickness(0, 22, 0, 0) };
-            var railBack = new Border { Background = Look.Rail, Child = rail };
-            Grid.SetRowSpan(railBack, 2);
-            root.Children.Add(railBack);
+            var side = new DockPanel { Margin = new Thickness(12, 0, 12, 12) };
+            var lights = Lights();
+            DockPanel.SetDock(lights, Dock.Top);
+            side.Children.Add(lights);
 
-            list = new StackPanel { Margin = new Thickness(0, 22, 6, 22) };
-            scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false, Margin = new Thickness(18, 0, 0, 0) };
-            Grid.SetColumn(scroll, 1);
-            root.Children.Add(scroll);
+            var state = new StackPanel { Orientation = Orientation.Horizontal };
+            statusDot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 5, 8, 0), VerticalAlignment = VerticalAlignment.Top };
+            status = new TextBlock { FontSize = 12, TextWrapping = TextWrapping.Wrap, MaxWidth = 168 };
+            state.Children.Add(statusDot); state.Children.Add(status);
+            statusButton = new Button { Content = state, Style = (Style)Resources["Bare"], Margin = new Thickness(8, 0, 0, 2) };
+            statusButton.Click += delegate { TrayApp.OpenPermission(); };
+            DockPanel.SetDock(statusButton, Dock.Bottom);
+            side.Children.Add(statusButton);
 
-            var side = new StackPanel { Margin = new Thickness(22, 22, 22, 0) };
-            preview = new Preview();
-            side.Children.Add(preview);
-            helpTitle = new TextBlock { FontSize = 21, FontWeight = FontWeights.SemiBold, Foreground = Look.Text, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 20, 0, 6) };
-            helpText = new TextBlock { FontSize = 15, LineHeight = 22, Foreground = Look.Soft, TextWrapping = TextWrapping.Wrap };
-            side.Children.Add(helpTitle);
-            side.Children.Add(helpText);
-            var test = new Button { Content = Lang.T("test"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 22, 0, 0) };
-            test.Click += delegate { app.Test(); };
-            side.Children.Add(test);
-            Grid.SetColumn(side, 2);
-            root.Children.Add(side);
+            var nav = new StackPanel();
+            for (int i = 0; i < Pages.Length; i++)
+            {
+                string p = Pages[i];
+                var label = new StackPanel { Orientation = Orientation.Horizontal };
+                label.Children.Add(Tile(Glyphs[i], Tints[i], 22));
+                label.Children.Add(new TextBlock { Text = Lang.T("page." + p), Margin = new Thickness(9, 0, 0, 1), VerticalAlignment = VerticalAlignment.Center });
+                var item = new RadioButton { Content = label, GroupName = "nav", IsChecked = p == page, Style = (Style)Resources["Side"] };
+                AutomationProperties.SetName(item, Lang.T("page." + p));
+                item.Checked += delegate { openApp = null; Open(p); };
+                item.PreviewMouseLeftButtonUp += delegate { if (page == p && openApp != null) { openApp = null; Open(p); } };
+                nav.Children.Add(item);
+            }
+            side.Children.Add(nav);
+            var sideBack = new Border { Child = side, BorderThickness = new Thickness(0, 0, 1, 0) };
+            sideBack.SetResourceReference(Border.BackgroundProperty, "SideBack");
+            sideBack.SetResourceReference(Border.BorderBrushProperty, "SideLine");
+            root.Children.Add(sideBack);
 
-            var foot = new DockPanel { Margin = new Thickness(34, 0, 22, 0) };
-            statusDot = new Border { Width = 8, Height = 8, CornerRadius = new CornerRadius(4), Margin = new Thickness(0, 1, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-            status = Look.Label("", 14.5, Look.Soft);
-            status.MouseLeftButtonUp += delegate { if (app.State == WatcherState.NoPermission) TrayApp.OpenPermission(); };
-            var keys = Look.Label(Lang.T("keys"), 14.5, Look.Soft);
-            DockPanel.SetDock(keys, Dock.Right);
-            foot.Children.Add(keys); foot.Children.Add(statusDot); foot.Children.Add(status);
-            var footBack = new Border { Child = foot, BorderBrush = Look.Line, BorderThickness = new Thickness(0, 1, 0, 0) };
-            Grid.SetRow(footBack, 1); Grid.SetColumn(footBack, 1); Grid.SetColumnSpan(footBack, 2);
-            root.Children.Add(footBack);
+            // The heading stays in the title bar area, the page scrolls below it
+            var right = new DockPanel();
+            header = new Border { Height = 66, MaxWidth = 640, Margin = new Thickness(24, 0, 24, 0), Padding = new Thickness(0, 14, 0, 0) };
+            DockPanel.SetDock(header, Dock.Top);
+            right.Children.Add(header);
+            column = new StackPanel { MaxWidth = 640, Margin = new Thickness(24, 4, 24, 28) };
+            scroll = new ScrollViewer { Style = (Style)Resources["Page"], Content = column, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+            right.Children.Add(scroll);
+            Grid.SetColumn(right, 1);
+            root.Children.Add(right);
 
+            root.Margin = new Thickness(WindowState == WindowState.Maximized ? 8 : 0);
             Content = root;
             UpdateStatus();
-            ShowPage(page);
+            Open(page);
+        }
+
+        StackPanel Lights()
+        {
+            var p = new StackPanel { Orientation = Orientation.Horizontal, Height = 52, Margin = new Thickness(8, 0, 0, 0) };
+            WindowChrome.SetIsHitTestVisibleInChrome(p, true);
+            var signs = new[] { "M1,1 L7,7 M7,1 L1,7", "M.5,4 L7.5,4", "M4,.5 L4,7.5 M.5,4 L7.5,4" };
+            var colors = new uint[] { 0xFF5F57, 0xFEBC2E, 0x28C840 };
+            var names = new[] { "close", "minimize", "maximize" };
+            var all = new List<Path>();
+            for (int i = 0; i < 3; i++)
+            {
+                int n = i;
+                var g = new Grid { Width = 13, Height = 13 };
+                g.Children.Add(new Ellipse { Fill = Solid(colors[i]), Stroke = new SolidColorBrush(Color.FromArgb(40, 0, 0, 0)), StrokeThickness = .5 });
+                var sign = new Path { Data = Geometry.Parse(signs[i]), Stroke = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), StrokeThickness = 1.3, Width = 8, Height = 8, Opacity = 0 };
+                all.Add(sign);
+                g.Children.Add(sign);
+                // Bigger target than the dot itself
+                var b = new Button { Content = new Border { Child = g, Background = Brushes.Transparent, Padding = new Thickness(0, 8, 8, 8) }, Style = (Style)Resources["Bare"] };
+                AutomationProperties.SetName(b, Lang.T("window." + names[i]));
+                b.ToolTip = Lang.T("window." + names[i]);
+                b.IsTabStop = false;
+                b.Click += delegate
+                {
+                    if (n == 0) Close();
+                    else if (n == 1) WindowState = WindowState.Minimized;
+                    else WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
+                };
+                p.Children.Add(b);
+            }
+            p.MouseEnter += delegate { foreach (var s in all) s.Opacity = 1; };
+            p.MouseLeave += delegate { foreach (var s in all) s.Opacity = 0; };
+            return p;
+        }
+
+        static Brush Solid(uint rgb) { return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)); }
+
+        static Border Tile(string glyph, uint color, double size)
+        {
+            return new Border
+            {
+                Width = size, Height = size, CornerRadius = new CornerRadius(size * .24), Background = Solid(color),
+                Child = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = size * .6, Foreground = Brushes.White, Margin = new Thickness(0, size * .09, 0, 0), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
+            };
         }
 
         void UpdateStatus()
         {
+            bool blocked = app.State == WatcherState.NoPermission, bad = blocked || app.State == WatcherState.Error;
             status.Text = app.StatusText();
-            bool bad = app.State == WatcherState.NoPermission || app.State == WatcherState.Error;
-            statusDot.Background = bad ? Look.B(0xF0, 0x7A, 0x5E) : app.Paused ? Look.Soft : Look.B(0x7F, 0xC8, 0x9A);
-            status.Foreground = bad ? Look.Text : Look.Soft;
-            status.Cursor = app.State == WatcherState.NoPermission ? Cursors.Hand : null;
-            status.TextDecorations = app.State == WatcherState.NoPermission ? TextDecorations.Underline : null;
+            status.SetResourceReference(TextBlock.ForegroundProperty, bad ? "Text" : "Soft");
+            statusDot.Fill = Solid(bad ? 0xFF3B30u : app.Paused ? 0x8E8E93u : 0x34C759u);
+            statusButton.IsHitTestVisible = statusButton.Focusable = blocked;
+            if (pauseBox != null && pauseBox.IsChecked != app.Paused) pauseBox.IsChecked = app.Paused;
         }
-
-        void BuildRail()
-        {
-            rail.Children.Clear();
-            foreach (var p in Pages)
-            {
-                string name = p;
-                bool on = p == page;
-                var t = Look.Label(Lang.T("page." + p), 19, on ? Look.Text : Look.Soft);
-                t.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
-                var item = new Border { Child = t, Height = 44, Padding = new Thickness(22, 0, 10, 0), Background = on ? Look.Back : Brushes.Transparent, Cursor = Cursors.Hand };
-                item.MouseLeftButtonUp += delegate { ShowPage(name); FocusFirst(); };
-                rail.Children.Add(item);
-            }
-        }
-
-        public void ShowPage(string p)
-        {
-            CommitText();
-            page = p;
-            selectedKey = null;
-            BuildRail();
-            BuildList();
-            scroll.ScrollToTop();
-        }
-
-        public void OpenForScreenshot(string appId) { openApp = appId; selectedKey = "app.groups"; BuildList(); }
-
-        void FocusFirst() { if (rows.Count > 0) rows[0].Focus(); }
 
         void OnAppsChanged()
         {
-            // Do not rebuild the list under someone who is typing a name
-            if (page == "apps" && !(Keyboard.FocusedElement is TextBox)) BuildList();
+            // Do not rebuild the page under someone who is typing a name or has a menu open
+            if (page == "apps" && !(Keyboard.FocusedElement is TextBox || Keyboard.FocusedElement is ComboBoxItem)) Refresh();
         }
 
         /// <summary>Saves a name list that is still being typed.</summary>
-        void CommitText() { foreach (var r in rows.OfType<TextRow>()) r.Commit(); }
+        void Commit() { foreach (var c in commits.ToArray()) c(); }
 
-        // ------------------------------------------------------------------ list
+        // ------------------------------------------------------------------ building blocks
 
-        void BuildList()
+        public void ShowPage(string p) { page = p; Build(); }
+        public void OpenForScreenshot(string appId) { openApp = appId; Open(page); }
+
+        void Open(string p, double offset = 0)
         {
-            building = true;
-            string keep = selectedKey;
-            bool hadFocus = rows.Any(r => r.IsKeyboardFocusWithin);
-            rows.Clear();
-            list.Children.Clear();
-            switch (page)
+            Commit();
+            commits.Clear();
+            page = p;
+            preview = null; pauseBox = null; group = null;
+            column.Children.Clear();
+            header.Child = null;
+            switch (p)
             {
-                case "apps": AppsPage(); break;
+                case "apps": if (openApp != null && S.Apps.ContainsKey(openApp)) AppPage(S.Apps[openApp]); else AppsPage(); break;
                 case "card": CardPage(); break;
                 case "alert": AlertPage(); break;
                 case "game": GamePage(); break;
                 case "general": GeneralPage(); break;
                 default: AboutPage(); break;
             }
-            building = false;
-            var sel = rows.FirstOrDefault(r => r.Key == keep) ?? rows.FirstOrDefault();
-            if (sel != null) { Select(sel); if (hadFocus) sel.Focus(); }
-            preview.Update(S);
+            scroll.ScrollToVerticalOffset(offset);
         }
 
-        void Add(Row r) { r.Picked += Select; rows.Add(r); list.Children.Add(r); }
+        void Reopen() { Dispatcher.BeginInvoke(new Action(Refresh)); }
 
-        void Heading(string text)
+        void Refresh() { KeepFocus(() => Open(page, scroll.VerticalOffset)); }
+
+        // Keyboard users stay on the same control when a page is built again
+
+        List<Control> Controls()
         {
-            var t = Look.Label(text, 14.5, Look.Soft);
-            t.Margin = new Thickness(16, list.Children.Count == 0 ? 0 : 20, 0, 6);
-            list.Children.Add(t);
+            UpdateLayout();
+            var found = new List<Control>();
+            Collect(header, found); Collect(column, found);
+            return found;
         }
 
-        void Select(Row r)
+        static void Collect(DependencyObject o, List<Control> found)
         {
-            if (building) return;
-            foreach (var x in rows) if (x.Selected && x != r) x.Selected = false;
-            r.Selected = true;
-            selectedKey = r.Key;
-            helpTitle.Text = r.Title;
-            helpText.Text = r.Help;
+            var c = o as Control;
+            if (c != null && c.Focusable && c.IsTabStop) { if (c.IsEnabled) found.Add(c); return; }
+            for (int i = 0; i < VisualTreeHelper.GetChildrenCount(o); i++) Collect(VisualTreeHelper.GetChild(o, i), found);
+        }
+
+        void KeepFocus(Action build)
+        {
+            var before = Controls();
+            int at = before.FindIndex(c => c.IsKeyboardFocusWithin);
+            string name = at < 0 ? null : AutomationProperties.GetName(before[at]);
+            build();
+            if (at >= 0) FocusOn(name, at);
+        }
+
+        void FocusOn(string name, int index)
+        {
+            var all = Controls();
+            if (all.Count == 0) return;
+            var same = string.IsNullOrEmpty(name) ? null : all.FirstOrDefault(c => AutomationProperties.GetName(c) == name);
+            (same ?? all[Math.Min(index, all.Count - 1)]).Focus();
+        }
+
+        void GoBack()
+        {
+            string name = S.Apps.ContainsKey(openApp) ? S.Apps[openApp].Name : null;
+            openApp = null;
+            Open("apps");
+            FocusOn(name, 0);
+        }
+
+        void Heading(string text, BitmapSource icon, bool back, bool test)
+        {
+            var d = new DockPanel { Height = 34, VerticalAlignment = VerticalAlignment.Top, LastChildFill = false };
+            if (back)
+            {
+                var b = new Button { Style = (Style)Resources["Bare"], Margin = new Thickness(0, 0, 6, 0) };
+                WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+                var arrow = new Path { Data = Geometry.Parse("M8,1 L1.5,8 8,15"), StrokeThickness = 2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round };
+                arrow.SetResourceReference(Shape.StrokeProperty, "Accent");
+                b.Content = new Border { Child = arrow, Background = Brushes.Transparent, Padding = new Thickness(2, 8, 12, 8) };
+                AutomationProperties.SetName(b, Lang.T("back"));
+                b.Click += delegate { GoBack(); };
+                d.Children.Add(b);
+            }
+            if (icon != null) d.Children.Add(new Image { Source = icon, Width = 28, Height = 28, Margin = new Thickness(0, 0, 10, 0) });
+            d.Children.Add(new TextBlock { Text = text, FontSize = 24, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 430, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (test)
+            {
+                var b = new Button { Content = Lang.T("test") };
+                WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+                b.Click += delegate { app.Test(); };
+                DockPanel.SetDock(b, Dock.Right);
+                d.Children.Add(b);
+            }
+            header.Child = d;
+        }
+
+        Toast sample;
+        void AddPreview(Toast t)
+        {
+            sample = t;
+            preview = new Preview();
+            preview.Update(S, t);
+            column.Children.Add(new Viewbox { Child = preview, StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(0, 0, 0, 20) });
+        }
+
+        /// <summary>Starts a new group of rows, with an optional label above it.</summary>
+        void Group(string label)
+        {
+            if (group != null) column.Children.Add(new Border { Height = label == null ? 18 : 22 });
+            if (label != null)
+                column.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, Margin = new Thickness(12, 0, 0, 8) });
+            group = new StackPanel();
+            var b = new Border { Child = group, CornerRadius = new CornerRadius(10), BorderThickness = new Thickness(1) };
+            b.SetResourceReference(Border.BackgroundProperty, "Group");
+            b.SetResourceReference(Border.BorderBrushProperty, "GroupLine");
+            column.Children.Add(b);
+        }
+
+        void AddRow(UIElement row, double inset)
+        {
+            if (group.Children.Count > 0)
+            {
+                var line = new Border { Height = 1, Margin = new Thickness(inset, 0, 14, 0) };
+                line.SetResourceReference(Border.BackgroundProperty, "GroupLine");
+                group.Children.Add(line);
+            }
+            group.Children.Add(row);
+        }
+
+        TextBlock Soft(string text, double size)
+        {
+            var t = new TextBlock { Text = text, FontSize = size, TextWrapping = TextWrapping.Wrap, LineHeight = size * 1.36 };
+            t.SetResourceReference(TextBlock.ForegroundProperty, "Soft");
+            return t;
+        }
+
+        void Row(string title, string help, FrameworkElement control)
+        {
+            var g = new Grid { MinHeight = 44, Margin = new Thickness(14, 0, 14, 0) };
+            g.ColumnDefinitions.Add(new ColumnDefinition());
+            g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 10, 24, 11) };
+            left.Children.Add(new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis });
+            if (!string.IsNullOrEmpty(help))
+            {
+                var h = Soft(help, 12);
+                h.Margin = new Thickness(0, 2, 0, 0);
+                left.Children.Add(h);
+            }
+            g.Children.Add(left);
+            if (control != null)
+            {
+                AutomationProperties.SetName(control, title);
+                if (!string.IsNullOrEmpty(help)) AutomationProperties.SetHelpText(control, help);
+                Grid.SetColumn(control, 1);
+                g.Children.Add(control);
+            }
+            AddRow(g, 14);
         }
 
         void Changed()
         {
             app.Apply();
-            foreach (var r in rows) r.Refresh();
-            preview.Update(S);
+            if (preview != null) preview.Update(S, sample);
         }
 
-        void Choice(string key, int indent, string[] options, Func<int> get, Action<int> set)
+        CheckBox Toggle(Func<bool> get, Action<bool> set)
         {
-            Add(new ChoiceRow(key, Lang.T(key), Lang.T(key + ".help"), indent, options, get, n => { set(n); Changed(); }));
+            var b = new CheckBox { IsChecked = get() };
+            RoutedEventHandler h = delegate { bool v = b.IsChecked == true; if (v != get()) { set(v); Changed(); } };
+            b.Checked += h; b.Unchecked += h;
+            return b;
         }
 
-        void Switch(string key, int indent, Func<bool> get, Action<bool> set)
+        CheckBox Switch(string key, Func<bool> get, Action<bool> set)
         {
-            Choice(key, indent, new[] { Lang.T("off"), Lang.T("on") }, () => get() ? 1 : 0, n => set(n == 1));
+            var b = Toggle(get, set);
+            Row(Lang.T(key), Lang.T(key + ".help"), b);
+            return b;
         }
 
-        static string[] Names(string prefix, params string[] values) { return values.Select(v => Lang.T(prefix + "." + v)).ToArray(); }
-
-        void Names(string key, int indent, List<string> current, Action<List<string>> set)
+        void Choice(string key, string[] options, Func<int> get, Action<int> set)
         {
-            Add(new TextRow(key, Lang.T(key), Lang.T(key + ".help"), indent, Lang.T(key + ".empty"), string.Join(", ", current),
-                v => { set(Settings.SplitNames(v)); Changed(); }));
+            var c = new ComboBox { ItemsSource = options, SelectedIndex = get() };
+            c.SelectionChanged += delegate { if (c.SelectedIndex >= 0 && c.SelectedIndex != get()) { set(c.SelectedIndex); Changed(); } };
+            Row(Lang.T(key), Lang.T(key + ".help"), c);
+        }
+
+        static string[] Options(string prefix, params string[] values) { return values.Select(v => Lang.T(prefix + "." + v)).ToArray(); }
+
+        void Names(string key, List<string> current, Action<List<string>> set)
+        {
+            string last = string.Join(", ", current);
+            var box = new TextBox { Text = last, Tag = last, Width = 240 };
+            var hint = Soft(Lang.T(key + ".empty"), 13.5);
+            hint.SetResourceReference(TextBlock.ForegroundProperty, "Faint");
+            hint.Margin = new Thickness(10, 0, 0, 1); hint.VerticalAlignment = VerticalAlignment.Center; hint.IsHitTestVisible = false;
+            var g = new Grid { VerticalAlignment = VerticalAlignment.Center };
+            g.Children.Add(box); g.Children.Add(hint);
+            Action show = () => hint.Visibility = box.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+            show();
+            Action commit = () => { if (box.Text == last) return; box.Tag = last = box.Text; set(Settings.SplitNames(last)); Changed(); };
+            box.TextChanged += delegate { show(); };
+            box.LostKeyboardFocus += delegate { commit(); };
+            box.KeyDown += (s, e) => { if (e.Key == Key.Enter) commit(); else if (e.Key == Key.Escape) { box.Text = last; e.Handled = true; } };
+            commits.Add(commit);
+            AutomationProperties.SetName(box, Lang.T(key));
+            Row(Lang.T(key), Lang.T(key + ".help"), g);
+        }
+
+        /// <param name="run">returns a new button text, or null to keep it</param>
+        void Act(string key, string button, Func<string> run)
+        {
+            var b = new Button { Content = button };
+            b.Click += delegate { string t = run(); if (t != null) b.Content = t; };
+            Row(Lang.T(key), Lang.T(key + ".help"), b);
         }
 
         // ------------------------------------------------------------------ pages
 
         void AppsPage()
         {
+            Heading(Lang.T("page.apps"), null, false, false);
             foreach (var kind in new[] { AppKind.Chat, AppKind.Browser, AppKind.Other })
             {
                 var apps = S.Apps.Values.Where(a => AppCatalog.KindOf(a.Id) == kind)
                     .OrderBy(a => AppCatalog.IsWhatsApp(a.Id) ? 0 : AppCatalog.IsDiscord(a.Id) ? 1 : 2).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
                 if (apps.Count == 0) continue;
-                Heading(Lang.T("apps." + kind.ToString().ToLowerInvariant()));
-                foreach (var a in apps) AppRows(a, kind);
+                Group(Lang.T("apps." + kind.ToString().ToLowerInvariant()));
+                foreach (var a in apps) AppRow(a);
             }
-            if (rows.Count == 0) Heading(Lang.T("apps.none"));
+            if (group == null) column.Children.Add(Soft(Lang.T("apps.none"), 13.5));
         }
 
-        void AppRows(AppRule a, AppKind kind)
+        void AppRow(AppRule a)
         {
-            bool open = openApp == a.Id;
-            Add(new AppRow("app:" + a.Id, a.Name, Lang.T(kind == AppKind.Browser ? "app.browser.help" : "app.help"), ToSource(AppCatalog.IconOf(a.Id)), open,
-                () => a.On ? 1 : 0, n => { a.On = n == 1; Changed(); },
-                () => { CommitText(); openApp = open ? null : a.Id; selectedKey = "app:" + a.Id; BuildList(); FocusSelected(); }));
-            if (!open) return;
+            var d = new DockPanel { Height = 48, Margin = new Thickness(14, 0, 14, 0), LastChildFill = false };
+            var img = new Image { Source = IconSource(a.Id), Width = 28, Height = 28, Margin = new Thickness(0, 0, 12, 0) };
+            RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
+            d.Children.Add(img);
+            d.Children.Add(new TextBlock { Text = a.Name, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 420, TextTrimming = TextTrimming.CharacterEllipsis });
+            var chevron = new Path { Data = Geometry.Parse("M1,1 L6,6 1,11"), StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center };
+            chevron.SetResourceReference(Shape.StrokeProperty, "Faint");
+            DockPanel.SetDock(chevron, Dock.Right);
+            d.Children.Add(chevron);
+            var open = new Button { Content = d, Style = (Style)Resources["RowButton"] };
+            AutomationProperties.SetName(open, a.Name);
+            open.Click += delegate { openApp = a.Id; Open("apps"); FocusOn(null, 0); };
+
+            var sw = Toggle(() => a.On, v => a.On = v);
+            AutomationProperties.SetName(sw, Lang.T("app.on") + ", " + a.Name);
+            sw.HorizontalAlignment = HorizontalAlignment.Right;
+            sw.Margin = new Thickness(0, 0, 36, 0);
+            var g = new Grid();
+            g.Children.Add(open); g.Children.Add(sw);
+            AddRow(g, 54);
+        }
+
+        void AppPage(AppRule a)
+        {
+            var kind = AppCatalog.KindOf(a.Id);
+            var t = TrayApp.SampleToast();
+            t.AppId = a.Id; t.AppName = a.Name;
+            if (kind == AppKind.Other) { t.Kind = ToastKind.Other; t.Title = a.Name; }
+            Heading(a.Name, IconSource(a.Id), true, false);
+            AddPreview(t);
+
+            int from = 0;
+            Group(null);
+            var on = Toggle(() => a.On, v => { a.On = v; for (int i = from; i < column.Children.Count; i++) Dim(column.Children[i], v); });
+            Row(Lang.T("app.on"), kind == AppKind.Browser ? Lang.T("app.browser.help") : "", on);
+            from = column.Children.Count;
 
             if (kind == AppKind.Browser)
             {
+                Group(Lang.T("sites"));
                 foreach (var site in a.Sites.Keys.OrderBy(h => AppCatalog.IsChatSite(h) ? 0 : 1).ThenBy(h => h).ToList())
                 {
                     string h = site;
-                    Add(new ChoiceRow("site:" + h, AppCatalog.SiteName(h) ?? h, Lang.T("site.help", h), 1, new[] { Lang.T("off"), Lang.T("on") },
-                        () => a.Sites[h] ? 1 : 0, n => { a.Sites[h] = n == 1; Changed(); }));
+                    Row(AppCatalog.SiteName(h) ?? h, AppCatalog.SiteName(h) != null ? h : "", Toggle(() => a.Sites[h], v => a.Sites[h] = v));
                 }
-                if (a.Sites.Count == 0)
-                    Add(new ActionRow("nosites", Lang.T("site.none"), Lang.T("site.none.help"), 1, "", null));
+                if (a.Sites.Count == 0) Row(Lang.T("site.none"), Lang.T("site.none.help"), null);
             }
             bool wa = AppCatalog.IsWhatsApp(a.Id) || a.Sites.ContainsKey("web.whatsapp.com");
             bool dc = AppCatalog.IsDiscord(a.Id) || a.Sites.Keys.Any(h => AppCatalog.SiteName(h) == "Discord");
             if (wa || dc)
             {
-                Switch(wa ? "app.people" : "app.dm", 1, () => a.Direct, v => a.Direct = v);
-                Switch(wa ? "app.groups" : "app.servers", 1, () => a.Group, v => a.Group = v);
+                Group(null);
+                Switch(wa ? "app.people" : "app.dm", () => a.Direct, v => a.Direct = v);
+                Switch(wa ? "app.groups" : "app.servers", () => a.Group, v => a.Group = v);
+                if (AppCatalog.IsWhatsApp(a.Id)) Switch("app.calls", () => a.Calls, v => a.Calls = v);
             }
-            if (AppCatalog.IsWhatsApp(a.Id)) Switch("app.calls", 1, () => a.Calls, v => a.Calls = v);
-            Choice("app.alert", 1, Names("app.alert", "full", "sound", "card"), () => (int)a.Alert, n => a.Alert = (AlertLevel)n);
-            Names("app.only", 1, a.Only, v => a.Only = v);
-            Names("app.hide", 1, a.Hide, v => a.Hide = v);
+            Group(null);
+            Choice("app.alert", Options("app.alert", "full", "sound", "card"), () => (int)a.Alert, n => a.Alert = (AlertLevel)n);
+            Names("app.only", a.Only, v => a.Only = v);
+            Names("app.hide", a.Hide, v => a.Hide = v);
+            for (int i = from; i < column.Children.Count; i++) Dim(column.Children[i], a.On);
         }
 
-        void FocusSelected()
-        {
-            var r = rows.FirstOrDefault(x => x.Key == selectedKey);
-            if (r != null) r.Focus();
-        }
+        static void Dim(UIElement e, bool on) { e.IsEnabled = on; e.Opacity = on ? 1 : .45; }
 
         static readonly int[] Seconds = { 3, 4, 5, 6, 8, 10, 15, 20, 30 };
 
@@ -314,27 +547,48 @@ namespace BetterNotifications.Ui
 
         void CardPage()
         {
-            Choice("card.position", 0, Names("card.position", "topleft", "top", "topright", "bottomleft", "bottom", "bottomright"), () => (int)S.Position, n => S.Position = (CardPosition)n);
-            Choice("card.content", 0, Names("card.content", "app", "sender", "message"), () => (int)S.Content, n => S.Content = (CardContent)n);
-            Choice("card.style", 0, Names("card.style", "glass", "solid"), () => (int)S.Style, n => S.Style = (CardStyle)n);
-            Choice("card.size", 0, Names("card.size", "small", "normal", "large"), () => S.Size, n => S.Size = n);
-            Choice("card.seconds", 0, Seconds.Select(x => Lang.T("seconds", x)).ToArray(), () => Nearest(Seconds, S.Seconds), n => S.Seconds = Seconds[n]);
-            Switch("card.badge", 0, () => S.Badge, v => S.Badge = v);
+            Heading(Lang.T("page.card"), null, false, true);
+            AddPreview(TrayApp.SampleToast());
+            Group(null);
+            var spots = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 8, -3, 8) };
+            var names = new[] { "topleft", "top", "topright", "bottomleft", "bottom", "bottomright" };
+            for (int i = 0; i < 6; i++)
+            {
+                int n = i;
+                var r = new RadioButton
+                {
+                    Style = (Style)Resources["Spot"], GroupName = "spot", IsChecked = (int)S.Position == i, ToolTip = Lang.T("card.position." + names[i]),
+                    HorizontalContentAlignment = i % 3 == 0 ? HorizontalAlignment.Left : i % 3 == 1 ? HorizontalAlignment.Center : HorizontalAlignment.Right,
+                    VerticalContentAlignment = i < 3 ? VerticalAlignment.Top : VerticalAlignment.Bottom,
+                };
+                AutomationProperties.SetName(r, Lang.T("card.position." + names[i]));
+                r.Checked += delegate { S.Position = (CardPosition)n; Changed(); };
+                spots.Children.Add(r);
+            }
+            Row(Lang.T("card.position"), Lang.T("card.position.help"), spots);
+            Choice("card.size", Options("card.size", "small", "normal", "large"), () => S.Size, n => S.Size = n);
+            Choice("card.style", Options("card.style", "glass", "solid"), () => (int)S.Style, n => S.Style = (CardStyle)n);
+            Group(null);
+            Choice("card.content", Options("card.content", "app", "sender", "message"), () => (int)S.Content, n => S.Content = (CardContent)n);
+            Choice("card.seconds", Seconds.Select(x => Lang.T("seconds", x)).ToArray(), () => Nearest(Seconds, S.Seconds), n => S.Seconds = Seconds[n]);
+            Switch("card.badge", () => S.Badge, v => S.Badge = v);
         }
 
         void AlertPage()
         {
-            Choice("alert.edge", 0, Names("alert.edge", "off", "light", "medium", "strong"), () => S.Edge, n => S.Edge = n);
-            Choice("alert.sound", 0, Names("alert.sound", "off", "bell", "drop", "knock", "custom"), () => (int)S.Sound, n =>
+            Heading(Lang.T("page.alert"), null, false, true);
+            AddPreview(TrayApp.SampleToast());
+            Group(null);
+            Choice("alert.edge", Options("alert.edge", "off", "light", "medium", "strong"), () => S.Edge, n => S.Edge = n);
+            Group(null);
+            Choice("alert.sound", Options("alert.sound", "off", "bell", "drop", "knock", "custom"), () => (int)S.Sound, n =>
             {
-                bool wasCustom = S.Sound == SoundKind.Custom;
                 S.Sound = (SoundKind)n;
-                if (wasCustom || S.Sound == SoundKind.Custom) Dispatcher.BeginInvoke(new Action(() => { BuildList(); FocusSelected(); }));
                 app.TestSound();
+                Reopen();       // rows below depend on it
             });
             if (S.Sound == SoundKind.Custom)
-                Add(new ActionRow("alert.file", Lang.T("alert.file"), Lang.T("alert.file.help"), 1,
-                    S.SoundFile.Length > 0 ? System.IO.Path.GetFileName(S.SoundFile) : Lang.T("choose"), r =>
+                Act("alert.file", S.SoundFile.Length > 0 ? System.IO.Path.GetFileName(S.SoundFile) : Lang.T("choose"), () =>
                 {
                     var d = new Microsoft.Win32.OpenFileDialog { Filter = "WAV|*.wav" };
                     if (d.ShowDialog(this) != true) return null;
@@ -342,77 +596,87 @@ namespace BetterNotifications.Ui
                     Changed();
                     app.TestSound();
                     return System.IO.Path.GetFileName(d.FileName);
-                }));
-            Choice("alert.volume", 0, Enumerable.Range(1, 10).Select(i => i * 10 + "%").ToArray(), () => Math.Max(0, (S.Volume + 5) / 10 - 1), n => { S.Volume = (n + 1) * 10; app.TestSound(); });
-            Names("alert.vip", 0, S.Vip, v => S.Vip = v);
+                });
+            if (S.Sound != SoundKind.Off)
+            {
+                var v = new Slider { Minimum = 0, Maximum = 100, SmallChange = 5, LargeChange = 10, IsMoveToPointEnabled = true, TickFrequency = 5, IsSnapToTickEnabled = true, Width = 200, Value = S.Volume };
+                v.ValueChanged += delegate { S.Volume = (int)v.Value; Changed(); };
+                v.PreviewMouseLeftButtonUp += delegate { Dispatcher.BeginInvoke(new Action(app.TestSound)); };
+                v.KeyUp += (s, e) => { if (e.Key >= Key.PageUp && e.Key <= Key.Down) app.TestSound(); };     // page, home, end and arrow keys
+                Row(Lang.T("alert.volume"), "", v);
+            }
+            Group(null);
+            Names("alert.vip", S.Vip, v => S.Vip = v);
         }
 
         void GamePage()
         {
-            Choice("game.when", 0, Names("game.when", "always", "fullscreen"), () => S.OnlyInGame ? 1 : 0, n => S.OnlyInGame = n == 1);
-            Switch("game.hide", 0, () => S.HideFromCapture, v => S.HideFromCapture = v);
-            Add(new ActionRow("game.windows", Lang.T("game.windows"), Lang.T("game.windows.help"), 0, Lang.T("open"), r => { TrayApp.Open("ms-settings:notifications"); return null; }));
+            Heading(Lang.T("page.game"), null, false, false);
+            Group(null);
+            Choice("game.when", Options("game.when", "always", "fullscreen"), () => S.OnlyInGame ? 1 : 0, n => S.OnlyInGame = n == 1);
+            Switch("game.hide", () => S.HideFromCapture, v => S.HideFromCapture = v);
+            Group(null);
+            Act("game.windows", Lang.T("open"), () => { TrayApp.Open("ms-settings:notifications"); return null; });
         }
 
         void GeneralPage()
         {
+            Heading(Lang.T("page.general"), null, false, false);
+            Group(null);
             var langs = Lang.Available;
             var codes = new[] { "auto" }.Concat(langs.Select(l => l.Key)).ToList();
-            Choice("general.language", 0, new[] { Lang.T("general.language.auto") }.Concat(langs.Select(l => l.Value)).ToArray(),
-                () => Math.Max(0, codes.IndexOf(S.Language)), n =>
-                {
-                    S.Language = codes[n];
-                    Lang.Use(S.Language);
-                    Dispatcher.BeginInvoke(new Action(() => { string k = selectedKey; BuildFrame(); selectedKey = k; FocusSelected(); }));
-                });
-            Switch("general.autostart", 0, () => Settings.Autostart, v => Settings.Autostart = v);
-            Switch("general.pause", 0, () => app.Paused, v => { if (v != app.Paused) app.TogglePause(); });
-            Add(new ActionRow("general.permission", Lang.T("general.permission"), Lang.T("general.permission.help"), 0,
-                Lang.T(app.State == WatcherState.NoPermission ? "permission.missing" : "open"), r => { TrayApp.OpenPermission(); return null; }));
-            Add(new ActionRow("general.log", Lang.T("general.log"), Lang.T("general.log.help"), 0, Lang.T("open"), r => { TrayApp.Open(Log.FilePath); return null; }));
+            Choice("general.language", new[] { Lang.T("general.language.auto") }.Concat(langs.Select(l => l.Value)).ToArray(),
+                () => Math.Max(0, codes.IndexOf(S.Language)), n => { S.Language = codes[n]; Lang.Use(S.Language); Rebuild(); });
+            var themes = new[] { "auto", "light", "dark" };
+            Choice("general.theme", Options("general.theme", themes), () => Math.Max(0, Array.IndexOf(themes, S.Theme)), n => { S.Theme = themes[n]; Rebuild(); });
+            Group(null);
+            Switch("general.autostart", () => Settings.Autostart, v => Settings.Autostart = v);
+            pauseBox = Switch("general.pause", () => app.Paused, v => { if (v != app.Paused) app.TogglePause(); });
+            Group(null);
+            Act("general.permission", Lang.T(app.State == WatcherState.NoPermission ? "permission.missing" : "open"), () => { TrayApp.OpenPermission(); return null; });
+            Act("general.log", Lang.T("open"), () => { TrayApp.Open(Log.FilePath); return null; });
             bool asked = false;
-            Add(new ActionRow("general.reset", Lang.T("general.reset"), Lang.T("general.reset.help"), 0, Lang.T("general.reset.do"), r =>
+            Act("general.reset", Lang.T("general.reset.do"), () =>
             {
                 if (!asked) { asked = true; return Lang.T("general.reset.sure"); }
                 app.ResetSettings();
-                Dispatcher.BeginInvoke(new Action(() => { openApp = null; BuildFrame(); FocusFirst(); }));
+                Rebuild();
                 return null;
-            }));
+            });
         }
+
+        void Rebuild() { Dispatcher.BeginInvoke(new Action(() => KeepFocus(Build))); }
 
         void AboutPage()
         {
-            Add(new ActionRow("about.version", Lang.T("about.version"), Lang.T("about.version.help"), 0, TrayApp.Version, null));
-            Add(new ActionRow("about.source", Lang.T("about.source"), Lang.T("about.source.help"), 0, "GitHub", r => { TrayApp.Open(TrayApp.Url); return null; }));
-            Add(new ActionRow("about.translate", Lang.T("about.translate"), Lang.T("about.translate.help"), 0, Lang.T("open"), r => { TrayApp.Open(TrayApp.Url + "/blob/main/CONTRIBUTING.md"); return null; }));
-            Add(new ActionRow("about.license", Lang.T("about.license"), Lang.T("about.license.help"), 0, "MIT", r => { TrayApp.Open(TrayApp.Url + "/blob/main/LICENSE"); return null; }));
+            var head = new StackPanel { Margin = new Thickness(0, 14, 0, 24) };
+            BitmapSource icon;
+            using (var b = Mark.Draw(192, true, true, false)) icon = ToSource(b);
+            head.Children.Add(new Image { Source = icon, Width = 84, Height = 84 });
+            head.Children.Add(new TextBlock { Text = "Better Notifications", FontSize = 24, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 2) });
+            var v = Soft(Lang.T("about.version", TrayApp.Version), 13.5);
+            v.HorizontalAlignment = HorizontalAlignment.Center;
+            head.Children.Add(v);
+            column.Children.Add(head);
+            Group(null);
+            Act("about.source", "GitHub", () => { TrayApp.Open(TrayApp.Url); return null; });
+            Act("about.translate", Lang.T("open"), () => { TrayApp.Open(TrayApp.Url + "/blob/main/CONTRIBUTING.md"); return null; });
+            Act("about.license", "MIT", () => { TrayApp.Open(TrayApp.Url + "/blob/main/LICENSE"); return null; });
+            var p = Soft(Lang.T("about.privacy"), 12);
+            p.Margin = new Thickness(12, 12, 12, 0);
+            column.Children.Add(p);
         }
 
         // ------------------------------------------------------------------ keyboard
 
         void OnKey(object sender, KeyEventArgs e)
         {
-            bool typing = Keyboard.FocusedElement is TextBox;
-            var row = rows.FirstOrDefault(r => r.IsKeyboardFocusWithin);
-            switch (e.Key)
-            {
-                case Key.Escape:
-                    if (typing && row != null) { row.Focus(); break; }
-                    Close(); break;
-                case Key.PageDown: ShowPage(Pages[(Array.IndexOf(Pages, page) + 1) % Pages.Length]); FocusFirst(); break;
-                case Key.PageUp: ShowPage(Pages[(Array.IndexOf(Pages, page) + Pages.Length - 1) % Pages.Length]); FocusFirst(); break;
-                case Key.Up:
-                case Key.Down:
-                    if (rows.Count == 0) return;
-                    int i = row != null ? rows.IndexOf(row) + (e.Key == Key.Down ? 1 : -1) : rows.FindIndex(r => r.Selected);
-                    rows[Math.Max(0, Math.Min(rows.Count - 1, i))].Focus();
-                    break;
-                case Key.Left: if (typing || row == null) return; row.Step(-1); break;
-                case Key.Right: if (typing || row == null) return; row.Step(1); break;
-                case Key.Space: if (typing || row == null) return; row.Enter(); break;
-                case Key.Enter: if (row == null) return; row.Enter(); break;
-                default: return;
-            }
+            if (e.Key != Key.Escape) return;
+            var focus = Keyboard.FocusedElement;
+            if (focus is ComboBoxItem || (focus is ComboBox && ((ComboBox)focus).IsDropDownOpen)) return;   // closes its own menu
+            var box = focus as TextBox;
+            if (box != null && box.Text != (string)box.Tag) return;     // first takes back what was typed
+            if (openApp != null) GoBack(); else Close();
             e.Handled = true;
         }
     }

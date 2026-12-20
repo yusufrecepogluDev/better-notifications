@@ -12,6 +12,8 @@
 
 ![Settings window](assets/settings-en.png)
 
+![Settings window, dark](assets/settings-dark-en.png)
+
 ## What you can set
 
 | | |
@@ -25,7 +27,7 @@
 | **Alert** | Screen edge effect, sound, volume, your own WAV file |
 | **Game** | Always, or only while something is fullscreen |
 
-Everything in the settings works with the arrow keys.
+The settings follow the light or dark look of Windows, and everything in them can be reached with the keyboard.
 
 ## Install
 

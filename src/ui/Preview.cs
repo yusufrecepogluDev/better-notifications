@@ -2,121 +2,147 @@ using System;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 
 namespace BetterNotifications.Ui
 {
-    /// <summary>A small monitor with a game on it, showing where and how the card will appear.</summary>
+    /// <summary>A game scene with the card on it, showing where and how it will appear.</summary>
     class Preview : Border
     {
-        const double W = 308, H = 173;
-        readonly Canvas c = new Canvas { Width = W, Height = H, ClipToBounds = true };
+        const double W = 640, H = 232;
+        readonly Canvas c = new Canvas { Width = W, Height = H };
+        static BitmapImage scene;
 
         public Preview()
         {
+            Width = W; Height = H;
+            CornerRadius = new CornerRadius(12);
+            Clip = new RectangleGeometry(new Rect(0, 0, W, H), 12, 12);
             Child = c;
-            BorderBrush = Look.Ink;
-            BorderThickness = new Thickness(4);
-            Width = W + 8;
-            HorizontalAlignment = HorizontalAlignment.Left;
             System.Windows.Automation.AutomationProperties.SetName(this, Lang.T("preview"));
         }
 
-        public void Update(Settings s)
+        public static BitmapImage Scene
+        {
+            get
+            {
+                if (scene == null)
+                {
+                    scene = new BitmapImage();
+                    scene.BeginInit();
+                    scene.CacheOption = BitmapCacheOption.OnLoad;
+                    scene.StreamSource = typeof(Preview).Assembly.GetManifestResourceStream("scene.jpg");
+                    scene.EndInit();
+                    scene.Freeze();
+                }
+                return scene;
+            }
+        }
+
+        public void Update(Settings s, Toast t)
         {
             c.Children.Clear();
-            Scene();
+            c.Children.Add(Picture(0));
             if (s.Edge > 0) Edges(s.Edge);
-            if (s.Badge) Badge(s);
-            Card(s);
+            if (s.Badge && s.Position != CardPosition.TopRight) Badge(t);
+            Card(s, t);
         }
 
-        void Poly(string path, byte r, byte g, byte b)
+        static Image Picture(double blur)
         {
-            c.Children.Add(new Path { Data = Geometry.Parse(path), Fill = Look.B(r, g, b) });
-        }
-
-        void Box(double x, double y, double w, double h, Brush b, double radius)
-        {
-            var r = new Rectangle { Width = w, Height = h, Fill = b, RadiusX = radius, RadiusY = radius };
-            Canvas.SetLeft(r, x); Canvas.SetTop(r, y);
-            c.Children.Add(r);
-        }
-
-        void Scene()
-        {
-            Box(0, 0, W, H, Look.B(0x8F, 0xA7, 0xA6), 0);
-            Poly("M0,74 L40,52 72,70 118,34 160,66 206,44 252,72 308,48 V173 H0 Z", 0x6E, 0x8B, 0x8C);
-            Poly("M0,98 L54,78 110,96 170,80 238,98 308,82 V173 H0 Z", 0x4E, 0x6C, 0x6D);
-            Poly("M0,128 C60,112 120,118 170,124 S270,116 308,122 V173 H0 Z", 0x35, 0x50, 0x50);
-            Poly("M214,122 V92 h8 v-8 h14 v8 h8 V122 Z", 0x2B, 0x42, 0x44);
-            Poly("M62,126 l7,-34 7,34 Z M78,127 l5,-24 5,24 Z", 0x2B, 0x42, 0x44);
-            // crosshair, health, map
-            var white = new SolidColorBrush(Color.FromArgb(190, 255, 255, 255));
-            Box(W / 2 - 7, H / 2 - .5, 5, 1, white, 0); Box(W / 2 + 2, H / 2 - .5, 5, 1, white, 0);
-            Box(W / 2 - .5, H / 2 - 7, 1, 5, white, 0); Box(W / 2 - .5, H / 2 + 2, 1, 5, white, 0);
-            Box(10, H - 13, 52, 4, new SolidColorBrush(Color.FromArgb(90, 0, 0, 0)), 0); Box(10, H - 13, 37, 4, white, 0);
+            var i = new Image { Source = Scene, Width = W, Height = H, Stretch = Stretch.UniformToFill };
+            RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality);
+            if (blur > 0) i.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = blur };
+            return i;
         }
 
         void Edges(int strength)
         {
-            byte a = (byte)(70 + strength * 45);
-            double w = 30 + strength * 5;
+            byte a = (byte)(60 + strength * 45);
+            double w = 46 + strength * 12;
             for (int i = 0; i < 2; i++)
             {
-                var b = new LinearGradientBrush(Color.FromArgb(i == 0 ? a : (byte)0, 0x5C, 0xE0, 0xD2), Color.FromArgb(i == 0 ? (byte)0 : a, 0x5C, 0xE0, 0xD2), 0);
-                Box(i == 0 ? 0 : W - w, 0, w, H, b, 0);
+                var light = Color.FromArgb(a, 0x7C, 0xF0, 0xD8); var none = Color.FromArgb(0, 0x7C, 0xF0, 0xD8);
+                var r = new Rectangle { Width = w, Height = H, Fill = new LinearGradientBrush(i == 0 ? light : none, i == 0 ? none : light, 0) };
+                Canvas.SetLeft(r, i == 0 ? 0 : W - w);
+                c.Children.Add(r);
             }
         }
 
-        static TextBlock Text(string s, double size, Brush b, FontWeight w, double max)
+        static TextBlock Text(string s, double size, byte alpha, FontWeight w, double max)
         {
-            return new TextBlock { Text = s, FontFamily = new FontFamily("Segoe UI"), FontSize = size, Foreground = b, FontWeight = w, MaxWidth = max, TextTrimming = TextTrimming.CharacterEllipsis };
+            return new TextBlock { Text = s, FontSize = size, Foreground = new SolidColorBrush(Color.FromArgb(alpha, 255, 255, 255)), FontWeight = w, MaxWidth = max, TextTrimming = TextTrimming.CharacterEllipsis };
         }
 
-        static UIElement Face(double d)
+        static Grid Face(double d)
         {
             var g = new Grid { Width = d, Height = d };
-            g.Children.Add(new Ellipse { Fill = Look.B(0x3F, 0x7C, 0x85) });
-            var t = Text(Avatars.Initials(Lang.T("sample.name")), d * .42, Brushes.White, FontWeights.SemiBold, d);
+            g.Children.Add(new Ellipse { Fill = new SolidColorBrush(Color.FromRgb(0x4A, 0x5F, 0x8C)) });
+            var t = Text(Avatars.Initials(Lang.T("sample.name")), d * .42, 255, FontWeights.SemiBold, d);
             t.HorizontalAlignment = HorizontalAlignment.Center; t.VerticalAlignment = VerticalAlignment.Center;
             g.Children.Add(t);
             return g;
         }
 
-        void Card(Settings s)
+        void Card(Settings s, Toast t)
         {
             string head, line;
-            OverlayForm.CardText(TrayApp.SampleToast(), s.Content, true, out head, out line);
-            double k = s.Size <= 0 ? .85 : s.Size == 1 ? 1 : 1.25;
-            var texts = new StackPanel { Margin = new Thickness(7, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
-            texts.Children.Add(Text(head, 9.5, Brushes.White, FontWeights.SemiBold, 120));
-            texts.Children.Add(Text(line, 8, new SolidColorBrush(Color.FromArgb(225, 255, 255, 255)), FontWeights.Normal, 120));
-            var row = new StackPanel { Orientation = Orientation.Horizontal };
-            row.Children.Add(Face(22)); row.Children.Add(texts);
-            var card = new Border
+            OverlayForm.CardText(t, s.Content, true, out head, out line);
+            double k = (s.Size <= 0 ? .85 : s.Size == 1 ? 1 : 1.25) * .82;
+            var icon = SettingsWindow.IconSource(t.AppId);
+
+            var face = new Grid { Width = 50, Height = 50 };
+            if (s.Content == CardContent.AppOnly && icon != null) face.Children.Add(new Image { Source = icon });
+            else
             {
-                Child = row, Padding = new Thickness(6), CornerRadius = new CornerRadius(7), MinWidth = 118,
-                Background = s.Style == CardStyle.Glass ? new SolidColorBrush(Color.FromArgb(170, 0x1B, 0x2A, 0x31)) : Look.B(0x1B, 0x2A, 0x31),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(s.Style == CardStyle.Glass ? (byte)90 : (byte)40, 255, 255, 255)), BorderThickness = new Thickness(.6),
-                LayoutTransform = new ScaleTransform(k, k),
-            };
-            card.Measure(new Size(W, H));
-            double w = card.DesiredSize.Width, h = card.DesiredSize.Height;
+                face.Children.Add(Face(50));
+                if (icon != null) face.Children.Add(new Image { Source = icon, Width = 22, Height = 22, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, -4, -4) });
+            }
+            var texts = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+            texts.Children.Add(Text(head, 18, 255, FontWeights.SemiBold, 180));
+            texts.Children.Add(Text(line, 15, 225, FontWeights.Normal, 230));
+            var row = new DockPanel { Margin = new Thickness(14), LastChildFill = false };
+            row.Children.Add(face); row.Children.Add(texts);
+            if (head != t.Source)
+            {
+                var src = Text(t.Source, 12.5, 185, FontWeights.Normal, 110);
+                src.Margin = new Thickness(18, 6, 0, 0);
+                DockPanel.SetDock(src, Dock.Right);
+                row.Children.Add(src);
+            }
+            row.MinWidth = 262;
+            row.Measure(new Size(1000, 1000));
+            double w = row.DesiredSize.Width, h = row.DesiredSize.Height, pw = w * k, ph = h * k;
             int side = (int)s.Position % 3;
-            Canvas.SetLeft(card, side == 0 ? 9 : side == 1 ? (W - w) / 2 : W - w - 9);
-            Canvas.SetTop(card, s.Position <= CardPosition.TopRight ? 9 : H - h - 19);
-            c.Children.Add(card);
+            double x = Math.Round(side == 0 ? 18 : side == 1 ? (W - pw) / 2 : W - pw - 18), y = Math.Round(s.Position <= CardPosition.TopRight ? 18 : H - ph - 22);
+
+            var shape = new RectangleGeometry(new Rect(x, y, pw, ph), 16 * k, 16 * k);
+            if (s.Style == CardStyle.Glass)
+            {
+                var glass = new Canvas { Width = W, Height = H, Clip = shape };
+                glass.Children.Add(Picture(18));
+                glass.Children.Add(new Rectangle { Width = W, Height = H, Fill = new SolidColorBrush(Color.FromArgb(135, 0x14, 0x20, 0x26)) });
+                c.Children.Add(glass);
+            }
+            else c.Children.Add(new Path { Data = shape, Fill = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)) });
+            c.Children.Add(new Path { Data = shape, Stroke = new SolidColorBrush(Color.FromArgb(s.Style == CardStyle.Glass ? (byte)90 : (byte)45, 255, 255, 255)), StrokeThickness = .8 });
+            row.LayoutTransform = new ScaleTransform(k, k);
+            Canvas.SetLeft(row, x); Canvas.SetTop(row, y);
+            c.Children.Add(row);
         }
 
-        void Badge(Settings s)
+        void Badge(Toast t)
         {
-            if (s.Position == CardPosition.TopRight) return;   // the badge replaces the card there
             var p = new StackPanel { Orientation = Orientation.Horizontal };
-            p.Children.Add(Face(11));
-            p.Children.Add(new Border { Background = Look.Amber, CornerRadius = new CornerRadius(5), Margin = new Thickness(4, 0, 1, 0), Padding = new Thickness(4, 0, 4, 1), Child = Text("2", 7.5, Look.Ink, FontWeights.SemiBold, 20) });
-            var b = new Border { Child = p, Background = Look.B(0x1B, 0x2A, 0x31), CornerRadius = new CornerRadius(8), Padding = new Thickness(2) };
-            Canvas.SetRight(b, 8); Canvas.SetTop(b, 8);
+            p.Children.Add(Face(20));
+            var n = Text(Lang.T("sample.name"), 10.5, 255, FontWeights.SemiBold, 80);
+            n.Margin = new Thickness(6, 0, 7, 1); n.VerticalAlignment = VerticalAlignment.Center;
+            p.Children.Add(n);
+            p.Children.Add(new Border { Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xC4, 0x4D)), CornerRadius = new CornerRadius(8), Padding = new Thickness(5, 0, 5, 1), Height = 16, Margin = new Thickness(0, 0, 4, 0),
+                Child = new TextBlock { Text = "2", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)) } });
+            var b = new Border { Child = p, Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)), CornerRadius = new CornerRadius(13), Padding = new Thickness(3) };
+            Canvas.SetRight(b, 14); Canvas.SetTop(b, 14);
             c.Children.Add(b);
         }
     }
