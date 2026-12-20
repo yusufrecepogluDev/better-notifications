@@ -39,7 +39,7 @@ Dosya imzalı olmadığı için Windows ilk açılışta uyarabilir.
 
 ## Bilmende fayda var
 
-- **Kenarlıksız ve pencereli oyunlarda çalışır.** Windows'un tam ekran iyileştirmelerini kullanan tam ekran oyunlarda da çalışır, çoğu oyun böyledir. Eski tip *exclusive* tam ekran üstüne hiçbir pencere çizdirmez. Orada uyarı sesi iki kez çalar.
+- **Kenarlıksız ve pencereli oyunlarda çalışır.** Windows'un tam ekran iyileştirmelerini kullanan tam ekran oyunlarda da çalışır, çoğu oyun böyledir. Eski tip *exclusive* tam ekran üstüne hiçbir pencere çizdirmez. Orada hazır uyarı sesleri iki kez çalar.
 - **Uygulamanın Windows bildirimi göndermesi gerekir.** WhatsApp'ta sohbeti sessize aldıysan veya Discord'da bildirimleri kapattıysan gösterilecek bir şey yoktur.
 - **Windows'un kendi bildirimi ayrıdır.** Oyun dışındayken Windows kendi bildirimini de gösterebilir ve izleyenler onu görebilir. Nasıl kapatılacağı *Ayarlar > Oyun ve yayın* sayfasında yazar.
 - **WhatsApp hiç bildirim göndermiyor mu?** Kullanıcı Hesabı Denetimi tamamen kapalıysa (`EnableLUA=0`) WhatsApp Desktop bildirim gönderemez. Tekrar aç ve bilgisayarı yeniden başlat.

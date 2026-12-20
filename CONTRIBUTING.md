@@ -11,7 +11,7 @@ To try a translation without building, put the file in a folder called `lang` ne
 
 ## Add an app or a website
 
-Any app that sends Windows notifications already shows up. To have one treated as a messaging app (on by default, listed at the top), add part of its AppUserModelID to the lists in `src/AppCatalog.cs`. Messaging websites are in the same file.
+Any app that sends Windows notifications already shows up. To have one treated as a messaging app (on by default, listed at the top), add the start of a part of its AppUserModelID to the lists in `src/AppCatalog.cs`. Messaging websites are in the same file.
 
 Telling people, groups and calls apart needs a few lines in `src/Toast.cs` and a test in `tests/Tests.cs`.
 

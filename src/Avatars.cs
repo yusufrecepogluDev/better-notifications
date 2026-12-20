@@ -16,6 +16,7 @@ namespace BetterNotifications
     {
         const int MaxBytes = 4 * 1024 * 1024, MaxCached = 60;
         static readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
+        static readonly Dictionary<string, string> cachedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly object gate = new object();
 
         static Avatars()
@@ -29,7 +30,7 @@ namespace BetterNotifications
             Bitmap b = null;
             string file = LocalPath(t);
             if (file != null) b = FromFile(file);
-            if (b != null) { Remember(t.CountKey, b); return b; }
+            if (b != null) { Remember(t, b); return b; }
             lock (gate)
             {
                 Bitmap c;
@@ -37,7 +38,16 @@ namespace BetterNotifications
             }
         }
 
-        public static bool NeedsDownload(Toast t) { return IsAllowedUrl(t.ImageSrc); }
+        /// <summary>True if we have no picture yet, or the person changed it.</summary>
+        public static bool NeedsDownload(Toast t)
+        {
+            if (!IsAllowedUrl(t.ImageSrc)) return false;
+            string from;
+            lock (gate) return !cachedFrom.TryGetValue(t.CountKey, out from) || from != WithoutQuery(t.ImageSrc);
+        }
+
+        /// <summary>The part after ? is a signature that changes while the picture stays the same.</summary>
+        static string WithoutQuery(string url) { int q = url.IndexOf('?'); return q < 0 ? url : url.Substring(0, q); }
 
         /// <summary>Downloads in the background and calls back on a worker thread. The callback owns the bitmap.</summary>
         public static void Download(Toast t, Action<Bitmap> done)
@@ -48,7 +58,7 @@ namespace BetterNotifications
                 {
                     var b = Fetch(t.ImageSrc);
                     if (b == null) return;
-                    Remember(t.CountKey, b);
+                    Remember(t, b);
                     done(b);
                 }
                 catch (Exception ex) { Log.Write("Picture could not be downloaded: " + ex.GetType().Name + (ex is WebException ? " " + ((WebException)ex).Status : "")); }
@@ -74,8 +84,9 @@ namespace BetterNotifications
             }
         }
 
-        static void Remember(string key, Bitmap b)
+        static void Remember(Toast t, Bitmap b)
         {
+            string key = t.CountKey;
             lock (gate)
             {
                 Bitmap old;
@@ -84,8 +95,10 @@ namespace BetterNotifications
                 {
                     foreach (var c in cache.Values) c.Dispose();
                     cache.Clear();
+                    cachedFrom.Clear();
                 }
                 cache[key] = (Bitmap)b.Clone();
+                cachedFrom[key] = WithoutQuery(t.ImageSrc);
             }
         }
 

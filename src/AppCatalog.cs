@@ -14,9 +14,10 @@ namespace BetterNotifications
     {
         public const string WhatsAppId = "5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App";
 
-        // To support another app, add part of its AppUserModelID here.
-        static readonly string[] Chat = { "whatsapp", "discord", "telegram", "signal", "slack", "teams", "messenger", "viber", "instagram", "element.desktop", "teamspeak", "guilded" };
-        static readonly string[] Browsers = { "chrome", "opera", "msedge", "microsoftedge", "firefox", "308046b0af4a39cb", "brave", "vivaldi", "chromium", "zen", "librewolf", "yandexbrowser" };
+        // To support another app, add the start of one part of its AppUserModelID (parts are split at . _ - ! and spaces).
+        // "=x" means the whole part has to be x; use it for ordinary words that could be in the name of a game.
+        static readonly string[] Chat = { "whatsapp", "discord", "telegram", "whispersystems", "=slack", "=teams", "msteams", "microsoftteams", "=messenger", "=viber", "=instagram", "teamspeak", "guilded" };
+        static readonly string[] Browsers = { "=chrome", "operasoftware", "msedge", "microsoftedge", "firefox", "308046b0af4a39cb", "=brave", "bravesoftware", "=vivaldi", "=chromium", "librewolf", "yandexbrowser" };
 
         static readonly Dictionary<string, string> ChatSites = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
         {
@@ -28,20 +29,32 @@ namespace BetterNotifications
         public static AppKind KindOf(string id)
         {
             string s = (id ?? "").ToLowerInvariant();
-            foreach (var c in Chat) if (s.Contains(c)) return AppKind.Chat;
-            foreach (var b in Browsers) if (s.Contains(b) && !s.Contains("gameassist") && !s.Contains("devtools")) return AppKind.Browser;
+            var parts = s.Split('.', '_', '-', '!', ' ');
+            if (Matches(parts, Chat)) return AppKind.Chat;
+            if (Matches(parts, Browsers) && !s.Contains("gameassist") && !s.Contains("devtools")) return AppKind.Browser;
             return AppKind.Other;
+        }
+
+        static bool Matches(string[] parts, string[] known)
+        {
+            foreach (var k in known)
+                foreach (var p in parts)
+                    if (k[0] == '=' ? p == k.Substring(1) : p.StartsWith(k, StringComparison.Ordinal)) return true;
+            return false;
         }
 
         public static bool IsWhatsApp(string id) { return (id ?? "").IndexOf("whatsapp", StringComparison.OrdinalIgnoreCase) >= 0; }
         public static bool IsDiscord(string id) { return (id ?? "").IndexOf("discord", StringComparison.OrdinalIgnoreCase) >= 0; }
-        public static bool IsChatSite(string host) { return ChatSites.ContainsKey(host ?? ""); }
+        public static bool IsChatSite(string host) { return SiteName(host) != null; }
 
         /// <summary>Friendly name for a known site, otherwise null.</summary>
         public static string SiteName(string host)
         {
-            string n;
-            return ChatSites.TryGetValue(host ?? "", out n) ? n : null;
+            string n, h = host ?? "";
+            // canary.discord.com counts as discord.com
+            for (; h.IndexOf('.') > 0; h = h.Substring(h.IndexOf('.') + 1))
+                if (ChatSites.TryGetValue(h, out n)) return n;
+            return null;
         }
 
         /// <summary>Ids of apps that have sent notifications on this computer.</summary>

@@ -29,7 +29,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Wav();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Wav();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -116,10 +116,39 @@ namespace BetterNotifications
             var yt = new Toast { AppId = OP, Host = "youtube.com", Title = "x" }; var web = new Toast { AppId = OP, Host = "web.whatsapp.com", Title = "x" };
             Eq("site off", Filter.Check(s, yt), "ordinary sites start off");
             Eq(null, Filter.Check(s, web), "messaging sites start on");
+            Eq(null, Filter.Check(s, new Toast { AppId = OP, Host = "canary.discord.com", Title = "x" }), "subdomain of a messaging site starts on");
+            Eq("site off", Filter.Check(s, new Toast { AppId = OP, Host = "notdiscord.com", Title = "x" }), "lookalike is not a messaging site");
             var op = Settings.DefaultRule(OP, "Opera"); op.Sites["youtube.com"] = true; op.Sites["web.whatsapp.com"] = false; s.Apps[OP] = op;
             Eq(null, Filter.Check(s, yt), "site switched on");
             Eq("site off", Filter.Check(s, web), "site switched off");
             Eq("app off", Filter.Check(s, new Toast { AppId = "com.nvidia.nvapp", Title = "x" }), "other apps start off");
+        }
+
+        static void Kinds()
+        {
+            foreach (var id in new[] { WA, DC, "org.whispersystems.signal-desktop", "TelegramMessengerLLP.TelegramDesktop_t4vj0pshhgkwm!Telegram.TelegramDesktop.Store", "MSTeams_8wekyb3d8bbwe!MSTeams" })
+                Eq(AppKind.Chat, AppCatalog.KindOf(id), "chat: " + id);
+            foreach (var id in new[] { OP, "Chrome", "MSEdge", "308046B0AF4A39CB", "Brave" })
+                Eq(AppKind.Browser, AppCatalog.KindOf(id), "browser: " + id);
+            foreach (var id in new[] { "com.squirrel.SignalRgb.SignalRgb", "SignalRGB", "com.hoyoverse.ZenlessZoneZero", "Cooperation.Game", "com.nvidia.nvapp", "SquareEnix.BravelyDefault", "ChromeRunner.Game", "SlackerSim" })
+                Eq(AppKind.Other, AppCatalog.KindOf(id), "other: " + id);
+        }
+
+        static void ManyEmojiCards()
+        {
+            // The text cache must never throw away a picture the current card still needs
+            string error = "";
+            using (var bmp = new System.Drawing.Bitmap(800, 300))
+            using (var g = System.Drawing.Graphics.FromImage(bmp))
+            using (var o = new OverlayForm(new Settings()))
+                try
+                {
+                    for (int i = 0; i < 80; i++)
+                        o.DrawForScreenshot(g, new System.Drawing.Rectangle(0, 0, 800, 300), new Toast { AppName = "App", Title = "Deniz \U0001F338", Body = "message " + i, Kind = ToastKind.Direct },
+                            null, new Settings { Content = CardContent.Message, Style = CardStyle.Solid }, null);
+                }
+                catch (Exception ex) { error = ex.GetType().Name; }
+            Eq("", error, "80 cards from a name with an emoji");
         }
 
         static void Config()

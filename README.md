@@ -39,7 +39,7 @@ The file is not signed, so Windows may warn you the first time.
 
 ## Good to know
 
-- **Borderless or windowed games work.** So do fullscreen games that use Windows' fullscreen optimizations, which is most of them. Old *exclusive* fullscreen does not let any window on top. There the alert sound plays twice instead.
+- **Borderless or windowed games work.** So do fullscreen games that use Windows' fullscreen optimizations, which is most of them. Old *exclusive* fullscreen does not let any window on top. There the built-in alert sounds play twice instead.
 - **The app must send a Windows notification.** If you muted a chat in WhatsApp or turned off notifications in Discord, there is nothing to show.
 - **Windows' own pop-ups are separate.** Outside a game, Windows may still show its pop-up, and viewers can see that one. *Settings > Game and stream* explains how to turn it off.
 - **WhatsApp shows no notifications at all?** If User Account Control is turned off completely (`EnableLUA=0`), WhatsApp Desktop cannot send any. Turn it back on and restart.

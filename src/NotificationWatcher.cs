@@ -29,6 +29,7 @@ namespace BetterNotifications
         volatile WatcherState state = WatcherState.Starting;
         readonly object gate = new object();
         readonly Dictionary<uint, Toast> present = new Dictionary<uint, Toast>();
+        readonly Dictionary<uint, DateTime> waiting = new Dictionary<uint, DateTime>();   // XML not there yet
         readonly HashSet<uint> dismissed = new HashSet<uint>();
         bool firstPoll = true;
         int lastPending = -1, errors;
@@ -119,7 +120,16 @@ namespace BetterNotifications
             {
                 ids.Add(n.Id);
                 lock (gate) if (present.ContainsKey(n.Id)) continue;
-                var t = Read(n);
+                bool complete;
+                var t = Read(n, out complete);
+                if (!complete && !firstPoll)
+                {
+                    // Without the XML we cannot tell a group from a person, so give Windows a moment to write it
+                    DateTime since;
+                    if (!waiting.TryGetValue(n.Id, out since)) waiting[n.Id] = since = DateTime.UtcNow;
+                    if ((DateTime.UtcNow - since).TotalSeconds < 3) continue;
+                }
+                waiting.Remove(n.Id);
                 lock (gate) present[t.Id] = t;
                 if (!firstPoll && t.AgeSeconds < FreshSeconds) fresh.Add(t);
                 if (!firstPoll)
@@ -128,6 +138,7 @@ namespace BetterNotifications
                 }
             }
             firstPoll = false;
+            foreach (var id in waiting.Keys.Where(x => !ids.Contains(x)).ToList()) waiting.Remove(id);
 
             lock (gate)
             {
@@ -148,7 +159,7 @@ namespace BetterNotifications
             }
         }
 
-        static Toast Read(UserNotification n)
+        static Toast Read(UserNotification n, out bool complete)
         {
             string name = "", appId = "", xml, tag;
             try { name = n.AppInfo.DisplayInfo.DisplayName ?? ""; } catch { }
@@ -163,6 +174,7 @@ namespace BetterNotifications
             catch { }
             // The database row can appear a moment after the notification itself
             for (int i = 0; !ToastDb.Read(n.Id, out xml, out tag) && i < 3; i++) Thread.Sleep(40);
+            complete = xml != null;
             var t = ToastParser.Parse(n.Id, appId, name, xml, tag, texts);
             try { t.AgeSeconds = (DateTimeOffset.Now - n.CreationTime).TotalSeconds; } catch { }
             return t;

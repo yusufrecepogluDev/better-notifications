@@ -138,6 +138,7 @@ namespace BetterNotifications
                 mode = Mode.In;
                 phaseStart = DateTime.Now;
                 Frame();
+                if (mode == Mode.Hidden) return;
                 ShowNoActivate();
             }
             anim.Start();
@@ -216,6 +217,17 @@ namespace BetterNotifications
 
         void Frame()
         {
+            try { NextFrame(); }
+            catch (Exception ex)
+            {
+                // Never get stuck half way: the next notification must be able to show
+                Log.Write("Card could not be drawn: " + ex.GetType().Name);
+                HideNow();
+            }
+        }
+
+        void NextFrame()
+        {
             float t = (float)(DateTime.Now - phaseStart).TotalSeconds;
             switch (mode)
             {
@@ -266,6 +278,7 @@ namespace BetterNotifications
         void RenderCard(float slide, float alpha)
         {
             if (screen.Width == 0) PickScreen();
+            TextRun.Trim();
             string head, line;
             bool names = NameAllowed;
             CardText(toast, cfg.Content, names, out head, out line);
@@ -391,6 +404,7 @@ namespace BetterNotifications
         void RenderBadge()
         {
             if (screen.Width == 0) PickScreen();
+            TextRun.Trim();
             bool names = NameAllowed && badgeName.Length > 0;
             string name = names ? badgeName : Lang.T("badge.unread");
             using (var f = new Font("Segoe UI Semibold", 13.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
@@ -439,11 +453,6 @@ namespace BetterNotifications
                 string key = s + "\u0001" + f.Name + f.Size + "|" + c.ToArgb() + "|" + (int)max + "|" + shadowPx;
                 TextRun r;
                 if (cache.TryGetValue(key, out r)) return r;
-                if (cache.Count > 24)
-                {
-                    foreach (var o in cache.Values) if (o.img != null) o.img.Dispose();
-                    cache.Clear();
-                }
                 r = new TextRun { size = f.Size, family = f.Name, color = c, shadow = shadowPx };
                 if (s.Length > 300) s = s.Substring(0, 300);
                 if (EmojiText.NeedsColor(s)) r.MakeImage(s, weight, max);
@@ -455,6 +464,14 @@ namespace BetterNotifications
                 }
                 cache[key] = r;
                 return r;
+            }
+
+            /// <summary>Call before building a card, never in between: runs in use must keep their pictures.</summary>
+            public static void Trim()
+            {
+                if (cache.Count <= 24) return;
+                foreach (var o in cache.Values) if (o.img != null) o.img.Dispose();
+                cache.Clear();
             }
 
             void MakeImage(string s, int weight, float max)

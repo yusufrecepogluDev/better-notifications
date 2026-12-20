@@ -285,7 +285,7 @@ namespace BetterNotifications.Ui
                     Add(new ActionRow("nosites", Lang.T("site.none"), Lang.T("site.none.help"), 1, "", null));
             }
             bool wa = AppCatalog.IsWhatsApp(a.Id) || a.Sites.ContainsKey("web.whatsapp.com");
-            bool dc = AppCatalog.IsDiscord(a.Id) || a.Sites.ContainsKey("discord.com");
+            bool dc = AppCatalog.IsDiscord(a.Id) || a.Sites.Keys.Any(h => AppCatalog.SiteName(h) == "Discord");
             if (wa || dc)
             {
                 Switch(wa ? "app.people" : "app.dm", 1, () => a.Direct, v => a.Direct = v);

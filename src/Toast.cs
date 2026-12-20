@@ -92,7 +92,7 @@ namespace BetterNotifications
 
             if (AppCatalog.IsWhatsApp(t.AppId) || t.Host == "web.whatsapp.com")
                 ReadWhatsApp(t, launch, actions, scenario, tag ?? "");
-            else if (AppCatalog.IsDiscord(t.AppId) || t.Host == "discord.com")
+            else if (AppCatalog.IsDiscord(t.AppId) || AppCatalog.SiteName(t.Host) == "Discord")
                 ReadDiscord(t);
             else if (scenario == "incomingCall") t.Kind = ToastKind.Call;
             return t;

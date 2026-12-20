@@ -18,6 +18,7 @@ namespace BetterNotifications
         readonly HazeEffect haze = new HazeEffect();
         readonly NotificationWatcher watcher;
         readonly Timer saveTimer = new Timer { Interval = 400 };
+        readonly Timer badgeTimer = new Timer { Interval = 1500 };
         readonly Icon iconIdle, iconPending, iconOff;
         Ui.SettingsWindow window;
         bool paused, warned;
@@ -49,9 +50,13 @@ namespace BetterNotifications
             saveTimer.Tick += delegate { saveTimer.Stop(); Settings.Save(); };
             watcher = new NotificationWatcher(Settings.Clone());
             watcher.Arrived += t => OnUi(() => Show(t));
-            watcher.PendingChanged += n => OnUi(() => { pending = n; overlay.SetPending(paused ? 0 : n); Status(); });
+            watcher.PendingChanged += n => OnUi(() => { pending = n; UpdateBadge(); Status(); });
             watcher.StateChanged += s => OnUi(OnState);
             watcher.SourceSeen += (id, name, host) => OnUi(() => Learn(id, name, host));
+            // With "only in fullscreen" the badge has to come and go with the game
+            badgeTimer.Tick += delegate { if (Settings.OnlyInGame) UpdateBadge(); };
+            badgeTimer.Start();
+            Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             watcher.Start();
             tray.Visible = true;
             Status();
@@ -83,6 +88,14 @@ namespace BetterNotifications
             Alert(t, null);
         }
 
+        void UpdateBadge()
+        {
+            bool allowed = !paused && (!Settings.OnlyInGame || Native.IsFullscreenForeground());
+            overlay.SetPending(allowed ? pending : 0);
+        }
+
+        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); }
+
         void Alert(Toast t, Settings test)
         {
             var s = test ?? Settings;
@@ -91,7 +104,7 @@ namespace BetterNotifications
             if (s.Edge > 0 && t.Alert == AlertLevel.Full) PlayEdge(s.Edge);
             var pic = t.AppId.Length > 0 ? Avatars.GetNow(t) : null;
             overlay.ShowToast(t, pic, test);
-            if (pic == null && Avatars.NeedsDownload(t))
+            if (s.Content != CardContent.AppOnly && Avatars.NeedsDownload(t))
                 Avatars.Download(t, b => OnUi(() => overlay.PictureArrived(t, b)));
             // In old exclusive fullscreen the sound is the only thing that gets through, so it plays twice
             if (t.Alert != AlertLevel.CardOnly || exclusive) Chime.Play(s, exclusive);
@@ -119,6 +132,7 @@ namespace BetterNotifications
         {
             var c = Settings.Clone();
             overlay.Update(c);
+            UpdateBadge();
             watcher.Update(c);
             saveTimer.Stop(); saveTimer.Start();
         }
@@ -208,7 +222,7 @@ namespace BetterNotifications
         public void TogglePause()
         {
             paused = !paused;
-            if (paused) overlay.HideNow(); else overlay.SetPending(pending);
+            if (paused) overlay.HideNow(); else UpdateBadge();
             Status();
         }
 
@@ -238,9 +252,11 @@ namespace BetterNotifications
 
         protected override void ExitThreadCore()
         {
+            if (window != null) window.Close();      // also takes over a name that is still being typed
             if (saveTimer.Enabled) { saveTimer.Stop(); Settings.Save(); }
+            Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
+            badgeTimer.Stop();
             watcher.Stop();
-            if (window != null) window.Close();
             tray.Visible = false;
             tray.Dispose();
             overlay.HideNow();

@@ -27,7 +27,6 @@ namespace BetterNotifications
         int depthX, depthY;
         float[] rowA, rowB, colA, colB, curtain, hue, ray, vprof;
         bool running;
-        int frames; double workMs;
 
         public bool Supported { get; private set; }
 
@@ -65,7 +64,6 @@ namespace BetterNotifications
             Rectangle[] rects = { top, bottom, left, right };
             for (int i = 0; i < 4; i++) edges[i].Prepare(rects[i], mon, m);
 
-            frames = 0; workMs = 0;
             running = true;
             clock.Restart();
             Tick();
@@ -79,8 +77,6 @@ namespace BetterNotifications
             if (!running) return;
             running = false;
             foreach (var e in edges) e.Release();
-            if (frames > 0)
-                Log.Write("Edge effect: " + frames + " frames, average " + (workMs / frames).ToString("0.0") + " ms");
         }
 
         void Tick()
@@ -94,7 +90,6 @@ namespace BetterNotifications
         void RenderAt(double el, bool present)
         {
             float t = (float)(el / DurationSec);
-            var sw = Stopwatch.StartNew();
             float tau = (float)el;
             float k = 1f / scale;
 
@@ -145,8 +140,6 @@ namespace BetterNotifications
             }
             finally { Native.ReleaseDC(IntPtr.Zero, screenDc); }
 
-            frames++;
-            workMs += sw.Elapsed.TotalMilliseconds;
         }
 
         /// <summary>Developer tool: writes one moment of the effect, over a screenshot, to a PNG.

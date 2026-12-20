@@ -98,7 +98,7 @@ namespace BetterNotifications
                 if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath, Encoding.UTF8));
                 return MigrateOld() ?? new Settings();
             }
-            catch (Exception ex) { Log.Write("Settings could not be read: " + ex.Message); return new Settings(); }
+            catch (Exception ex) { Log.Write("Settings could not be read: " + ex.GetType().Name); return new Settings(); }
         }
 
         public static Settings Parse(string text)
@@ -212,7 +212,7 @@ namespace BetterNotifications
                 if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
                 else File.Move(tmp, FilePath);
             }
-            catch (Exception ex) { Log.Write("Settings could not be saved: " + ex.Message); }
+            catch (Exception ex) { Log.Write("Settings could not be saved: " + ex.GetType().Name); }
         }
 
         // ------------------------------------------------------------------ upgrade from the first version ("Fisilti")
@@ -350,6 +350,8 @@ namespace BetterNotifications
         {
             try
             {
+                // Windows folder names often contain the person's own name
+                msg = msg.Replace(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "~");
                 lock (Gate)
                 {
                     Directory.CreateDirectory(Settings.Dir);
