@@ -11,29 +11,29 @@ using System.Windows.Forms;
 namespace BetterNotifications
 {
     /// <summary>
-    /// The notification card shown over the game, and the small unread badge left behind.
-    /// The window lets clicks through, never takes focus, and is excluded from screen capture
-    /// (WDA_EXCLUDEFROMCAPTURE), so streams and recordings do not see it.
+    /// The notification card shown over the game. It also moves the unread badge, which lives in a window of its
+    /// own: a card in the same corner pushes it down on the way in and lets it back up on the way out.
     /// </summary>
-    class OverlayForm : Form
+    class OverlayForm : LayeredForm
     {
-        enum Mode { Hidden, In, Hold, Out, Badge }
-        const float InSec = 0.5f, OutSec = 0.35f;
+        enum Mode { Hidden, In, Hold, Out }
+        const float InSec = 0.5f, OutSec = 0.65f;
 
         Settings cfg, baseCfg;        // cfg differs from baseCfg only while a test card is up
         Mode mode = Mode.Hidden;
-        readonly Timer anim = new Timer { Interval = 16 };
-        readonly Timer topmost = new Timer { Interval = 1500 };
+        readonly Timer anim = new Timer { Interval = 15 };
         Toast toast = new Toast();
-        Bitmap avatar, badgeAvatar, backdrop;
-        string badgeName = "";
-        int pending;
+        Bitmap avatar, backdrop;
         DateTime phaseStart, lastRender;
         Rectangle screen;
-        float scale = 1f;
-        bool captureProtected;
+        float dpi = 1f, scale = 1f;
+        float slide, alpha, slideFrom, alphaFrom;   // where the card is now, and where this phase began
+        int cardBottom;
 
-        public bool CaptureProtected { get { return captureProtected; } }
+        readonly BadgeForm badge = new BadgeForm();
+        string badgeName = "";
+        int pending;
+        DateTime sampleUntil;         // a test card brings a sample badge when nothing is unread
 
         /// <summary>Hiding from capture needs Windows 10 version 2004 (build 19041).</summary>
         public static bool CaptureSupported
@@ -44,35 +44,15 @@ namespace BetterNotifications
         public OverlayForm(Settings s)
         {
             cfg = baseCfg = s;
-            FormBorderStyle = FormBorderStyle.None;
-            ShowInTaskbar = false;
-            StartPosition = FormStartPosition.Manual;
-            Text = "Better Notifications overlay";
             anim.Tick += delegate { Frame(); };
-            topmost.Tick += delegate { if (mode != Mode.Hidden) BringTop(); };
-        }
-
-        protected override bool ShowWithoutActivation { get { return true; } }
-
-        protected override CreateParams CreateParams
-        {
-            get
-            {
-                var cp = base.CreateParams;
-                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW
-                              | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
-                return cp;
-            }
         }
 
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyCaptureProtection(); }
 
-        protected override void WndProc(ref Message m)
+        protected override void Dispose(bool disposing)
         {
-            const int WM_NCHITTEST = 0x84, HTTRANSPARENT = -1, WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3;
-            if (m.Msg == WM_NCHITTEST) { m.Result = (IntPtr)HTTRANSPARENT; return; }
-            if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
-            base.WndProc(ref m);
+            if (disposing) { anim.Dispose(); badge.Dispose(); }
+            base.Dispose(disposing);
         }
 
         // ------------------------------------------------------------------ settings and capture protection
@@ -81,11 +61,11 @@ namespace BetterNotifications
         {
             bool testing = !ReferenceEquals(cfg, baseCfg);
             baseCfg = s;
-            if (testing && mode != Mode.Hidden && mode != Mode.Badge) return;   // applied when the test card ends
+            if (testing && mode != Mode.Hidden) return;   // applied when the test card ends
             cfg = s;
             ApplyCaptureProtection();
-            if (mode == Mode.Badge) { if (!cfg.Badge) HideNow(); else { PickScreen(); RenderBadge(); } }
-            else if (mode == Mode.Hidden) SetPending(pending);
+            if (mode == Mode.Hidden) scale = dpi * SizeFactor(cfg.Size);    // same screen: the one in front now is our own settings window
+            anim.Start();
         }
 
         void RestoreBase()
@@ -98,17 +78,12 @@ namespace BetterNotifications
         void ApplyCaptureProtection()
         {
             if (!IsHandleCreated) return;
-            bool ok = Native.SetWindowDisplayAffinity(Handle, cfg.HideFromCapture ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
-            uint cur;
-            captureProtected = cfg.HideFromCapture && ok && Native.GetWindowDisplayAffinity(Handle, out cur) && cur == Native.WDA_EXCLUDEFROMCAPTURE;
-            if (cfg.HideFromCapture && !captureProtected) Log.Write("Hiding from capture is not available; names will not be shown.");
+            Protect(cfg.HideFromCapture);
+            if (cfg.HideFromCapture && !CaptureProtected) Log.Write("Hiding from capture is not available; names will not be shown.");
         }
 
         /// <summary>If the user asked to be hidden from streams but Windows cannot do it, never show names.</summary>
-        bool NameAllowed
-        {
-            get { return cfg.Content != CardContent.AppOnly && (!cfg.HideFromCapture || captureProtected); }
-        }
+        static bool NameAllowed(Settings s, bool isProtected) { return s.Content != CardContent.AppOnly && (!s.HideFromCapture || isProtected); }
 
         // ------------------------------------------------------------------ public
 
@@ -121,10 +96,12 @@ namespace BetterNotifications
             bool visible = mode == Mode.In || mode == Mode.Hold;
             toast = t;
             SetAvatar(picture);
-            if (test == null && (t.Kind == ToastKind.Direct || t.Kind == ToastKind.Group))
+            bool sample = test != null && pending <= 0;
+            if (sample) sampleUntil = DateTime.Now.AddSeconds(InSec + test.Seconds + OutSec + 2);
+            if (sample || (test == null && (t.Kind == ToastKind.Direct || t.Kind == ToastKind.Group)))
             {
                 badgeName = t.Title;
-                Swap(ref badgeAvatar, picture == null ? null : (Bitmap)picture.Clone());
+                badge.SetPicture(picture == null ? null : (Bitmap)picture.Clone());
             }
             if (visible)
             {
@@ -132,11 +109,10 @@ namespace BetterNotifications
             }
             else
             {
-                PickScreen();
+                if (mode == Mode.Hidden) { PickScreen(); slide = alpha = 0; }
                 // Without capture protection the card would blur itself, so grab the background once, up front
-                Swap(ref backdrop, !captureProtected && cfg.Style == CardStyle.Glass ? GrabScreen(screen) : null);
-                mode = Mode.In;
-                phaseStart = DateTime.Now;
+                if (backdrop == null && !CaptureProtected && cfg.Style == CardStyle.Glass) backdrop = GrabScreen(screen);
+                Begin(Mode.In);       // a card on its way out turns around where it is
                 Frame();
                 if (mode == Mode.Hidden) return;
                 ShowNoActivate();
@@ -149,8 +125,8 @@ namespace BetterNotifications
         {
             if (badgeName == t.Title)
             {
-                Swap(ref badgeAvatar, (Bitmap)picture.Clone());
-                if (mode == Mode.Badge) RenderBadge();
+                badge.SetPicture((Bitmap)picture.Clone());
+                anim.Start();
             }
             if (toast.CountKey != t.CountKey) { picture.Dispose(); return; }
             SetAvatar(picture);
@@ -159,65 +135,60 @@ namespace BetterNotifications
 
         public void SetPending(int n)
         {
+            if (!IsHandleCreated) CreateHandle();
             pending = n;
-            if (mode == Mode.Badge)
-            {
-                if (pending <= 0 || !cfg.Badge) HideNow(); else RenderBadge();
-            }
-            else if (mode == Mode.Hidden && pending > 0 && cfg.Badge)
-            {
-                PickScreen();
-                mode = Mode.Badge;
-                RenderBadge();
-                ShowNoActivate();
-            }
+            if (mode == Mode.Hidden && !badge.OnScreen && BadgeCount > 0) PickScreen();
+            anim.Start();
         }
 
+        /// <summary>Takes everything off the screen at once.</summary>
         public void HideNow()
         {
             anim.Stop();
-            topmost.Stop();
+            pending = 0;
+            sampleUntil = DateTime.MinValue;
+            badge.HideNow();
+            HideCard();
+        }
+
+        void HideCard()
+        {
             mode = Mode.Hidden;
+            slide = alpha = 0;
             Swap(ref backdrop, null);
-            if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
+            HideWindow();
             RestoreBase();
         }
 
         // ------------------------------------------------------------------ window helpers
 
         void SetAvatar(Bitmap b) { if (!ReferenceEquals(avatar, b)) Swap(ref avatar, b); }
-        static void Swap(ref Bitmap field, Bitmap value) { if (field != null) field.Dispose(); field = value; }
 
         void PickScreen()
         {
             // The monitor the game is on
             IntPtr fg = Native.GetForegroundWindow();
             screen = (fg != IntPtr.Zero ? Screen.FromHandle(fg) : Screen.PrimaryScreen).Bounds;
-            scale = Math.Max(1f, Native.DpiScaleForWindow(fg != IntPtr.Zero ? fg : Handle)) * SizeFactor(cfg.Size);
+            dpi = Math.Max(1f, Native.DpiScaleForWindow(fg != IntPtr.Zero ? fg : Handle));
+            scale = dpi * SizeFactor(cfg.Size);
         }
 
         static float SizeFactor(int size) { return size <= 0 ? 0.85f : size == 1 ? 1f : 1.25f; }
 
-        void ShowNoActivate()
-        {
-            Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
-            BringTop();
-            topmost.Start();
-        }
-
-        void BringTop()
-        {
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
-        }
-
         int S(float v) { return (int)Math.Round(v * scale); }
         static float EaseOut(float x) { x = Math.Max(0, Math.Min(1, x)); return 1 - (1 - x) * (1 - x) * (1 - x); }
-        static float EaseIn(float x) { x = Math.Max(0, Math.Min(1, x)); return x * x * x; }
+        static float EaseInOut(float x) { x = Math.Max(0, Math.Min(1, x)); return x * x * (3 - 2 * x); }
 
         void Frame()
         {
-            try { NextFrame(); }
+            try
+            {
+                NextFrame();
+                if (MoveBadge() || mode != Mode.Hidden) return;
+                anim.Stop();
+                // Nothing left on screen: the next badge may be about someone else
+                if (BadgeCount <= 0) { badgeName = ""; badge.SetPicture(null); }
+            }
             catch (Exception ex)
             {
                 // Never get stuck half way: the next notification must be able to show
@@ -226,29 +197,56 @@ namespace BetterNotifications
             }
         }
 
+        void Begin(Mode m) { mode = m; phaseStart = DateTime.Now; slideFrom = slide; alphaFrom = alpha; }
+
         void NextFrame()
         {
             float t = (float)(DateTime.Now - phaseStart).TotalSeconds;
             switch (mode)
             {
                 case Mode.In:
-                    if (t >= InSec) { mode = Mode.Hold; phaseStart = DateTime.Now; RenderCard(1, 1); }
-                    else RenderCard(EaseOut(t / InSec), EaseOut(t / 0.25f));
+                    if (t >= InSec) { Begin(Mode.Hold); RenderCard(1, 1); }
+                    else RenderCard(slideFrom + (1 - slideFrom) * EaseOut(t / InSec), alphaFrom + (1 - alphaFrom) * EaseOut(t / 0.25f));
                     return;
                 case Mode.Hold:
-                    if (t >= cfg.Seconds) { mode = Mode.Out; phaseStart = DateTime.Now; return; }
+                    if (t >= cfg.Seconds) { Begin(Mode.Out); return; }
                     // Glass follows the game behind it at about 12 fps; a solid card is drawn once
                     if (cfg.Style == CardStyle.Glass && backdrop == null && (DateTime.Now - lastRender).TotalMilliseconds >= 80) RenderCard(1, 1);
                     return;
                 case Mode.Out:
-                    if (t < OutSec) { float k = EaseIn(t / OutSec); RenderCard(1 - k, 1 - k); return; }
-                    anim.Stop();
-                    RestoreBase();
-                    Swap(ref backdrop, null);
-                    if (cfg.Badge && pending > 0) { mode = Mode.Badge; PickScreen(); RenderBadge(); }
-                    else HideNow();
+                    // Back towards the edge it came from, fading all the way
+                    if (t < OutSec) RenderCard(slideFrom * (1 - EaseInOut(t / OutSec)), alphaFrom * (1 - EaseInOut(t / (OutSec * 0.9f))));
+                    else HideCard();
                     return;
             }
+        }
+
+        // ------------------------------------------------------------------ badge
+
+        int BadgeCount
+        {
+            get
+            {
+                if (!baseCfg.Badge) return 0;
+                return pending > 0 ? pending : DateTime.Now < sampleUntil ? Math.Max(1, toast.Count) : 0;
+            }
+        }
+
+        /// <summary>The badge sits in the top right corner, or right under a card that is in its place.</summary>
+        public static int BadgeTop(int corner, bool cardInCorner, int cardBottom, int gap)
+        {
+            return cardInCorner ? Math.Max(corner, cardBottom + gap) : corner;
+        }
+
+        /// <returns>true while the badge still has something to do</returns>
+        bool MoveBadge()
+        {
+            int n = BadgeCount;
+            if (n <= 0 && !badge.OnScreen) return false;
+            if (screen.Width == 0) PickScreen();
+            int y = BadgeTop(screen.Top + S(24), mode != Mode.Hidden && cfg.Position == CardPosition.TopRight, cardBottom, S(10));
+            bool names = NameAllowed(baseCfg, badge.Prepare(baseCfg.HideFromCapture)) && badgeName.Length > 0;
+            return badge.Step(n, names ? badgeName : null, scale, screen.Right - S(24), y) || (pending <= 0 && n > 0);
         }
 
         // ------------------------------------------------------------------ card
@@ -272,15 +270,16 @@ namespace BetterNotifications
             else line = t.Count == 1 ? Lang.T("card.message1") : Lang.T("card.messages", t.Count);
         }
 
-        static readonly Color SolidFill = Color.FromArgb(250, 0x1B, 0x2A, 0x31);
+        public static readonly Color SolidFill = Color.FromArgb(250, 0x1B, 0x2A, 0x31);
 
         /// <param name="slide">0 = off screen, 1 = in place</param>
         void RenderCard(float slide, float alpha)
         {
+            this.slide = slide; this.alpha = alpha;
             if (screen.Width == 0) PickScreen();
             TextRun.Trim();
             string head, line;
-            bool names = NameAllowed;
+            bool names = NameAllowed(cfg, CaptureProtected);
             CardText(toast, cfg.Content, names, out head, out line);
             bool showSource = head != toast.Source;
 
@@ -289,7 +288,7 @@ namespace BetterNotifications
             using (var fSource = new Font("Segoe UI", 12.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
             {
                 int pad = S(14), pic = S(50), gap = S(14), maxText = S(350);
-                float srcW = showSource ? Measure(toast.Source, fSource) + S(18) : 0;
+                float srcW = showSource ? TextRun.Measure(toast.Source, fSource) + S(18) : 0;
                 var headRun = TextRun.Make(head, fHead, 600, Color.White, maxText - srcW, scale);
                 var lineRun = TextRun.Make(line, fLine, 400, Color.FromArgb(225, 255, 255, 255), maxText, scale);
                 int W = Math.Max(S(290), (int)(pad + pic + gap + Math.Max(headRun.Width + srcW, lineRun.Width) + S(20)));
@@ -302,6 +301,7 @@ namespace BetterNotifications
                 int yEnd = top ? screen.Top + margin : screen.Bottom - H - S(56);
                 int yStart = top ? screen.Top - H - sh : screen.Bottom + sh;
                 int y = (int)Math.Round(yStart + (yEnd - yStart) * slide);
+                cardBottom = y + H;
 
                 using (var bmp = new Bitmap(W + sh * 2, H + sh * 2, PixelFormat.Format32bppPArgb))
                 {
@@ -399,150 +399,6 @@ namespace BetterNotifications
             catch { return null; }
         }
 
-        // ------------------------------------------------------------------ badge
-
-        void RenderBadge()
-        {
-            if (screen.Width == 0) PickScreen();
-            TextRun.Trim();
-            bool names = NameAllowed && badgeName.Length > 0;
-            string name = names ? badgeName : Lang.T("badge.unread");
-            using (var f = new Font("Segoe UI Semibold", 13.5f * scale, FontStyle.Regular, GraphicsUnit.Pixel))
-            {
-                var nameRun = TextRun.Make(name, f, 600, Color.White, S(180), 0);
-                string num = pending > 99 ? "99+" : pending.ToString(CultureInfo.InvariantCulture);
-                int H = S(36), pad = S(4), numW = Math.Max(S(20), (int)Measure(num, f) + S(12));
-                int W = (int)(H + S(6) + nameRun.Width + S(10) + numW + S(8));
-                using (var bmp = new Bitmap(W + pad * 2, H + pad * 2, PixelFormat.Format32bppPArgb))
-                {
-                    using (var g = Graphics.FromImage(bmp))
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        var r = new RectangleF(pad, pad, W, H);
-                        using (var p = Round(r, H / 2f))
-                        using (var br = new SolidBrush(SolidFill)) g.FillPath(br, p);
-                        Avatars.Draw(g, new RectangleF(r.X + S(4), r.Y + S(4), H - S(8), H - S(8)), names ? badgeAvatar : null, name);
-                        float ty = r.Y + (H - f.Height) / 2f;
-                        nameRun.Draw(g, r.X + H + S(6), ty);
-                        var nr = new RectangleF(r.Right - numW - S(8), r.Y + S(8), numW, H - S(16));
-                        using (var p = Round(nr, nr.Height / 2))
-                        using (var br = new SolidBrush(Color.FromArgb(0xFF, 0xC4, 0x4D))) g.FillPath(br, p);
-                        using (var br = new SolidBrush(Color.FromArgb(0x1B, 0x2A, 0x31)))
-                        using (var sf = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center })
-                            g.DrawString(num, f, br, nr, sf);
-                    }
-                    // Keep clear of a card that is set to the top right
-                    Present(bmp, screen.Right - bmp.Width - S(20), screen.Top + S(20), 235);
-                }
-            }
-        }
-
-        // ------------------------------------------------------------------ text
-
-        /// <summary>One line of text, cut to a width. Uses DirectWrite when it has emoji, because GDI+ cannot draw them.</summary>
-        class TextRun
-        {
-            static readonly Dictionary<string, TextRun> cache = new Dictionary<string, TextRun>();
-            string text; float size; string family; Color color; Bitmap img; float shadow;
-            public float Width;
-
-            public static TextRun Make(string s, Font f, int weight, Color c, float max, float shadowPx)
-            {
-                string key = s + "\u0001" + f.Name + f.Size + "|" + c.ToArgb() + "|" + (int)max + "|" + shadowPx;
-                TextRun r;
-                if (cache.TryGetValue(key, out r)) return r;
-                r = new TextRun { size = f.Size, family = f.Name, color = c, shadow = shadowPx };
-                if (s.Length > 300) s = s.Substring(0, 300);
-                if (EmojiText.NeedsColor(s)) r.MakeImage(s, weight, max);
-                if (r.img == null)
-                {
-                    s = Plain(s);
-                    r.text = Fit(s, x => Measure(x, f), max);
-                    r.Width = Measure(r.text, f);
-                }
-                cache[key] = r;
-                return r;
-            }
-
-            /// <summary>Call before building a card, never in between: runs in use must keep their pictures.</summary>
-            public static void Trim()
-            {
-                if (cache.Count <= 24) return;
-                foreach (var o in cache.Values) if (o.img != null) o.img.Dispose();
-                cache.Clear();
-            }
-
-            void MakeImage(string s, int weight, float max)
-            {
-                Bitmap best = null;
-                Fit(s, x =>
-                {
-                    int w;
-                    var b = EmojiText.Render(x, size, weight, color, shadow, out w);
-                    if (b == null) return 0;
-                    if (w <= max || best == null) { if (best != null) best.Dispose(); best = b; } else b.Dispose();
-                    return w;
-                }, max);
-                img = best;
-                if (img != null) Width = img.Width - 2;
-            }
-
-            /// <summary>Longest prefix that fits, found by halving; never cuts an emoji in two.</summary>
-            static string Fit(string s, Func<string, float> measure, float max)
-            {
-                if (measure(s) <= max) return s;
-                var cuts = StringInfo.ParseCombiningCharacters(s);
-                int lo = 0, hi = cuts.Length - 1;
-                string res = "…";
-                while (lo <= hi)
-                {
-                    int mid = (lo + hi) / 2;
-                    string t = s.Substring(0, cuts[mid]).TrimEnd() + "…";
-                    if (measure(t) <= max) { res = t; lo = mid + 1; } else hi = mid - 1;
-                }
-                return res;
-            }
-
-            public void Draw(Graphics g, float x, float y)
-            {
-                if (img != null) { g.DrawImageUnscaled(img, (int)Math.Round(x - 2), (int)Math.Round(y - 2)); return; }
-                using (var f = new Font(family, size, FontStyle.Regular, GraphicsUnit.Pixel))
-                {
-                    if (shadow > 0) using (var br = new SolidBrush(Color.FromArgb(90, 0, 0, 0))) g.DrawString(text, f, br, x, y + shadow, StringFormat.GenericTypographic);
-                    using (var br = new SolidBrush(color)) g.DrawString(text, f, br, x, y, StringFormat.GenericTypographic);
-                }
-            }
-        }
-
-        /// <summary>Drops characters GDI+ would draw as empty boxes.</summary>
-        static string Plain(string s)
-        {
-            var sb = new StringBuilder(s.Length);
-            foreach (char ch in s)
-            {
-                if (char.IsSurrogate(ch) || ch == '\u200D' || (ch >= '\uFE00' && ch <= '\uFE0F')) continue;
-                var cat = char.GetUnicodeCategory(ch);
-                if (cat == UnicodeCategory.OtherSymbol || cat == UnicodeCategory.Format || cat == UnicodeCategory.PrivateUse) continue;
-                sb.Append(ch);
-            }
-            string r = sb.ToString().Trim();
-            return r.Length == 0 ? "…" : r;
-        }
-
-        static readonly Graphics MeasureG = Graphics.FromImage(new Bitmap(1, 1));
-        static float Measure(string s, Font f)
-        {
-            if (string.IsNullOrEmpty(s)) return 0;
-            MeasureG.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            using (var sf = new StringFormat(StringFormat.GenericTypographic))
-            {
-                sf.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
-                return MeasureG.MeasureString(s, f, 100000, sf).Width;
-            }
-        }
-
         // ------------------------------------------------------------------ output
 
         Graphics debugG;
@@ -554,7 +410,7 @@ namespace BetterNotifications
             cfg = baseCfg = s;
             toast = t;
             SetAvatar(picture);
-            captureProtected = true;
+            CaptureProtected = true;
             screen = area;
             scale = SizeFactor(s.Size) * 1.25f;
             Swap(ref backdrop, scene == null ? null : (Bitmap)scene.Clone());
@@ -563,40 +419,10 @@ namespace BetterNotifications
             debugG = null;
         }
 
-        void Present(Bitmap bmp, int x, int y, byte alpha)
+        protected override void Present(Bitmap bmp, int x, int y, byte alpha)
         {
-            if (debugG != null) { debugG.DrawImageUnscaled(bmp, x - debugOrigin.X, y - debugOrigin.Y); return; }
-            IntPtr screenDc = Native.GetDC(IntPtr.Zero), memDc = Native.CreateCompatibleDC(screenDc);
-            IntPtr hBmp = IntPtr.Zero, old = IntPtr.Zero;
-            try
-            {
-                hBmp = bmp.GetHbitmap(Color.FromArgb(0));
-                old = Native.SelectObject(memDc, hBmp);
-                var size = new Native.SIZE(bmp.Width, bmp.Height);
-                var src = new Native.POINT(0, 0);
-                var dst = new Native.POINT(x, y);
-                var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = alpha, AlphaFormat = Native.AC_SRC_ALPHA };
-                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
-            }
-            finally
-            {
-                if (old != IntPtr.Zero) Native.SelectObject(memDc, old);
-                if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
-                Native.DeleteDC(memDc);
-                Native.ReleaseDC(IntPtr.Zero, screenDc);
-            }
-        }
-
-        static GraphicsPath Round(RectangleF r, float rad)
-        {
-            float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
-            var p = new GraphicsPath();
-            p.AddArc(r.X, r.Y, d, d, 180, 90);
-            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
-            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
-            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
+            if (debugG != null) debugG.DrawImageUnscaled(bmp, x - debugOrigin.X, y - debugOrigin.Y);
+            else base.Present(bmp, x, y, alpha);
         }
     }
 }

@@ -24,7 +24,7 @@
 | **Browsers** | Every website separately. Messaging sites start on, all others start off |
 | **People** | Show only some names, never show some names, or mark names as important |
 | **Card** | Six positions, three sizes, how long it stays, and whether it shows the message, only the name or only the app |
-| **Alert** | Screen edge effect, sound, volume, your own WAV file |
+| **Alert** | Screen edge effect, sound, volume, your own sound file (MP3, WAV, MP4 and more) |
 | **Game** | Always, or only while something is fullscreen |
 
 The settings follow the light or dark look of Windows, and everything in them can be reached with the keyboard.

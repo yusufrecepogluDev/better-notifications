@@ -54,7 +54,7 @@ namespace BetterNotifications
             Lang.Use(lang);
             if (a[0] == "--make-card") Card(a[1]);
             if (a[0] == "--make-demo") { new System.Windows.Application().Run(new Ui.SettingsWindow(new DemoApp(a.Length > 3 ? a[3] : "auto"))); return; }   // to try the window without touching real settings
-            if (a[0] == "--make-window") Window(a[1], a.Length > 3 ? a[3] : "apps", a.Length > 4 && a[4] != "-" ? a[4] : null, a.Length > 5 ? a[5] : "light");
+            if (a[0] == "--make-window") Window(a[1], a.Length > 3 ? a[3] : "apps", a.Length > 4 && a[4] != "-" ? a[4] : null, a.Length > 5 ? a[5] : "light", a.Length > 6 ? a[6] : "");
         }
 
         static Settings Demo()
@@ -112,9 +112,10 @@ namespace BetterNotifications
             public event Action AppsChanged { add { } remove { } }
         }
 
-        static void Window(string path, string page, string open, string theme)
+        static void Window(string path, string page, string open, string theme, string size)
         {
             var w = new Ui.SettingsWindow(new DemoApp(theme)) { WindowStartupLocation = WindowStartupLocation.Manual, Left = -5000, Top = 0, ShowInTaskbar = false, ShowActivated = false };
+            if (size.Length > 0) { var wh = size.Split('x'); w.Width = int.Parse(wh[0]); w.Height = int.Parse(wh[1]); }
             w.Show();
             w.ShowPage(page);
             if (open != null) w.OpenForScreenshot(open);

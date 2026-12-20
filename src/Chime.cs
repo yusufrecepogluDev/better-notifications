@@ -1,30 +1,133 @@
 using System;
 using System.IO;
 using System.Media;
+using System.Threading;
+using Windows.Media.Core;
+using Windows.Media.Playback;
 
 namespace BetterNotifications
 {
-    /// <summary>Alert sounds, generated in code so there are no sound files to ship. Custom WAV files also work.</summary>
+    /// <summary>
+    /// Alert sounds. The built-in ones are generated in code, so there are no sound files to ship. The user's own
+    /// file can be anything Windows can play: MP3, WAV, M4A, or the sound of a video.
+    /// </summary>
     static class Chime
     {
+        public static readonly string[] FileTypes = { "mp3", "wav", "m4a", "mp4", "aac", "wma", "flac", "ogg", "opus", "oga", "webm", "mkv", "mov", "avi", "wmv", "m4v", "3gp", "aif", "aiff" };
         const int Rate = 44100;
-        static SoundPlayer player;
+        const double MaxSeconds = 10, FadeSeconds = 1.5;      // someone may pick a whole song
 
-        /// <param name="twice">play it twice, for games where nothing can be drawn on top</param>
+        static readonly object gate = new object();
+        static SoundPlayer player;
+        static MediaPlayer media;
+        static MediaSource source;
+        static Timer limit;
+
+        /// <summary>The user's file could not be played. Comes from another thread.</summary>
+        public static event Action FileFailed;
+
+        /// <param name="twice">play it twice, for games where nothing can be drawn on top (built-in sounds only)</param>
         public static void Play(Settings s, bool twice)
         {
             if (s.Sound == SoundKind.Off || s.Volume <= 0) return;
             try
             {
-                byte[] wav = null;
-                if (s.Sound == SoundKind.Custom && File.Exists(s.SoundFile) && new FileInfo(s.SoundFile).Length < 20 * 1024 * 1024)
-                    wav = Scale(File.ReadAllBytes(s.SoundFile), s.Volume / 100.0);
-                if (wav == null) wav = ToWav(Make(s.Sound), s.Volume / 100.0, twice);
-                if (player != null) { player.Stop(); player.Dispose(); }
-                player = new SoundPlayer(new MemoryStream(wav));
-                player.Play();
+                Stop();
+                if (s.Sound == SoundKind.Custom && s.SoundFile.Length > 0) PlayFile(s.SoundFile, s.Volume / 100.0, twice);
+                else PlayBuiltIn(s.Sound, s.Volume / 100.0, twice);
             }
             catch (Exception ex) { Log.Write("Sound could not be played: " + ex.GetType().Name); }
+        }
+
+        static void PlayBuiltIn(SoundKind kind, double volume, bool twice)
+        {
+            lock (gate)
+            {
+                player = new SoundPlayer(new MemoryStream(ToWav(Make(kind), volume, twice)));
+                player.Play();
+            }
+        }
+
+        static void PlayFile(string path, double volume, bool twice)
+        {
+            MediaPlayer m = null;
+            try
+            {
+                if (!File.Exists(path)) throw new FileNotFoundException();
+                m = new MediaPlayer { AudioCategory = MediaPlayerAudioCategory.SoundEffects, Volume = volume };
+                var me = m;
+                m.CommandManager.IsEnabled = false;       // no entry in the Windows volume flyout, no media keys
+                long started = DateTime.UtcNow.Ticks;
+                bool opened = false;
+                m.MediaFailed += (p, e) => Later(() => { if (Stop(me)) Failed(e.Error.ToString(), volume, twice); });
+                m.MediaEnded += (p, e) => Later(() => Stop(me));
+                var tick = new Timer(delegate
+                {
+                    Guarded(() =>
+                    {
+                        // MediaOpened does not come for every file, so look at the player itself
+                        if (!Volatile.Read(ref opened) && (me.PlaybackSession.Position > TimeSpan.Zero || me.PlaybackSession.NaturalDuration > TimeSpan.Zero))
+                        {
+                            Interlocked.Exchange(ref started, DateTime.UtcNow.Ticks);
+                            Volatile.Write(ref opened, true);
+                        }
+                        double at = (DateTime.UtcNow.Ticks - Interlocked.Read(ref started)) / (double)TimeSpan.TicksPerSecond;
+                        // Some broken files never report an error, they just never open
+                        if (!Volatile.Read(ref opened)) { if (at > 6 && Stop(me)) Failed("does not open", volume, twice); }
+                        else if (at >= MaxSeconds) Stop(me);
+                        else if (at > MaxSeconds - FadeSeconds) me.Volume = volume * (MaxSeconds - at) / FadeSeconds;
+                    });
+                }, null, 100, 50);
+                // Nothing that talks to the player runs inside the lock: it can stall, and the card must not wait for it
+                var file = MediaSource.CreateFromUri(new Uri(path));
+                lock (gate) { media = m; limit = tick; source = file; }
+                m.Source = file;
+                m.Play();
+            }
+            catch (Exception ex) { if (m == null || Stop(m)) Failed(ex.GetType().Name, volume, twice); }
+        }
+
+        static void Later(Action a) { ThreadPool.QueueUserWorkItem(delegate { Guarded(a); }); }
+
+        static void Guarded(Action a)
+        {
+            try { a(); } catch (Exception ex) { Log.Write("Sound: " + ex.GetType().Name); }
+        }
+
+        /// <summary>A notification should never be silent because of a broken or missing file.</summary>
+        static void Failed(string why, double volume, bool twice)
+        {
+            Log.Write("The sound file could not be played (" + why + "), playing the bell instead.");
+            PlayBuiltIn(SoundKind.Bell, volume, twice);
+            var h = FileFailed;
+            if (h != null) h();
+        }
+
+        static void Stop()
+        {
+            MediaPlayer m;
+            lock (gate)
+            {
+                if (player != null) { player.Stop(); player.Dispose(); player = null; }
+                m = media;
+            }
+            if (m != null) Stop(m);
+        }
+
+        /// <returns>false if something else is playing by now</returns>
+        static bool Stop(MediaPlayer m)
+        {
+            MediaSource file;
+            lock (gate)
+            {
+                if (media != m) return false;
+                media = null;
+                limit.Dispose();
+                file = source; source = null;
+            }
+            // Closing can take seconds after a broken file, so nobody waits for it
+            Later(() => { try { m.Volume = 0; m.Dispose(); } finally { if (file != null) file.Dispose(); } });
+            return true;
         }
 
         static double[] Make(SoundKind kind)
@@ -67,33 +170,6 @@ namespace BetterNotifications
                 w.Flush();
                 return ms.ToArray();
             }
-        }
-
-        /// <summary>Applies the volume to a 16-bit PCM WAV; other formats are played as they are.</summary>
-        public static byte[] Scale(byte[] wav, double volume)
-        {
-            int p = 12; bool pcm16 = false;
-            while (p + 8 <= wav.Length)
-            {
-                int id = BitConverter.ToInt32(wav, p), size = BitConverter.ToInt32(wav, p + 4);
-                if (size < 0) break;
-                if (id == 0x20746D66 && p + 24 <= wav.Length) pcm16 = BitConverter.ToInt16(wav, p + 8) == 1 && BitConverter.ToInt16(wav, p + 22) == 16;
-                if (id == 0x61746164)
-                {
-                    if (!pcm16) break;
-                    long end = Math.Min(wav.Length, (long)p + 8 + size);
-                    for (long i = p + 8; i + 1 < end; i += 2)
-                    {
-                        short v = (short)((short)(wav[i] | wav[i + 1] << 8) * volume);
-                        wav[i] = (byte)v; wav[i + 1] = (byte)(v >> 8);
-                    }
-                    break;
-                }
-                long next = (long)p + 8 + size + (size & 1);
-                if (next > wav.Length) break;
-                p = (int)next;
-            }
-            return wav;
         }
     }
 }

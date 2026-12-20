@@ -24,7 +24,7 @@
 | **Tarayıcılar** | Her site ayrı ayrı. Mesajlaşma siteleri açık, diğerleri kapalı başlar |
 | **Kişiler** | Yalnızca bazı adları göster, bazılarını hiç gösterme ya da önemli olarak işaretle |
 | **Kart** | Altı konum, üç boyut, ekranda kalma süresi; mesajı, yalnızca adı ya da yalnızca uygulamayı gösterme |
-| **Uyarı** | Ekran kenarı efekti, ses, ses düzeyi, kendi WAV dosyan |
+| **Uyarı** | Ekran kenarı efekti, ses, ses düzeyi, kendi ses dosyan (MP3, WAV, MP4 ve diğerleri) |
 | **Oyun** | Her zaman ya da yalnızca tam ekranda |
 
 Ayarlar Windows'un açık ya da koyu görünümüne uyar, hepsine klavyeyle de ulaşılır.

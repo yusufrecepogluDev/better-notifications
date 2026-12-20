@@ -29,7 +29,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Wav();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); BadgePlace();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -196,13 +196,11 @@ namespace BetterNotifications
             Eq("?", Avatars.Initials("🔥"), "initials of an emoji name");
         }
 
-        static void Wav()
+        static void BadgePlace()
         {
-            Chime.Scale(new byte[0], .5); Chime.Scale(new byte[50], .5);       // must not throw or hang
-            var w = new byte[48];
-            Encoding.ASCII.GetBytes("RIFF").CopyTo(w, 0); Encoding.ASCII.GetBytes("fmt ").CopyTo(w, 12); w[16] = 16; w[20] = 1; w[34] = 16;
-            Encoding.ASCII.GetBytes("data").CopyTo(w, 36); w[40] = 4; BitConverter.GetBytes((short)1000).CopyTo(w, 44);
-            Eq((short)500, BitConverter.ToInt16(Chime.Scale(w, .5), 44), "volume halves the samples");
+            Eq(24, OverlayForm.BadgeTop(24, false, 500, 10), "badge stays in its corner");
+            Eq(112, OverlayForm.BadgeTop(24, true, 102, 10), "badge sits under a card in the same corner");
+            Eq(24, OverlayForm.BadgeTop(24, true, -60, 10), "badge waits in the corner until the card reaches it");
         }
     }
 }

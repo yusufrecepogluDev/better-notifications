@@ -45,11 +45,14 @@ namespace BetterNotifications.Ui
         readonly List<Action> commits = new List<Action>();
         StackPanel column, group;
         Border header;
+        Grid page0;
+        Button maximize;
+        readonly List<Preview> previews = new List<Preview>();
+        readonly List<Action<double>> air = new List<Action<double>>();       // give a row more height
         ScrollViewer scroll;
         TextBlock status;
         Ellipse statusDot;
         Button statusButton;
-        Preview preview;
         CheckBox pauseBox;
         bool dark;
 
@@ -58,7 +61,7 @@ namespace BetterNotifications.Ui
             this.app = app;
             Title = "Better Notifications";
             var screen = SystemParameters.WorkArea;     // small or strongly scaled screens
-            Width = Math.Min(936, screen.Width); Height = Math.Min(700, screen.Height);
+            Width = Math.Min(936, screen.Width); Height = Math.Min(720, screen.Height);
             MinWidth = Math.Min(760, screen.Width); MinHeight = Math.Min(420, screen.Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
@@ -66,14 +69,16 @@ namespace BetterNotifications.Ui
             UseLayoutRounding = true;
             using (var b = Mark.Draw(64, true, true, false)) Icon = ToSource(b);
             // Our own title bar: the sidebar runs to the top edge of the window
-            WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 46, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
+            WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 44, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
             SourceInitialized += delegate { FrameColors(); };
-            StateChanged += delegate { ((FrameworkElement)Content).Margin = new Thickness(WindowState == WindowState.Maximized ? 8 : 0); };
+            StateChanged += delegate { MaximizedLook(); };
+            SizeChanged += delegate { Fit(); };
             PreviewKeyDown += OnKey;
             app.StatusChanged += UpdateStatus;
             app.AppsChanged += OnAppsChanged;
+            Chime.FileFailed += OnFileFailed;
             Closing += delegate { Commit(); };
-            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; };
+            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; Chime.FileFailed -= OnFileFailed; };
             Build();
         }
 
@@ -120,9 +125,11 @@ namespace BetterNotifications.Ui
             root.ColumnDefinitions.Add(new ColumnDefinition());
 
             var side = new DockPanel { Margin = new Thickness(12, 0, 12, 12) };
-            var lights = Lights();
-            DockPanel.SetDock(lights, Dock.Top);
-            side.Children.Add(lights);
+            var brand = new StackPanel { Orientation = Orientation.Horizontal, Height = 60, Margin = new Thickness(7, 0, 0, 0) };
+            brand.Children.Add(new Image { Source = Icon, Width = 24, Height = 24 });
+            brand.Children.Add(new TextBlock { Text = "Better Notifications", FontWeight = FontWeights.SemiBold, Margin = new Thickness(9, 0, 0, 1), VerticalAlignment = VerticalAlignment.Center });
+            DockPanel.SetDock(brand, Dock.Top);
+            side.Children.Add(brand);
 
             var state = new StackPanel { Orientation = Orientation.Horizontal };
             statusDot = new Ellipse { Width = 8, Height = 8, Margin = new Thickness(0, 5, 8, 0), VerticalAlignment = VerticalAlignment.Top };
@@ -154,7 +161,7 @@ namespace BetterNotifications.Ui
 
             // The heading stays in the title bar area, the page scrolls below it
             var right = new DockPanel();
-            header = new Border { Height = 66, MaxWidth = 640, Margin = new Thickness(24, 0, 24, 0), Padding = new Thickness(0, 14, 0, 0) };
+            header = new Border { MaxWidth = 640, Margin = new Thickness(24, 0, 24, 0) };
             DockPanel.SetDock(header, Dock.Top);
             right.Children.Add(header);
             column = new StackPanel { MaxWidth = 640, Margin = new Thickness(24, 4, 24, 28) };
@@ -163,44 +170,72 @@ namespace BetterNotifications.Ui
             Grid.SetColumn(right, 1);
             root.Children.Add(right);
 
-            root.Margin = new Thickness(WindowState == WindowState.Maximized ? 8 : 0);
-            Content = root;
+            page0 = root;
+            var frame = new Grid();
+            frame.Children.Add(root);
+            frame.Children.Add(CaptionButtons());
+            Content = frame;
+            MaximizedLook();
             UpdateStatus();
             Open(page);
         }
 
-        StackPanel Lights()
+        TextBlock fileHelp;
+        void OnFileFailed() { Dispatcher.BeginInvoke(new Action(() => { if (fileHelp != null) fileHelp.Text = Lang.T("alert.file.failed"); })); }
+
+        StackPanel CaptionButtons()
         {
-            var p = new StackPanel { Orientation = Orientation.Horizontal, Height = 52, Margin = new Thickness(8, 0, 0, 0) };
+            var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
             WindowChrome.SetIsHitTestVisibleInChrome(p, true);
-            var signs = new[] { "M1,1 L7,7 M7,1 L1,7", "M.5,4 L7.5,4", "M4,.5 L4,7.5 M.5,4 L7.5,4" };
-            var colors = new uint[] { 0xFF5F57, 0xFEBC2E, 0x28C840 };
-            var names = new[] { "close", "minimize", "maximize" };
-            var all = new List<Path>();
-            for (int i = 0; i < 3; i++)
+            Func<string, string, Action, Button> add = (name, glyph, click) =>
             {
-                int n = i;
-                var g = new Grid { Width = 13, Height = 13 };
-                g.Children.Add(new Ellipse { Fill = Solid(colors[i]), Stroke = new SolidColorBrush(Color.FromArgb(40, 0, 0, 0)), StrokeThickness = .5 });
-                var sign = new Path { Data = Geometry.Parse(signs[i]), Stroke = new SolidColorBrush(Color.FromArgb(150, 0, 0, 0)), StrokeThickness = 1.3, Width = 8, Height = 8, Opacity = 0 };
-                all.Add(sign);
-                g.Children.Add(sign);
-                // Bigger target than the dot itself
-                var b = new Button { Content = new Border { Child = g, Background = Brushes.Transparent, Padding = new Thickness(0, 8, 8, 8) }, Style = (Style)Resources["Bare"] };
-                AutomationProperties.SetName(b, Lang.T("window." + names[i]));
-                b.ToolTip = Lang.T("window." + names[i]);
-                b.IsTabStop = false;
-                b.Click += delegate
-                {
-                    if (n == 0) Close();
-                    else if (n == 1) WindowState = WindowState.Minimized;
-                    else WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
-                };
+                var b = new Button { Content = glyph, Tag = name, Style = (Style)Resources["Caption"], ToolTip = Lang.T("window." + name) };
+                AutomationProperties.SetName(b, Lang.T("window." + name));
+                b.Click += delegate { click(); };
                 p.Children.Add(b);
-            }
-            p.MouseEnter += delegate { foreach (var s in all) s.Opacity = 1; };
-            p.MouseLeave += delegate { foreach (var s in all) s.Opacity = 0; };
+                return b;
+            };
+            add("minimize", "\uE921", () => WindowState = WindowState.Minimized);
+            maximize = add("maximize", "\uE922", () => WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized);
+            add("close", "\uE8BB", Close);
             return p;
+        }
+
+        void MaximizedLook()
+        {
+            bool max = WindowState == WindowState.Maximized;
+            ((FrameworkElement)Content).Margin = new Thickness(max ? 8 : 0);
+            string name = Lang.T(max ? "window.restore" : "window.maximize");
+            maximize.Content = max ? "\uE923" : "\uE922";
+            maximize.ToolTip = name;
+            AutomationProperties.SetName(maximize, name);
+        }
+
+        /// <summary>On a bigger window everything grows a little, and the preview and the rows take up the free height.</summary>
+        void Fit()
+        {
+            if (page0 == null || ActualWidth == 0) return;
+            double edge = WindowState == WindowState.Maximized ? 16 : 0, w = ActualWidth - edge, h = ActualHeight - edge;
+            double k = Math.Max(1, Math.Min(1.35, Math.Min(w / 1400, h / 900))), big = (k - 1) / .35;
+            page0.LayoutTransform = new ScaleTransform(k, k);
+            w /= k; h /= k;
+            header.Height = 34 / k + 50; header.Padding = new Thickness(0, 34 / k, 0, 0);      // clear of the window buttons
+            double room = w - 224, width = Math.Min(room - 48, 640 + 240 * big);
+            header.MaxWidth = column.MaxWidth = width;
+
+            foreach (var a in air) a(0);
+            bool single = previews.Count == 1;
+            column.Measure(new Size(room, double.PositiveInfinity));
+            double free = h - header.Height - column.DesiredSize.Height;
+            if (single) free += (previews[0].SceneHeight - Preview.MinH) * width / Preview.W;      // as if it were at its lowest
+            if (free <= 0 || big <= 0) { if (single) previews[0].Resize(Preview.MinH); return; }
+            if (single)
+            {
+                double add = Math.Min(free, (360 - Preview.MinH) * big * width / Preview.W);
+                previews[0].Resize(Math.Floor(Preview.MinH + add * Preview.W / width));
+                free -= add;
+            }
+            if (air.Count > 0) { double each = Math.Floor(Math.Min(free / air.Count, 36 * big)); foreach (var a in air) a(each); }
         }
 
         static Brush Solid(uint rgb) { return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)); }
@@ -243,7 +278,8 @@ namespace BetterNotifications.Ui
             Commit();
             commits.Clear();
             page = p;
-            preview = null; pauseBox = null; group = null;
+            previews.Clear(); air.Clear();
+            pauseBox = null; group = null; fileHelp = null;
             column.Children.Clear();
             header.Child = null;
             switch (p)
@@ -255,6 +291,7 @@ namespace BetterNotifications.Ui
                 case "general": GeneralPage(); break;
                 default: AboutPage(); break;
             }
+            Fit();
             scroll.ScrollToVerticalOffset(offset);
         }
 
@@ -335,9 +372,32 @@ namespace BetterNotifications.Ui
         void AddPreview(Toast t)
         {
             sample = t;
-            preview = new Preview();
-            preview.Update(S, t);
-            column.Children.Add(new Viewbox { Child = preview, StretchDirection = StretchDirection.DownOnly, Margin = new Thickness(0, 0, 0, 20) });
+            var p = new Preview(false);
+            p.Update(S, t);
+            previews.Add(p);
+            column.Children.Add(new Viewbox { Child = p, Margin = new Thickness(0, 0, 0, 20) });
+        }
+
+        /// <summary>What the player sees next to what viewers see.</summary>
+        void SidePreviews()
+        {
+            sample = TrayApp.SampleToast();
+            var both = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(-7, 0, -7, 20) };
+            foreach (bool viewer in new[] { false, true })
+            {
+                var p = new Preview(viewer);
+                p.Resize(360);
+                p.Update(S, sample);
+                previews.Add(p);
+                var label = Soft(Lang.T(viewer ? "game.viewers" : "game.you"), 12);
+                label.HorizontalAlignment = HorizontalAlignment.Center;
+                label.Margin = new Thickness(0, 7, 0, 0);
+                var one = new StackPanel { Margin = new Thickness(7, 0, 7, 0) };
+                one.Children.Add(new Viewbox { Child = p });
+                one.Children.Add(label);
+                both.Children.Add(one);
+            }
+            column.Children.Add(both);
         }
 
         /// <summary>Starts a new group of rows, with an optional label above it.</summary>
@@ -371,16 +431,17 @@ namespace BetterNotifications.Ui
             return t;
         }
 
-        void Row(string title, string help, FrameworkElement control)
+        TextBlock Row(string title, string help, FrameworkElement control)
         {
             var g = new Grid { MinHeight = 44, Margin = new Thickness(14, 0, 14, 0) };
             g.ColumnDefinitions.Add(new ColumnDefinition());
             g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
             var left = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 10, 24, 11) };
             left.Children.Add(new TextBlock { Text = title, TextTrimming = TextTrimming.CharacterEllipsis });
+            TextBlock h = null;
             if (!string.IsNullOrEmpty(help))
             {
-                var h = Soft(help, 12);
+                h = Soft(help, 12);
                 h.Margin = new Thickness(0, 2, 0, 0);
                 left.Children.Add(h);
             }
@@ -393,12 +454,14 @@ namespace BetterNotifications.Ui
                 g.Children.Add(control);
             }
             AddRow(g, 14);
+            air.Add(e => left.Margin = new Thickness(0, 10 + e / 2, 24, 11 + e / 2));
+            return h;
         }
 
         void Changed()
         {
             app.Apply();
-            if (preview != null) preview.Update(S, sample);
+            foreach (var p in previews) p.Update(S, sample);
         }
 
         CheckBox Toggle(Func<bool> get, Action<bool> set)
@@ -446,11 +509,11 @@ namespace BetterNotifications.Ui
         }
 
         /// <param name="run">returns a new button text, or null to keep it</param>
-        void Act(string key, string button, Func<string> run)
+        TextBlock Act(string key, string button, Func<string> run)
         {
             var b = new Button { Content = button };
             b.Click += delegate { string t = run(); if (t != null) b.Content = t; };
-            Row(Lang.T(key), Lang.T(key + ".help"), b);
+            return Row(Lang.T(key), Lang.T(key + ".help"), b);
         }
 
         // ------------------------------------------------------------------ pages
@@ -491,6 +554,7 @@ namespace BetterNotifications.Ui
             var g = new Grid();
             g.Children.Add(open); g.Children.Add(sw);
             AddRow(g, 54);
+            air.Add(e => d.Height = 48 + e);
         }
 
         void AppPage(AppRule a)
@@ -588,11 +652,12 @@ namespace BetterNotifications.Ui
                 Reopen();       // rows below depend on it
             });
             if (S.Sound == SoundKind.Custom)
-                Act("alert.file", S.SoundFile.Length > 0 ? System.IO.Path.GetFileName(S.SoundFile) : Lang.T("choose"), () =>
+                fileHelp = Act("alert.file", S.SoundFile.Length > 0 ? System.IO.Path.GetFileName(S.SoundFile) : Lang.T("choose"), () =>
                 {
-                    var d = new Microsoft.Win32.OpenFileDialog { Filter = "WAV|*.wav" };
+                    var d = new Microsoft.Win32.OpenFileDialog { Filter = Lang.T("alert.file.types") + "|" + string.Join(";", Chime.FileTypes.Select(x => "*." + x)) + "|" + Lang.T("alert.file.all") + "|*.*" };
                     if (d.ShowDialog(this) != true) return null;
                     S.SoundFile = d.FileName;
+                    fileHelp.Text = Lang.T("alert.file.help");
                     Changed();
                     app.TestSound();
                     return System.IO.Path.GetFileName(d.FileName);
@@ -612,6 +677,7 @@ namespace BetterNotifications.Ui
         void GamePage()
         {
             Heading(Lang.T("page.game"), null, false, false);
+            SidePreviews();
             Group(null);
             Choice("game.when", Options("game.when", "always", "fullscreen"), () => S.OnlyInGame ? 1 : 0, n => S.OnlyInGame = n == 1);
             Switch("game.hide", () => S.HideFromCapture, v => S.HideFromCapture = v);

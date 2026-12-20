@@ -1,0 +1,119 @@
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+
+namespace BetterNotifications
+{
+    /// <summary>
+    /// A window drawn from one picture on top of the game. It lets clicks through, never takes focus, and can be
+    /// left out of screen capture (WDA_EXCLUDEFROMCAPTURE), so streams and recordings do not see it.
+    /// </summary>
+    class LayeredForm : Form
+    {
+        readonly Timer topmost = new Timer { Interval = 1500 };
+        bool captureProtected;
+
+        public bool CaptureProtected { get { return captureProtected; } protected set { captureProtected = value; } }
+
+        public LayeredForm()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Text = "Better Notifications overlay";
+            topmost.Tick += delegate { BringTop(); };
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW
+                              | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
+                return cp;
+            }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_NCHITTEST = 0x84, HTTRANSPARENT = -1, WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3;
+            if (m.Msg == WM_NCHITTEST) { m.Result = (IntPtr)HTTRANSPARENT; return; }
+            if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+            base.WndProc(ref m);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) topmost.Dispose();
+            base.Dispose(disposing);
+        }
+
+        protected void Protect(bool hide)
+        {
+            if (!IsHandleCreated) return;
+            bool ok = Native.SetWindowDisplayAffinity(Handle, hide ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
+            uint cur;
+            captureProtected = hide && ok && Native.GetWindowDisplayAffinity(Handle, out cur) && cur == Native.WDA_EXCLUDEFROMCAPTURE;
+        }
+
+        protected void ShowNoActivate()
+        {
+            Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+            BringTop();
+            topmost.Start();
+        }
+
+        protected void HideWindow()
+        {
+            topmost.Stop();
+            if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
+        }
+
+        void BringTop()
+        {
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+        }
+
+        protected virtual void Present(Bitmap bmp, int x, int y, byte alpha)
+        {
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero), memDc = Native.CreateCompatibleDC(screenDc);
+            IntPtr hBmp = IntPtr.Zero, old = IntPtr.Zero;
+            try
+            {
+                hBmp = bmp.GetHbitmap(Color.FromArgb(0));
+                old = Native.SelectObject(memDc, hBmp);
+                var size = new Native.SIZE(bmp.Width, bmp.Height);
+                var src = new Native.POINT(0, 0);
+                var dst = new Native.POINT(x, y);
+                var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = alpha, AlphaFormat = Native.AC_SRC_ALPHA };
+                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+            }
+            finally
+            {
+                if (old != IntPtr.Zero) Native.SelectObject(memDc, old);
+                if (hBmp != IntPtr.Zero) Native.DeleteObject(hBmp);
+                Native.DeleteDC(memDc);
+                Native.ReleaseDC(IntPtr.Zero, screenDc);
+            }
+        }
+
+        protected static void Swap(ref Bitmap field, Bitmap value) { if (field != null) field.Dispose(); field = value; }
+
+        protected static GraphicsPath Round(RectangleF r, float rad)
+        {
+            float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+            var p = new GraphicsPath();
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+    }
+}

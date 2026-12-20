@@ -16,7 +16,8 @@ $refs = @(
   "$fw\System.Runtime.dll", "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Xaml.dll",
   "$fw\WPF\PresentationFramework.dll", "$fw\WPF\PresentationCore.dll", "$fw\WPF\WindowsBase.dll",
   "$fw\WPF\WindowsFormsIntegration.dll", "$fw\WPF\UIAutomationProvider.dll", "$fw\WPF\UIAutomationTypes.dll",
-  "$wm\Windows.Foundation.winmd", "$wm\Windows.UI.winmd", "$wm\Windows.ApplicationModel.winmd"
+  "$wm\Windows.Foundation.winmd", "$wm\Windows.UI.winmd", "$wm\Windows.ApplicationModel.winmd", "$wm\Windows.Media.winmd", "$wm\Windows.Storage.winmd",
+  "$fw\System.Runtime.WindowsRuntime.dll", "$fw\System.Runtime.InteropServices.WindowsRuntime.dll"
 ) | ForEach-Object { "/r:$_" }
 $src = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
 $lang = Get-ChildItem (Join-Path $root 'src\lang') -Filter *.ini | ForEach-Object { "/resource:$($_.FullName),lang.$($_.Name)" }

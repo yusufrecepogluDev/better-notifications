@@ -10,15 +10,21 @@ namespace BetterNotifications.Ui
     /// <summary>A game scene with the card on it, showing where and how it will appear.</summary>
     class Preview : Border
     {
-        const double W = 640, H = 232;
-        readonly Canvas c = new Canvas { Width = W, Height = H };
+        public const double W = 640, MinH = 232;
+        double H = MinH;
+        public double SceneHeight { get { return H; } }
+        readonly Canvas c = new Canvas { Width = W };
+        Settings settings;
+        Toast toast;
+        readonly bool viewer;
         static BitmapImage scene;
 
-        public Preview()
+        /// <param name="viewer">show what people watching the stream see</param>
+        public Preview(bool viewer)
         {
-            Width = W; Height = H;
+            this.viewer = viewer;
+            Width = W;
             CornerRadius = new CornerRadius(12);
-            Clip = new RectangleGeometry(new Rect(0, 0, W, H), 12, 12);
             Child = c;
             System.Windows.Automation.AutomationProperties.SetName(this, Lang.T("preview"));
         }
@@ -40,16 +46,28 @@ namespace BetterNotifications.Ui
             }
         }
 
-        public void Update(Settings s, Toast t)
+        /// <summary>Taller on big windows; the width is always W and gets scaled.</summary>
+        public void Resize(double height)
         {
-            c.Children.Clear();
-            c.Children.Add(Picture(0));
-            if (s.Edge > 0) Edges(s.Edge);
-            if (s.Badge && s.Position != CardPosition.TopRight) Badge(t);
-            Card(s, t);
+            if (height == H) return;
+            H = height;
+            if (settings != null) Update(settings, toast);
         }
 
-        static Image Picture(double blur)
+        public void Update(Settings s, Toast t)
+        {
+            settings = s; toast = t;
+            Height = c.Height = H;
+            Clip = new RectangleGeometry(new Rect(0, 0, W, H), 12, 12);
+            c.Children.Clear();
+            c.Children.Add(Picture(0));
+            if (viewer && s.HideFromCapture) return;
+            if (s.Edge > 0 && !viewer) Edges(s.Edge);     // the effect is never captured
+            double bottom = Card(s, t);
+            if (s.Badge) Badge(s.Position == CardPosition.TopRight ? bottom + 10 : 18);
+        }
+
+        Image Picture(double blur)
         {
             var i = new Image { Source = Scene, Width = W, Height = H, Stretch = Stretch.UniformToFill };
             RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality);
@@ -85,7 +103,8 @@ namespace BetterNotifications.Ui
             return g;
         }
 
-        void Card(Settings s, Toast t)
+        /// <returns>the bottom edge of the card</returns>
+        double Card(Settings s, Toast t)
         {
             string head, line;
             OverlayForm.CardText(t, s.Content, true, out head, out line);
@@ -127,12 +146,13 @@ namespace BetterNotifications.Ui
             }
             else c.Children.Add(new Path { Data = shape, Fill = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)) });
             c.Children.Add(new Path { Data = shape, Stroke = new SolidColorBrush(Color.FromArgb(s.Style == CardStyle.Glass ? (byte)90 : (byte)45, 255, 255, 255)), StrokeThickness = .8 });
-            row.LayoutTransform = new ScaleTransform(k, k);
+            row.RenderTransform = new ScaleTransform(k, k);
             Canvas.SetLeft(row, x); Canvas.SetTop(row, y);
             c.Children.Add(row);
+            return y + ph;
         }
 
-        void Badge(Toast t)
+        void Badge(double top)
         {
             var p = new StackPanel { Orientation = Orientation.Horizontal };
             p.Children.Add(Face(20));
@@ -142,7 +162,7 @@ namespace BetterNotifications.Ui
             p.Children.Add(new Border { Background = new SolidColorBrush(Color.FromRgb(0xFF, 0xC4, 0x4D)), CornerRadius = new CornerRadius(8), Padding = new Thickness(5, 0, 5, 1), Height = 16, Margin = new Thickness(0, 0, 4, 0),
                 Child = new TextBlock { Text = "2", FontSize = 10.5, FontWeight = FontWeights.SemiBold, Foreground = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)) } });
             var b = new Border { Child = p, Background = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)), CornerRadius = new CornerRadius(13), Padding = new Thickness(3) };
-            Canvas.SetRight(b, 14); Canvas.SetTop(b, 14);
+            Canvas.SetRight(b, 18); Canvas.SetTop(b, top);
             c.Children.Add(b);
         }
     }

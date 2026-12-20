@@ -98,6 +98,19 @@ namespace BetterNotifications.Ui
   <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'><Border Background='Transparent'><ContentPresenter/></Border></ControlTemplate></Setter.Value></Setter>
 </Style>
 
+<!-- Minimize, maximize, close -->
+<Style x:Key='Caption' TargetType='Button'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='Focusable' Value='False'/>
+  <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='Button'>
+    <Border x:Name='b' Background='Transparent' Width='46' Height='32'><TextBlock Text='{TemplateBinding Content}' FontFamily='Segoe Fluent Icons, Segoe MDL2 Assets' FontSize='10' HorizontalAlignment='Center' VerticalAlignment='Center'/></Border>
+    <ControlTemplate.Triggers>
+      <Trigger Property='IsMouseOver' Value='True'><Setter TargetName='b' Property='Background' Value='#28808088'/></Trigger>
+      <Trigger Property='IsPressed' Value='True'><Setter TargetName='b' Property='Background' Value='#48808088'/></Trigger>
+      <MultiTrigger><MultiTrigger.Conditions><Condition Property='IsMouseOver' Value='True'/><Condition Property='Tag' Value='close'/></MultiTrigger.Conditions>
+        <Setter TargetName='b' Property='Background' Value='#C42B1C'/><Setter Property='Foreground' Value='White'/></MultiTrigger>
+    </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+</Style>
+
 <!-- Sidebar item -->
 <Style x:Key='Side' TargetType='RadioButton'>
   <Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/><Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='FontSize' Value='13.5'/>
