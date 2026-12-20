@@ -1,0 +1,124 @@
+using System;
+using System.Diagnostics;
+using System.Linq;
+using System.Windows;
+
+namespace BetterNotifications.Ui
+{
+    /// <summary>The process of the settings window. The one in the tray starts it, applies and saves the changes, and shows the cards.</summary>
+    class SettingsProcess : IApp
+    {
+        const string Argument = "--settings-window";
+
+        readonly IntPtr tray;
+        readonly Link link;
+        SettingsWindow window;
+        bool paused;
+        int pending;
+
+        public Settings Settings { get; private set; }
+        public WatcherState State { get; private set; }
+        public bool Paused { get { return paused; } }
+        public event Action StatusChanged, AppsChanged, SoundFailed;
+
+        // ------------------------------------------------------------------ start
+
+        public static string ArgumentsFor(Link tray) { return Argument + " " + tray.Handle + " " + Process.GetCurrentProcess().Id; }
+        public static bool IsFor(string[] args) { return args.Length == 3 && args[0] == Argument; }
+
+        public static void Run(string[] args)
+        {
+            using (var me = Process.GetCurrentProcess()) me.PriorityClass = ProcessPriorityClass.Normal;      // the tray's is lower, and inherited
+            var app = new SettingsProcess((IntPtr)long.Parse(args[1]));
+            // The answer to Hello comes before Send returns
+            if (!Link.Send(app.tray, Note.Hello, app.link.Handle.ToString()) || app.Settings == null) return;
+            var wpf = new Application();
+            wpf.DispatcherUnhandledException += (s, e) => { Log.Write("UI error: " + e.Exception); e.Handled = true; };
+            using (var parent = Process.GetProcessById(int.Parse(args[2])))
+            {
+                parent.EnableRaisingEvents = true;
+                parent.Exited += delegate { wpf.Dispatcher.BeginInvoke(new Action(wpf.Shutdown)); };
+                app.AddKnownApps();
+                app.window = new SettingsWindow(app);
+                wpf.Run(app.window);
+            }
+            app.link.Dispose();
+        }
+
+        SettingsProcess(IntPtr tray) { this.tray = tray; link = new Link(Got); }
+
+        // ------------------------------------------------------------------ from the tray
+
+        void Got(Note m, string text)
+        {
+            switch (m)
+            {
+                case Note.Settings:
+                    var s = Settings.Parse(text);
+                    if (Settings == null) { Settings = s; Lang.Use(s.Language); }
+                    else if (Merge(Settings, s)) Later(() => AppsChanged);
+                    break;
+                case Note.Status:
+                    var p = text.Split(' ');
+                    paused = p[0] == "1"; State = (WatcherState)int.Parse(p[1]); pending = int.Parse(p[2]);
+                    Later(() => StatusChanged);
+                    break;
+                case Note.SoundFailed: Later(() => SoundFailed); break;
+                case Note.Show:
+                    if (window == null) break;
+                    if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                    window.Activate();
+                    break;
+                case Note.Close: if (window != null) window.Close(); break;      // sends a name that is still being typed
+            }
+        }
+
+        static void Later(Func<Action> e)
+        {
+            System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => { var h = e(); if (h != null) h(); }));
+        }
+
+        /// <summary>Adds apps and sites the tray has just seen for the first time. What is here already stays: it may be newer.</summary>
+        public static bool Merge(Settings mine, Settings seen)
+        {
+            bool changed = false;
+            foreach (var a in seen.Apps.Values)
+            {
+                AppRule r;
+                if (!mine.Apps.TryGetValue(a.Id, out r)) { mine.Apps[a.Id] = a; changed = true; continue; }
+                foreach (var site in a.Sites) if (!r.Sites.ContainsKey(site.Key)) { r.Sites[site.Key] = site.Value; changed = true; }
+            }
+            return changed;
+        }
+
+        // ------------------------------------------------------------------ to the tray
+
+        void Tell(Note m, string text) { Link.Send(tray, m, text); }
+
+        public string StatusText() { return TrayApp.StatusText(paused, State, pending); }
+        public void Apply() { Tell(Note.Change, Settings.Serialize()); }
+        public void Test() { Tell(Note.Test, ""); }
+        public void TestSound() { Tell(Note.TestSound, ""); }
+        public void TogglePause() { paused = !paused; Tell(Note.Pause, paused ? "1" : "0"); }
+
+        public void ResetSettings()
+        {
+            Settings = new Settings();
+            Lang.Use(Settings.Language);
+            AddKnownApps();
+            Apply();
+        }
+
+        /// <summary>Adds apps that Windows knows have sent notifications before.</summary>
+        void AddKnownApps()
+        {
+            foreach (var id in AppCatalog.KnownSenders())
+            {
+                if (Settings.Apps.ContainsKey(id)) continue;
+                string name = AppCatalog.NameOf(id);
+                if (name != null) Settings.Apps[id] = Settings.DefaultRule(id, name);
+            }
+            foreach (var r in Settings.Apps.Values.Where(x => x.Name.Length == 0)) r.Name = AppCatalog.NameOf(r.Id) ?? r.Id;
+        }
+    }
+}

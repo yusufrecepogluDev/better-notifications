@@ -10,8 +10,8 @@ using System.Windows.Media.Imaging;
 [assembly: AssemblyTitle("Better Notifications")]
 [assembly: AssemblyProduct("Better Notifications")]
 [assembly: AssemblyDescription("See your notifications while you are in a game")]
-[assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.0.1.0")]
+[assembly: AssemblyFileVersion("1.0.1.0")]
 // Without this the compiler targets .NET 4.0 and WPF turns off per-monitor scaling
 [assembly: System.Runtime.Versioning.TargetFramework(".NETFramework,Version=v4.8", FrameworkDisplayName = ".NET Framework 4.8")]
 
@@ -24,12 +24,14 @@ namespace BetterNotifications
         {
             AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("Crash: " + e.ExceptionObject);
             if (args.Length >= 2 && args[0].StartsWith("--make-", StringComparison.Ordinal)) { DevTools.Run(args); return; }
+            if (Ui.SettingsProcess.IsFor(args)) { Ui.SettingsProcess.Run(args); return; }
 
             bool created;
             using (var mutex = new Mutex(true, @"Local\BetterNotifications", out created))
             using (var show = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\BetterNotifications.Show"))
             {
                 if (!created) { show.Set(); return; }      // already running: ask that one to open its settings
+                GameFirst();
                 System.Windows.Forms.Application.EnableVisualStyles();
                 System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
                 System.Windows.Forms.Application.ThreadException += (s, e) => Log.Write("UI error: " + e.Exception);
@@ -41,6 +43,13 @@ namespace BetterNotifications
                 reg.Unregister(null);
                 GC.KeepAlive(mutex);
             }
+        }
+
+        /// <summary>When the processor is full, the game goes first. Only the thread that draws the cards keeps its normal turn, so they stay smooth.</summary>
+        public static void GameFirst()
+        {
+            using (var me = System.Diagnostics.Process.GetCurrentProcess()) me.PriorityClass = System.Diagnostics.ProcessPriorityClass.BelowNormal;
+            Thread.CurrentThread.Priority = ThreadPriority.Highest;       // of a low process: the same as normal elsewhere
         }
     }
 
@@ -110,6 +119,7 @@ namespace BetterNotifications
             public void Apply() { } public void Test() { } public void TestSound() { } public void TogglePause() { } public void ResetSettings() { }
             public event Action StatusChanged { add { } remove { } }
             public event Action AppsChanged { add { } remove { } }
+            public event Action SoundFailed { add { } remove { } }
         }
 
         static void Window(string path, string page, string open, string theme, string size)

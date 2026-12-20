@@ -96,7 +96,7 @@ namespace BetterNotifications
                 Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
         }
 
-        protected virtual void Present(Bitmap bmp, int x, int y, byte alpha)
+        protected void Present(Bitmap bmp, int x, int y, byte alpha)
         {
             IntPtr screenDc = Native.GetDC(IntPtr.Zero), memDc = Native.CreateCompatibleDC(screenDc);
             IntPtr hBmp = IntPtr.Zero, old = IntPtr.Zero;
@@ -104,11 +104,7 @@ namespace BetterNotifications
             {
                 hBmp = bmp.GetHbitmap(Color.FromArgb(0));
                 old = Native.SelectObject(memDc, hBmp);
-                var size = new Native.SIZE(bmp.Width, bmp.Height);
-                var src = new Native.POINT(0, 0);
-                var dst = new Native.POINT(x, y);
-                var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = alpha, AlphaFormat = Native.AC_SRC_ALPHA };
-                Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, memDc, ref src, 0, ref blend, Native.ULW_ALPHA);
+                Present(screenDc, memDc, bmp.Width, bmp.Height, x, y, alpha);
             }
             finally
             {
@@ -117,6 +113,15 @@ namespace BetterNotifications
                 Native.DeleteDC(memDc);
                 Native.ReleaseDC(IntPtr.Zero, screenDc);
             }
+        }
+
+        protected void Present(IntPtr screenDc, IntPtr from, int w, int h, int x, int y, byte alpha)
+        {
+            var size = new Native.SIZE(w, h);
+            var src = new Native.POINT(0, 0);
+            var dst = new Native.POINT(x, y);
+            var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = alpha, AlphaFormat = Native.AC_SRC_ALPHA };
+            Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, from, ref src, 0, ref blend, Native.ULW_ALPHA);
         }
 
         protected static void Swap(ref Bitmap field, Bitmap value) { if (field != null) field.Dispose(); field = value; }

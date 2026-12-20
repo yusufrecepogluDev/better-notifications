@@ -1,4 +1,5 @@
 using System;
+using System.Drawing;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -26,6 +27,9 @@ namespace BetterNotifications
         }
 
         static Toast P(string app, string xml, string tag = null) { return ToastParser.Parse(1, app, "App", xml, tag, null); }
+
+        [System.Runtime.InteropServices.DllImport("user32.dll")]
+        static extern int GetGuiResources(IntPtr process, int what);
 
         static int Main(string[] args)
         {
@@ -238,6 +242,35 @@ namespace BetterNotifications
 
         static void GlassTint()
         {
+            // Settings window and tray talk through windows; an app the tray has just seen must not undo a change made in the window
+            string heard = "";
+            using (var other = new Link((n, text) => heard = n + ":" + text))
+            {
+                Eq(true, Link.Send(other.Handle, Note.Change, "Ada ışık 🔥\n=1"), "message arrives");
+                Eq("Change:Ada ışık 🔥\n=1", heard, "message is unchanged");
+            }
+            Eq(false, Link.Send(new IntPtr(1), Note.Show, ""), "message to a window that is gone");
+            var mine = Settings.Parse("[app A]\nOn=0\nSite.x.com=0\n");
+            Eq(true, Ui.SettingsProcess.Merge(mine, Settings.Parse("[app A]\nOn=1\nSite.x.com=1\nSite.y.com=1\n[app B]\nOn=1\n")), "something new was seen");
+            Eq("False False True True", mine.Apps["A"].On + " " + mine.Apps["A"].Sites["x.com"] + " " + mine.Apps["A"].Sites["y.com"] + " " + mine.Apps["B"].On, "only the new parts are taken over");
+
+            // Cards must not leave anything behind
+            using (var bmp = new Bitmap(900, 300))
+            using (var g = Graphics.FromImage(bmp))
+            using (var o = new OverlayForm(new Settings()))
+            using (var me = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                int start = 0; long memory = 0;
+                for (int i = 0; i < 220; i++)
+                {
+                    if (i == 20) { GC.Collect(); GC.WaitForPendingFinalizers(); me.Refresh(); start = GetGuiResources(me.Handle, 0); memory = me.PrivateMemorySize64; }
+                    o.DrawForScreenshot(g, new Rectangle(0, 0, 900, 300), new Toast { AppName = "WhatsApp", Kind = ToastKind.Direct, Title = "Ada " + i, Body = "x", Count = 1 }, new Bitmap(160, 160),
+                        new Settings { Style = i % 2 == 0 ? CardStyle.Glass : CardStyle.Solid }, bmp);
+                }
+                GC.Collect(); GC.WaitForPendingFinalizers(); me.Refresh();
+                Eq(true, GetGuiResources(me.Handle, 0) - start <= 5, "200 cards leave no graphics objects behind");
+                Eq(true, me.PrivateMemorySize64 - memory < 8 << 20, "200 cards leave no memory behind");
+            }
             Eq(true, Glass.TintFor(40) < .2f, "dark game: the glass stays clear");
             foreach (float light in new[] { 130f, 180f, 255f })
             {

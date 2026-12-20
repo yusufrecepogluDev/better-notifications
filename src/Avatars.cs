@@ -14,7 +14,7 @@ namespace BetterNotifications
     /// </summary>
     static class Avatars
     {
-        const int MaxBytes = 4 * 1024 * 1024, MaxCached = 60;
+        const int MaxBytes = 4 * 1024 * 1024, MaxCached = 24, Side = 160;
         static readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, string> cachedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly object gate = new object();
@@ -154,7 +154,7 @@ namespace BetterNotifications
             using (var ms = new MemoryStream(bytes))
             using (var img = Image.FromStream(ms))
             {
-                int s = Math.Min(img.Width, img.Height), d = Math.Min(s, 192);
+                int s = Math.Min(img.Width, img.Height), d = Math.Min(s, Side);
                 var b = new Bitmap(d, d, System.Drawing.Imaging.PixelFormat.Format32bppPArgb);
                 using (var g = Graphics.FromImage(b))
                 {

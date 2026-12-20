@@ -25,12 +25,13 @@ namespace BetterNotifications
         Toast toast = new Toast();
         Bitmap avatar, backdrop;
         float tint = -1;       // of the glass, see Glass.Make
-        DateTime phaseStart, lastRender;
+        DateTime phaseStart, lastGlass;
         Rectangle screen;
         float dpi = 1f, scale = 1f;
         float slide, alpha, slideFrom, alphaFrom;   // where the card is now, and where this phase began
         int cardBottom;
         Rectangle cardRect;
+        Face face;
         bool armed;            // the cursor has been off the card since it came up, see CanClick
         DateTime shownAt, hoverStart;
 
@@ -59,7 +60,7 @@ namespace BetterNotifications
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) { anim.Dispose(); badge.Dispose(); }
+            if (disposing) { anim.Dispose(); badge.Dispose(); DropFace(); }
             base.Dispose(disposing);
         }
 
@@ -168,6 +169,7 @@ namespace BetterNotifications
             Clickable = false;
             slide = alpha = 0;
             Swap(ref backdrop, null);
+            DropFace();
             tint = -1;
             HideWindow();
             RestoreBase();
@@ -197,7 +199,9 @@ namespace BetterNotifications
             try
             {
                 NextFrame();
-                if (MoveBadge() || mode != Mode.Hidden) return;
+                bool moving = MoveBadge();
+                anim.Interval = mode == Mode.Hold && !moving ? 62 : 15;      // a card that stands still needs only its glass and the cursor
+                if (moving || mode != Mode.Hidden) return;
                 anim.Stop();
                 // Nothing left on screen: the next badge may be about someone else
                 if (BadgeCount <= 0) { badgeName = ""; badge.SetPicture(null); }
@@ -210,7 +214,7 @@ namespace BetterNotifications
             }
         }
 
-        void Begin(Mode m) { mode = m; phaseStart = DateTime.Now; slideFrom = slide; alphaFrom = alpha; }
+        void Begin(Mode m) { mode = m; phaseStart = DateTime.Now; slideFrom = slide; alphaFrom = alpha; anim.Interval = 15; }
 
         void NextFrame()
         {
@@ -226,8 +230,7 @@ namespace BetterNotifications
                     // Stays while the cursor is on it, but not for ever: it may just be parked there
                     if (Clickable && (DateTime.Now - hoverStart).TotalSeconds < 10 && t > cfg.Seconds - 1.5) { phaseStart = DateTime.Now.AddSeconds(1.5 - cfg.Seconds); t = 0; }
                     if (t >= cfg.Seconds) { Clickable = false; Begin(Mode.Out); return; }
-                    // Glass follows the game behind it at about 20 fps; a solid card is drawn once
-                    if (cfg.Style == CardStyle.Glass && backdrop == null && (DateTime.Now - lastRender).TotalMilliseconds >= 50) RenderCard(1, 1);
+                    if (cfg.Style == CardStyle.Glass && backdrop == null && GlassIsOld) RenderCard(1, 1);
                     return;
                 case Mode.Out:
                     // Back towards the edge it came from, fading all the way
@@ -331,9 +334,70 @@ namespace BetterNotifications
         {
             this.slide = slide; this.alpha = alpha;
             if (screen.Width == 0) PickScreen();
+            bool names = NameAllowed(cfg, CaptureProtected);
+            if (face == null || !face.Fits(toast, cfg, avatar, names, Clickable, scale)) { DropFace(); face = Draw(names); lastGlass = DateTime.MinValue; }
+            var f = face;
+
+            bool top = cfg.Position <= CardPosition.TopRight;
+            int side = (int)cfg.Position % 3, margin = S(24), W = f.Card.Width, H = f.Card.Height, sh = f.Card.X;
+            int x = side == 0 ? screen.Left + margin : side == 1 ? screen.Left + (screen.Width - W) / 2 : screen.Right - W - margin;
+            int yEnd = top ? screen.Top + margin : screen.Bottom - H - S(56);
+            int yStart = top ? screen.Top - H - sh : screen.Bottom + sh;
+            int y = (int)Math.Round(yStart + (yEnd - yStart) * slide);
+            cardBottom = y + H;
+            cardRect = new Rectangle(x, y, W, H);
+
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            try
+            {
+                if (cfg.Style == CardStyle.Glass && GlassIsOld) AddGlass(f, screenDc);
+                if (debugG != null) debugG.DrawImageUnscaled(f.Picture, x - sh - debugOrigin.X, y - sh - debugOrigin.Y);
+                else Present(screenDc, f.Frame.Dc, f.Frame.W, f.Frame.H, x - sh, y - sh, (byte)(255 * Math.Max(0, Math.Min(1, alpha))));
+            }
+            finally { Native.ReleaseDC(IntPtr.Zero, screenDc); }
+        }
+
+        /// <summary>Reading the screen makes the graphics card wait, so the glass follows the game at about 15 fps, or 30 while the card moves.</summary>
+        bool GlassIsOld { get { return (DateTime.Now - lastGlass).TotalMilliseconds >= (mode == Mode.Hold ? 50 : 30); } }
+
+        /// <summary>Everything of a card that stays the same from frame to frame. It is drawn once; after that a frame only moves it or renews the glass.</summary>
+        sealed class Face : IDisposable
+        {
+            public Toast Toast; public Settings Cfg; public Bitmap Avatar; public bool Names, Hover; public float Scale;
+            public Rectangle Card;              // inside the picture, which also has room for the shadow
+            public Dib Frame, Back;             // what is shown; what is behind the card
+            public Bitmap Picture, Behind;      // the same memory, for GDI+
+            public Bitmap Under, Over;          // below and above the glass
+
+            public bool Fits(Toast t, Settings s, Bitmap avatar, bool names, bool hover, float scale)
+            {
+                return Toast == t && Cfg == s && Avatar == avatar && Names == names && Hover == hover && Scale == scale;
+            }
+
+            public static Bitmap On(Dib d, PixelFormat f) { return new Bitmap(d.W, d.H, d.W * 4, f, d.Bits); }
+
+            public void Dispose()
+            {
+                foreach (var b in new IDisposable[] { Picture, Behind, Under, Over, Frame, Back }) if (b != null) b.Dispose();
+            }
+        }
+
+        void DropFace() { if (face != null) face.Dispose(); face = null; }
+
+        static Graphics Smooth(Image b)
+        {
+            var g = Graphics.FromImage(b);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            return g;
+        }
+
+        Face Draw(bool names)
+        {
+            var f = new Face { Toast = toast, Cfg = cfg, Avatar = avatar, Names = names, Hover = Clickable, Scale = scale };
             TextRun.Trim();
             string head, line;
-            bool names = NameAllowed(cfg, CaptureProtected);
             CardText(toast, cfg.Content, names, out head, out line);
             bool showSource = head != toast.Source;
 
@@ -349,83 +413,90 @@ namespace BetterNotifications
                 int H = pic + pad * 2, sh = S(22);
                 float radius = S(16);
 
-                bool top = cfg.Position <= CardPosition.TopRight;
-                int side = (int)cfg.Position % 3, margin = S(24);
-                int x = side == 0 ? screen.Left + margin : side == 1 ? screen.Left + (screen.Width - W) / 2 : screen.Right - W - margin;
-                int yEnd = top ? screen.Top + margin : screen.Bottom - H - S(56);
-                int yStart = top ? screen.Top - H - sh : screen.Bottom + sh;
-                int y = (int)Math.Round(yStart + (yEnd - yStart) * slide);
-                cardBottom = y + H;
-                cardRect = new Rectangle(x, y, W, H);
-
-                using (var bmp = new Bitmap(W + sh * 2, H + sh * 2, PixelFormat.Format32bppPArgb))
+                f.Card = new Rectangle(sh, sh, W, H);
+                f.Frame = new Dib(W + sh * 2, H + sh * 2);
+                f.Picture = Face.On(f.Frame, PixelFormat.Format32bppPArgb);
+                bool isGlass = cfg.Style == CardStyle.Glass;
+                if (isGlass)
                 {
-                    using (var g = Graphics.FromImage(bmp))
+                    f.Back = new Dib(W, H);
+                    f.Behind = Face.On(f.Back, PixelFormat.Format32bppRgb);
+                    f.Under = new Bitmap(f.Frame.W, f.Frame.H, PixelFormat.Format32bppPArgb);
+                    f.Over = new Bitmap(f.Frame.W, f.Frame.H, PixelFormat.Format32bppPArgb);
+                }
+                var card = (RectangleF)f.Card;
+                using (var g = Smooth(isGlass ? f.Under : f.Picture))
+                    for (int i = 9; i >= 1; i--)
                     {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
-                        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        var card = new RectangleF(sh, sh, W, H);
-
-                        for (int i = 9; i >= 1; i--)
-                        {
-                            float gr = i * 2f * scale;
-                            using (var p = Round(new RectangleF(card.X - gr, card.Y - gr + S(4), card.Width + gr * 2, card.Height + gr * 2), radius + gr))
-                            using (var br = new SolidBrush(Color.FromArgb((10 - i) * 2, 0, 0, 0))) g.FillPath(br, p);
-                        }
-                        using (var path = Round(card, radius))
-                        {
-                            if (cfg.Style == CardStyle.Glass)
-                                using (var behind = Behind(new Rectangle(x, y, W, H)))
-                                using (var glass = Glass.Make(behind, radius, scale, ref tint))
-                                using (var tb = new TextureBrush(glass)) { tb.TranslateTransform(card.X, card.Y); g.FillPath(tb, path); }
-                            else using (var br = new SolidBrush(SolidFill)) g.FillPath(br, path);
-                            if (Clickable) using (var br = new SolidBrush(Color.FromArgb(cfg.Style == CardStyle.Glass ? 16 : 24, 255, 255, 255))) g.FillPath(br, path);
-                            if (cfg.Style == CardStyle.Glass) Glass.Rim(g, path, card, Math.Max(1f, scale));
-                            else using (var pen = new Pen(Color.FromArgb(45, 255, 255, 255), Math.Max(1f, scale))) g.DrawPath(pen, path);
-                        }
-
-                        var av = new RectangleF(card.X + pad, card.Y + pad, pic, pic);
-                        var icon = toast.AppId.Length > 0 ? AppCatalog.IconOf(toast.AppId) : null;
-                        if (!names && icon != null) g.DrawImage(icon, av);
-                        else
-                        {
-                            Avatars.Draw(g, av, names ? avatar : null, names ? head : toast.Source);
-                            if (icon != null) g.DrawImage(icon, av.Right - S(18), av.Bottom - S(18), S(22), S(22));
-                        }
-
-                        float tx = av.Right + gap;
-                        headRun.Draw(g, tx, card.Y + S(15));
-                        lineRun.Draw(g, tx, card.Y + S(40));
-                        if (showSource)
-                            using (var br = new SolidBrush(Color.FromArgb(215, 255, 255, 255)))
-                                g.DrawString(toast.Source, fSource, br, card.Right - srcW - S(2) + S(6), card.Y + S(19), StringFormat.GenericTypographic);
+                        float gr = i * 2f * scale;
+                        using (var p = Round(new RectangleF(card.X - gr, card.Y - gr + S(4), card.Width + gr * 2, card.Height + gr * 2), radius + gr))
+                        using (var br = new SolidBrush(Color.FromArgb((10 - i) * 2, 0, 0, 0))) g.FillPath(br, p);
                     }
-                    Present(bmp, x - sh, y - sh, (byte)(255 * Math.Max(0, Math.Min(1, alpha))));
+                using (var g = Smooth(isGlass ? f.Over : f.Picture))
+                {
+                    using (var path = Round(card, radius))
+                    {
+                        if (!isGlass) using (var br = new SolidBrush(SolidFill)) g.FillPath(br, path);
+                        if (Clickable) using (var br = new SolidBrush(Color.FromArgb(isGlass ? 16 : 24, 255, 255, 255))) g.FillPath(br, path);
+                        if (isGlass) Glass.Rim(g, path, card, Math.Max(1f, scale));
+                        else using (var pen = new Pen(Color.FromArgb(45, 255, 255, 255), Math.Max(1f, scale))) g.DrawPath(pen, path);
+                    }
+
+                    var av = new RectangleF(card.X + pad, card.Y + pad, pic, pic);
+                    var icon = toast.AppId.Length > 0 ? AppCatalog.IconOf(toast.AppId) : null;
+                    if (!names && icon != null) g.DrawImage(icon, av);
+                    else
+                    {
+                        Avatars.Draw(g, av, names ? avatar : null, names ? head : toast.Source);
+                        if (icon != null) g.DrawImage(icon, av.Right - S(18), av.Bottom - S(18), S(22), S(22));
+                    }
+
+                    float tx = av.Right + gap;
+                    headRun.Draw(g, tx, card.Y + S(15));
+                    lineRun.Draw(g, tx, card.Y + S(40));
+                    if (showSource)
+                        using (var br = new SolidBrush(Color.FromArgb(215, 255, 255, 255)))
+                            g.DrawString(toast.Source, fSource, br, card.Right - srcW - S(2) + S(6), card.Y + S(19), StringFormat.GenericTypographic);
                 }
             }
-            lastRender = DateTime.Now;
+            return f;
         }
 
-        /// <summary>The part of the screen that is behind the card.</summary>
-        Bitmap Behind(Rectangle r)
+        void AddGlass(Face f, IntPtr screenDc)
         {
-            var vis = Rectangle.Intersect(r, screen);
-            var cap = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
-            using (var g = Graphics.FromImage(cap))
+            lastGlass = DateTime.Now;
+            GrabBehind(f, screenDc);
+            float radius = S(16);
+            using (var g = Smooth(f.Picture))
+            using (var path = Round(f.Card, radius))
+            using (var glass = Glass.Make(f.Behind, radius, scale, ref tint))
+            using (var tb = new TextureBrush(glass))
             {
-                g.Clear(Color.FromArgb(40, 50, 56));
-                if (vis.Width > 0 && vis.Height > 0)
-                    try
-                    {
-                        if (backdrop != null)
-                            g.DrawImage(backdrop, new Rectangle(vis.X - r.X, vis.Y - r.Y, vis.Width, vis.Height),
-                                new Rectangle(vis.X - screen.X, vis.Y - screen.Y, vis.Width, vis.Height), GraphicsUnit.Pixel);
-                        else g.CopyFromScreen(vis.X, vis.Y, vis.X - r.X, vis.Y - r.Y, vis.Size);
-                    }
-                    catch { }
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImageUnscaled(f.Under, 0, 0);
+                g.CompositingMode = CompositingMode.SourceOver;
+                tb.TranslateTransform(f.Card.X, f.Card.Y);
+                g.FillPath(tb, path);
+                g.DrawImageUnscaled(f.Over, 0, 0);
             }
-            return cap;
+        }
+
+        /// <summary>Copies the part of the screen that is behind the card.</summary>
+        void GrabBehind(Face f, IntPtr screenDc)
+        {
+            var r = cardRect;
+            var vis = Rectangle.Intersect(r, screen);
+            if (vis != r || backdrop != null)
+                using (var g = Graphics.FromImage(f.Behind))
+                {
+                    g.Clear(Color.FromArgb(40, 50, 56));
+                    if (backdrop != null && vis.Width > 0 && vis.Height > 0)
+                        g.DrawImage(backdrop, new Rectangle(vis.X - r.X, vis.Y - r.Y, vis.Width, vis.Height),
+                            new Rectangle(vis.X - screen.X, vis.Y - screen.Y, vis.Width, vis.Height), GraphicsUnit.Pixel);
+                }
+            if (backdrop != null || vis.Width <= 0 || vis.Height <= 0) return;
+            Native.BitBlt(f.Back.Dc, vis.X - r.X, vis.Y - r.Y, vis.Width, vis.Height, screenDc, vis.X, vis.Y, Native.SRCCOPY);
+            Native.GdiFlush();
         }
 
         static Bitmap GrabScreen(Rectangle r)
@@ -458,12 +529,6 @@ namespace BetterNotifications
             debugG = g; debugOrigin = area.Location;
             RenderCard(1, 1);
             debugG = null;
-        }
-
-        protected override void Present(Bitmap bmp, int x, int y, byte alpha)
-        {
-            if (debugG != null) debugG.DrawImageUnscaled(bmp, x - debugOrigin.X, y - debugOrigin.Y);
-            else base.Present(bmp, x, y, alpha);
         }
     }
 }

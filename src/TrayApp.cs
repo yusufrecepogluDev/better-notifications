@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -9,7 +8,7 @@ using System.Windows.Forms;
 namespace BetterNotifications
 {
     /// <summary>Connects everything: watcher, card, edge effect, sound, tray icon and the settings window.</summary>
-    class TrayApp : ApplicationContext, Ui.IApp
+    class TrayApp : ApplicationContext
     {
         public Settings Settings { get; private set; }      // owned by the UI thread
         public const string Url = "https://github.com/yusufrecepogluDev/better-notifications";
@@ -21,14 +20,13 @@ namespace BetterNotifications
         readonly Timer saveTimer = new Timer { Interval = 400 };
         readonly Timer badgeTimer = new Timer { Interval = 1500 };
         readonly Icon iconIdle, iconPending, iconOff;
-        Ui.SettingsWindow window;
+        readonly Link link;
+        Process ui;            // the settings window, see Link
+        IntPtr uiLink;
         bool paused, warned;
         int pending;
         string lastKey = "";
         DateTime lastTime;
-
-        /// <summary>State text or app list changed (UI thread).</summary>
-        public event Action StatusChanged, AppsChanged;
 
         public TrayApp(bool firstRun)
         {
@@ -37,6 +35,8 @@ namespace BetterNotifications
             Settings.MigrateAutostart();
             overlay = new OverlayForm(Settings.Clone());
             GC.KeepAlive(overlay.Handle);       // create the window now; it stays hidden
+            link = new Link(Got);
+            Chime.FileFailed += () => OnUi(() => Tell(Note.SoundFailed, ""));
 
             iconIdle = Mark.TrayIcon(false, false);
             iconPending = Mark.TrayIcon(true, false);
@@ -67,8 +67,6 @@ namespace BetterNotifications
         }
 
         public static string Version { get { return typeof(TrayApp).Assembly.GetName().Version.ToString(3); } }
-        public bool Paused { get { return paused; } }
-        public WatcherState State { get { return watcher.State; } }
 
         public void OpenFromOtherThread() { OnUi(OpenSettings); }
 
@@ -125,7 +123,6 @@ namespace BetterNotifications
         }
 
         public void Test() { Alert(SampleToast(), Settings.Clone()); }
-        public void TestSound() { Chime.Play(Settings, false); }
 
         // ------------------------------------------------------------------ settings
 
@@ -137,14 +134,6 @@ namespace BetterNotifications
             UpdateBadge();
             watcher.Update(c);
             saveTimer.Stop(); saveTimer.Start();
-        }
-
-        public void ResetSettings()
-        {
-            Settings = new Settings();
-            Lang.Use(Settings.Language);
-            AddKnownApps();
-            Apply();
         }
 
         /// <summary>First notification from an app or site: add it to the list so it can be switched on or off.</summary>
@@ -161,34 +150,48 @@ namespace BetterNotifications
             if (host.Length > 0 && !r.Sites.ContainsKey(host)) { r.Sites[host] = AppCatalog.IsChatSite(host); changed = true; }
             if (!changed) return;
             Apply();
-            if (AppsChanged != null) AppsChanged();
-        }
-
-        /// <summary>Adds apps that Windows knows have sent notifications before.</summary>
-        public void AddKnownApps()
-        {
-            foreach (var id in AppCatalog.KnownSenders())
-            {
-                if (Settings.Apps.ContainsKey(id)) continue;
-                string name = AppCatalog.NameOf(id);
-                if (name != null) Settings.Apps[id] = Settings.DefaultRule(id, name);
-            }
-            foreach (var r in Settings.Apps.Values.Where(x => x.Name.Length == 0)) r.Name = AppCatalog.NameOf(r.Id) ?? r.Id;
+            Tell(Note.Settings, Settings.Serialize());
         }
 
         public void OpenSettings()
         {
-            if (window == null)
+            if (ui != null && !ui.HasExited)
             {
-                AddKnownApps();
-                window = new Ui.SettingsWindow(this);
-                System.Windows.Forms.Integration.ElementHost.EnableModelessKeyboardInterop(window);
-                window.Closed += delegate { window = null; };
-                window.Show();
+                Native.AllowSetForegroundWindow(ui.Id);
+                Tell(Note.Show, "");
+                return;
             }
-            if (window.WindowState == System.Windows.WindowState.Minimized) window.WindowState = System.Windows.WindowState.Normal;
-            window.Activate();
+            if (ui != null) ui.Dispose();
+            uiLink = IntPtr.Zero;
+            try { ui = Process.Start(new ProcessStartInfo(Application.ExecutablePath, Ui.SettingsProcess.ArgumentsFor(link)) { UseShellExecute = false }); }
+            catch (Exception ex) { ui = null; Log.Write("Settings could not be opened: " + ex.GetType().Name); }
         }
+
+        void Tell(Note m, string text) { if (ui != null && !ui.HasExited) Link.Send(uiLink, m, text); }
+
+        /// <summary>From the settings window.</summary>
+        void Got(Note m, string text)
+        {
+            switch (m)
+            {
+                case Note.Hello:
+                    uiLink = (IntPtr)long.Parse(text);
+                    Tell(Note.Settings, Settings.Serialize());
+                    TellStatus();
+                    break;
+                case Note.Change:
+                    Settings = Settings.Parse(text);
+                    Lang.Use(Settings.Language);
+                    Apply();
+                    Status();
+                    break;
+                case Note.Test: OnUi(Test); break;
+                case Note.TestSound: OnUi(() => Chime.Play(Settings, false)); break;
+                case Note.Pause: if (paused != (text == "1")) TogglePause(); break;
+            }
+        }
+
+        void TellStatus() { Tell(Note.Status, (paused ? "1 " : "0 ") + (int)watcher.State + " " + pending); }
 
         // ------------------------------------------------------------------ status and tray
 
@@ -201,10 +204,10 @@ namespace BetterNotifications
             tray.ShowBalloonTip(10000, Lang.T("permission.title"), Lang.T("permission.text"), ToolTipIcon.Warning);
         }
 
-        public string StatusText()
+        public static string StatusText(bool paused, WatcherState state, int pending)
         {
             if (paused) return Lang.T("status.paused");
-            switch (watcher.State)
+            switch (state)
             {
                 case WatcherState.Listening: return pending > 0 ? Lang.T("status.unread", pending) : Lang.T("status.listening");
                 case WatcherState.NoPermission: return Lang.T("status.permission");
@@ -215,10 +218,10 @@ namespace BetterNotifications
 
         void Status()
         {
-            string s = "Better Notifications\n" + StatusText();
+            string s = "Better Notifications\n" + StatusText(paused, watcher.State, pending);
             tray.Text = s.Length > 63 ? s.Substring(0, 63) : s;
             tray.Icon = paused || watcher.State != WatcherState.Listening ? iconOff : pending > 0 ? iconPending : iconIdle;
-            if (StatusChanged != null) StatusChanged();
+            TellStatus();
         }
 
         public void TogglePause()
@@ -233,7 +236,7 @@ namespace BetterNotifications
             tray.ContextMenuStrip.RightToLeft = Lang.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
             var m = tray.ContextMenuStrip.Items;
             m.Clear();
-            if (watcher != null) m.Add(new ToolStripMenuItem(StatusText()) { Enabled = false });
+            if (watcher != null) m.Add(new ToolStripMenuItem(StatusText(paused, watcher.State, pending)) { Enabled = false });
             m.Add(new ToolStripSeparator());
             m.Add(Lang.T("tray.settings"), null, delegate { OpenSettings(); });
             m.Add(Lang.T("tray.test"), null, delegate { Test(); });
@@ -255,7 +258,7 @@ namespace BetterNotifications
 
         protected override void ExitThreadCore()
         {
-            if (window != null) window.Close();      // also takes over a name that is still being typed
+            Tell(Note.Close, "");      // also takes over a name that is still being typed
             if (saveTimer.Enabled) { saveTimer.Stop(); Settings.Save(); }
             Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
             badgeTimer.Stop();
@@ -265,6 +268,7 @@ namespace BetterNotifications
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();
+            link.Dispose();
             base.ExitThreadCore();
         }
 
@@ -284,25 +288,19 @@ namespace BetterNotifications
     static class Mark
     {
         const float Zoom = 1.3f;       // of icon-small.png
-        static readonly Dictionary<string, Bitmap> pictures = new Dictionary<string, Bitmap>();
 
         static Bitmap Picture(bool small, bool unread)
         {
-            lock (pictures)
-            {
-                Bitmap b;
-                string name = small ? "icon-small.png" : "icon.png", key = name + unread;
-                if (pictures.TryGetValue(key, out b)) return b;
-                using (var file = Image.FromStream(typeof(Mark).Assembly.GetManifestResourceStream(name))) b = new Bitmap(file);
-                if (!unread)        // on the large picture, so no red shines through at the edge after scaling
-                    using (var g = Graphics.FromImage(b))
-                    {
-                        g.SmoothingMode = SmoothingMode.AntiAlias;
-                        float z = small ? Zoom : 1, x = ((0.6631f - .5f) * z + .5f) * b.Width, y = ((0.2981f - .5f) * z + .5f) * b.Height, r = 0.0879f * z * b.Width;
-                        g.FillEllipse(Brushes.White, x - r, y - r, r * 2, r * 2);
-                    }
-                return pictures[key] = b;
-            }
+            Bitmap b;
+            using (var file = Image.FromStream(typeof(Mark).Assembly.GetManifestResourceStream(small ? "icon-small.png" : "icon.png"))) b = new Bitmap(file);
+            if (!unread)        // on the large picture, so no red shines through at the edge after scaling
+                using (var g = Graphics.FromImage(b))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    float z = small ? Zoom : 1, x = ((0.6631f - .5f) * z + .5f) * b.Width, y = ((0.2981f - .5f) * z + .5f) * b.Height, r = 0.0879f * z * b.Width;
+                    g.FillEllipse(Brushes.White, x - r, y - r, r * 2, r * 2);
+                }
+            return b;
         }
 
         /// <param name="unread">red dot; otherwise the dot is white</param>
@@ -323,8 +321,7 @@ namespace BetterNotifications
                         new[] { .30f, .30f, .30f, 0, 0 }, new[] { .45f, .45f, .45f, 0, 0 }, new[] { .12f, .12f, .12f, 0, 0 },
                         new[] { 0f, 0, 0, 1, 0 }, new[] { .08f, .08f, .08f, 0, 1 },
                     }));
-                var pic = Picture(size <= 64, unread);
-                g.DrawImage(pic, new Rectangle(0, 0, size, size), 0, 0, pic.Width, pic.Height, GraphicsUnit.Pixel, how);
+                using (var pic = Picture(size <= 64, unread)) g.DrawImage(pic, new Rectangle(0, 0, size, size), 0, 0, pic.Width, pic.Height, GraphicsUnit.Pixel, how);
             }
             return b;
         }

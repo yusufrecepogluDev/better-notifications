@@ -56,6 +56,7 @@ English, 简体中文, Español, العربية, Português, Bahasa Indonesia, F
 - **The app must send a Windows notification.** If you muted a chat in WhatsApp or turned off notifications in Discord, there is nothing to show.
 - **Windows' own pop-ups are separate.** Outside a game, Windows may still show its pop-up, and viewers can see that one. *Settings > Game and stream* explains how to turn it off.
 - **WhatsApp shows no notifications at all?** If User Account Control is turned off completely (`EnableLUA=0`), WhatsApp Desktop cannot send any. Turn it back on and restart.
+- **Light on the system:** it sits in the tray with about 30 MB of memory and close to no processor time. The settings window is a separate process, so its memory is freed when you close it. The glass card and the edge effect have to read the screen, which costs the graphics card a little while they are visible. The solid card does not.
 - **Anti-cheat:** the app does not touch the game. It draws a normal window on top, as many other overlays do. No one can promise how a particular anti-cheat reacts.
 
 ## Privacy

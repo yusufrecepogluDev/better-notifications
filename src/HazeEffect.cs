@@ -9,11 +9,11 @@ namespace BetterNotifications
     /// <summary>
     /// Edge effect: one to two seconds of heat shimmer moving in from all four screen edges.
     ///
-    /// It is real refraction: every frame the edge strips are captured (BitBlt), bent by a wave function and
+    /// It is real refraction: the edge strips are captured (BitBlt), bent by a wave function and
     /// drawn again. The windows are excluded from capture (WDA_EXCLUDEFROMCAPTURE), so
     ///   1) our own output never ends up in the next capture (no feedback),
     ///   2) streams and recordings never see the effect.
-    /// Only the strips are processed, the work is split over all cores, and memory is freed when it ends.
+    /// Only the strips are processed, on a few cores at low priority, and memory is freed when it ends.
     /// </summary>
     class HazeEffect : IDisposable
     {
@@ -23,6 +23,8 @@ namespace BetterNotifications
         readonly Timer timer = new Timer();
         readonly Stopwatch clock = new Stopwatch();
         Rectangle mon;
+        Dib screen;        // only the edges of it are ever filled in
+        int turn, margin;  // which strips are read next; how far the bending reaches past a strip
         float scale = 1f, amp, glow;
         int depthX, depthY;
         float[] rowA, rowB, colA, colB, curtain, hue, ray, vprof;
@@ -51,7 +53,6 @@ namespace BetterNotifications
             depthX = (int)(minSide * 0.18f);   // left/right: deeper, northern lights
             amp = (strength <= 0 ? 4.5f : strength == 1 ? 7.5f : 11.5f) * scale;
             glow = strength <= 0 ? 0.6f : strength == 1 ? 0.8f : 1f;
-            int m = (int)Math.Ceiling(amp * 2.4f) + 2; // capture margin for the bending
 
             rowA = new float[mon.Height]; rowB = new float[mon.Height];
             colA = new float[mon.Width]; colB = new float[mon.Width];
@@ -62,7 +63,10 @@ namespace BetterNotifications
             var left = new Rectangle(mon.X, mon.Y + depthY, depthX, mon.Height - 2 * depthY);
             var right = new Rectangle(mon.Right - depthX, mon.Y + depthY, depthX, mon.Height - 2 * depthY);
             Rectangle[] rects = { top, bottom, left, right };
-            for (int i = 0; i < 4; i++) edges[i].Prepare(rects[i], mon, m);
+            screen = new Dib(mon.Width, mon.Height);
+            margin = (int)Math.Ceiling(amp * 2.4f) + 2;
+            turn = 0;
+            for (int i = 0; i < 4; i++) edges[i].Prepare(rects[i], mon);
 
             running = true;
             clock.Restart();
@@ -76,7 +80,13 @@ namespace BetterNotifications
             timer.Stop();
             if (!running) return;
             running = false;
+            Release();
+        }
+
+        void Release()
+        {
             foreach (var e in edges) e.Release();
+            if (screen != null) { screen.Dispose(); screen = null; }
         }
 
         void Tick()
@@ -134,8 +144,18 @@ namespace BetterNotifications
             IntPtr screenDc = Native.GetDC(IntPtr.Zero);
             try
             {
-                foreach (var e in edges) e.Grab(screenDc);         // capture all strips first, so they belong to the same moment
-                foreach (var e in edges) e.Process(f);
+                // Reading the screen makes the graphics card wait, which the game feels. So after the first frame only two
+                // of the four strips are read at a time; the waves still move in every frame.
+                for (int i = 0; i < 4; i++)
+                {
+                    if (turn > 0 && i / 2 != turn % 2) continue;
+                    var c = Rectangle.Inflate(edges[i].Rect, margin, margin);
+                    c.Intersect(mon);
+                    Native.BitBlt(screen.Dc, c.X - mon.X, c.Y - mon.Y, c.Width, c.Height, screenDc, c.X, c.Y, Native.SRCCOPY);
+                }
+                turn++;
+                Native.GdiFlush();
+                foreach (var e in edges) e.Process(f, screen);
                 if (present) foreach (var e in edges) e.Present(screenDc);
             }
             finally { Native.ReleaseDC(IntPtr.Zero, screenDc); }
@@ -148,8 +168,6 @@ namespace BetterNotifications
         {
             Play(monitor, dpiScale, strength);
             timer.Stop();
-            foreach (var e in edges) e.Release();
-            for (int i = 0; i < 4; i++) edges[i].Prepare(edges[i].Rect, mon, (int)Math.Ceiling(amp * 2.4f) + 2);
             RenderAt(atSec, false);
             using (var bmp = new Bitmap(mon.Width, mon.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             {
@@ -160,8 +178,7 @@ namespace BetterNotifications
                 }
                 bmp.Save(path);
             }
-            running = false;
-            foreach (var e in edges) e.Release();
+            Stop();
         }
 
         /// <summary>Developer tool: draws one moment of the effect onto a given screenshot.</summary>
@@ -169,12 +186,9 @@ namespace BetterNotifications
         {
             Play(monitor, dpiScale, strength);
             timer.Stop();
-            foreach (var e in edges) e.Release();
-            for (int i = 0; i < 4; i++) edges[i].Prepare(edges[i].Rect, mon, (int)Math.Ceiling(amp * 2.4f) + 2);
             RenderAt(atSec, false);
             foreach (var e in edges) e.DrawTo(g, mon.Location);
-            running = false;
-            foreach (var e in edges) e.Release();
+            Stop();
         }
 
         static float Smooth(float e0, float e1, float x)
@@ -229,8 +243,9 @@ namespace BetterNotifications
     /// <summary>Shows one edge strip. Click-through, never focused, excluded from capture.</summary>
     class EdgeWindow : Form
     {
-        Rectangle rect, cap, mon;
-        Dib src, dst;
+        Rectangle rect, mon;
+        Dib dst;
+        static readonly ParallelOptions Few = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / 4) };     // the rest stays with the game
 
         public bool Excluded { get; private set; }
         public Rectangle Rect { get { return rect; } }
@@ -280,29 +295,19 @@ namespace BetterNotifications
             base.WndProc(ref m);
         }
 
-        public void Prepare(Rectangle r, Rectangle monitor, int margin)
+        public void Prepare(Rectangle r, Rectangle monitor)
         {
             Release();
             rect = r; mon = monitor;
-            cap = Rectangle.Inflate(r, margin, margin);
-            cap.Intersect(monitor);
             if (rect.Width <= 0 || rect.Height <= 0) return;
-            src = new Dib(cap.Width, cap.Height);
             dst = new Dib(rect.Width, rect.Height);
         }
 
-        public void Grab(IntPtr screenDc)
+        public unsafe void Process(HazeFrame f, Dib src)
         {
-            if (src == null) return;
-            Native.BitBlt(src.Dc, 0, 0, cap.Width, cap.Height, screenDc, cap.X, cap.Y, Native.SRCCOPY);
-        }
-
-        public unsafe void Process(HazeFrame f)
-        {
-            if (src == null) return;
+            if (dst == null) return;
             IntPtr sBits = src.Bits, dBits = dst.Bits;
-            int sw = cap.Width, sh = cap.Height, rw = rect.Width;
-            int offX = rect.X - cap.X, offY = rect.Y - cap.Y;
+            int sw = src.W, sh = src.H, rw = rect.Width;
             int baseX = rect.X - mon.X, baseY = rect.Y - mon.Y;
             int monW = mon.Width, monH = mon.Height;
             float maxX = sw - 1.001f, maxY = sh - 1.001f;
@@ -318,100 +323,110 @@ namespace BetterNotifications
             //   3) heat: all four edges; at the sides exactly as deep as the lights
             // The heat is the TOP layer, so it bends everything below it (screen and lights) in the SAME way:
             // for each pixel find the bent point P' first, then read both lower layers at P'.
-            Parallel.For(0, rect.Height, row =>
+            // The bending and the lights change slowly from pixel to pixel, so they are worked out once per 2 x 2 block.
+            Parallel.For(0, (rect.Height + 1) / 2, Few, half =>
             {
+                int row = half * 2, rows = Math.Min(2, rect.Height - row);
                 uint* S = (uint*)sBits;
                 uint* O = (uint*)dBits + row * rw;
                 int sy = baseY + row;
                 float ra = rowA[sy], rb = rowB[sy];
                 float ny = Math.Min(sy, monH - 1 - sy) * invDY;           // normalised distance to top/bottom edge
-                for (int col = 0; col < rw; col++)
+                float Itb = 0f;
+                if (ny < reachN) { float q = 1f - ny * invReach; Itb = A * q * q * (3f - 2f * q); }
+                fixed (float* pColA = colA, pColB = colB, pCurtain = curtain, pHue = hue, pRay = ray, pProf = vprof)
+                for (int col = 0; col < rw; col += 2)
                 {
+                    int cols = Math.Min(2, rw - col);
                     int sx = baseX + col;
                     float nx = Math.Min(sx, monW - 1 - sx) * invDX;        // normalised distance to left/right edge
 
                     // ---------- layer 3: heat (how much to bend)
-                    float Itb = 0f, Isd = 0f;
-                    if (ny < reachN) { float q = 1f - ny * invReach; Itb = A * q * q * (3f - 2f * q); }
+                    float Isd = 0f;
                     if (nx < reachN) { float q = 1f - nx * invReach; Isd = A * q * (2f - q); }   // fuller toward the inside at the sides
                     float I = Itb > Isd ? Itb : Isd;
                     float tb = Itb + Isd > 0.0001f ? Itb / (Itb + Isd) : 0f;  // share of top/bottom (for the orange tint)
 
-                    float wvx = ra + 0.5f * colB[sx];
-                    float wvy = colA[sx] + 0.5f * rb;
+                    float wvx = ra + 0.5f * pColB[sx];
+                    float wvy = pColA[sx] + 0.5f * rb;
                     float k2 = amp + (sideAmp - amp) * (1f - tb);
                     float dx = I * k2 * wvx, dy = I * k2 * 0.6f * wvy;
 
                     // ---------- layer 2: northern lights, read at the bent point P'
-                    float px = sx + dx, py = sy + dy;
                     float gl = 0f, cR = 0f, cG = 0f, cB = 0f;
-                    if (aur > 0.001f)
+                    if (aur > 0.001f && nx < reachN + 0.5f)      // the sway and the bending move them by less than half a strip
                     {
+                        float px = sx + dx, py = sy + dy;
                         int ay = (int)py; if (ay < 0) ay = 0; else if (ay >= monH) ay = monH - 1;
                         // the curtain's own slow sideways sway, independent of the heat
-                        float axf = px + (hue[ay] - 0.5f) * foldAmp;
+                        float axf = px + (pHue[ay] - 0.5f) * foldAmp;
                         int ax = (int)axf; if (ax < 0) ax = 0; else if (ax >= monW) ax = monW - 1;
                         float nxa = Math.Min(axf, monW - 1 - axf) * invDX;
                         if (nxa < 0f) nxa = 0f;
-                        float cr = reachN * curtain[ay];
+                        float cr = reachN * pCurtain[ay];
                         if (nxa < cr)
                         {
                             float pr = 1f - nxa / cr;
                             float pp = 1f - (1f - pr) * (1f - pr);
-                            gl = aur * pp * ray[ax] * vprof[ay];
+                            gl = aur * pp * pRay[ax] * pProf[ay];
                             if (gl > 1f) gl = 1f;
-                            float hz = hue[ay];
+                            float hz = pHue[ay];
                             cR = 30f + 60f * hz * hz; cG = 235f - 120f * hz; cB = 205f + 50f * hz;
                         }
                     }
 
-                    if (I < 0.004f && gl < 0.004f) { O[col] = 0; continue; }
-
-                    // ---------- layer 1: the screen, at the bent point P'
-                    float fx = col + offX + dx;
-                    float fy = row + offY + dy;
-                    if (fx < 0) fx = 0; else if (fx > maxX) fx = maxX;
-                    if (fy < 0) fy = 0; else if (fy > maxY) fy = maxY;
-                    int x0 = (int)fx, y0 = (int)fy;
-                    int wx = (int)((fx - x0) * 256), wy = (int)((fy - y0) * 256);
-                    uint* p0 = S + y0 * sw + x0;
-                    uint c00 = p0[0], c10 = p0[1], c01 = p0[sw], c11 = p0[sw + 1];
-                    int r = Lerp2(c00 >> 16, c10 >> 16, c01 >> 16, c11 >> 16, wx, wy);
-                    int g = Lerp2(c00 >> 8, c10 >> 8, c01 >> 8, c11 >> 8, wx, wy);
-                    int b = Lerp2(c00, c10, c01, c11, wx, wy);
-
-                    // screen + lights ("screen" blend: brightens like light, never covers)
-                    if (gl > 0f)
+                    if (I < 0.004f && gl < 0.004f)
                     {
-                        r = 255 - (int)((255 - r) * (255f - cR * gl) / 255f);
-                        g = 255 - (int)((255 - g) * (255f - cG * gl) / 255f);
-                        b = 255 - (int)((255 - b) * (255f - cB * gl) / 255f);
-                    }
-                    // the heat's own faint orange glow: top/bottom only
-                    int warm = (int)(I * 26f * tb);
-                    if (warm > 0)
-                    {
-                        r += ((255 - r) * warm) >> 8;
-                        g += ((170 - g) * warm) >> 8;
-                        b += ((90 - b) * warm) >> 8;
+                        for (int j = 0; j < rows; j++) for (int i = 0; i < cols; i++) O[j * rw + col + i] = 0;
+                        continue;
                     }
 
+                    // The lights as fixed-point factors: 255 - (255 - c) * keep
+                    int keepR = 256 - (int)(cR * gl * 256f / 255f), keepG = 256 - (int)(cG * gl * 256f / 255f), keepB = 256 - (int)(cB * gl * 256f / 255f);
+                    int warm = (int)(I * 26f * tb);             // the heat's own faint orange glow: top/bottom only
                     // Opacity: full where the effect is, blending into the real screen at the inner end
                     float af = I * 2.4f, ag = gl * 2.2f;
                     if (ag > af) af = ag;
                     int al = (int)(af * 255f);
                     if (al > 255) al = 255;
-                    O[col] = ((uint)al << 24) | ((uint)(r * al / 255) << 16) | ((uint)(g * al / 255) << 8) | (uint)(b * al / 255);
+                    int mul = al + (al >> 7);       // 0..256
+
+                    // ---------- layer 1: the screen, at the bent point P'
+                    for (int j = 0; j < rows; j++)
+                        for (int i = 0; i < cols; i++)
+                        {
+                            float fx = sx + i + dx;
+                            float fy = sy + j + dy;
+                            if (fx < 0) fx = 0; else if (fx > maxX) fx = maxX;
+                            if (fy < 0) fy = 0; else if (fy > maxY) fy = maxY;
+                            int x0 = (int)fx, y0 = (int)fy;
+                            uint wx = (uint)((fx - x0) * 256), wy = (uint)((fy - y0) * 256);
+                            uint* p0 = S + y0 * sw + x0;
+                            // Red and blue in one go, green in the other
+                            uint c00 = p0[0], c10 = p0[1], c01 = p0[sw], c11 = p0[sw + 1], ux = 256 - wx, uy = 256 - wy;
+                            uint rbT = (((c00 & 0xFF00FF) * ux + (c10 & 0xFF00FF) * wx) >> 8) & 0xFF00FF;
+                            uint rbB = (((c01 & 0xFF00FF) * ux + (c11 & 0xFF00FF) * wx) >> 8) & 0xFF00FF;
+                            uint gT = ((c00 >> 8 & 0xFF) * ux + (c10 >> 8 & 0xFF) * wx) >> 8, gB = ((c01 >> 8 & 0xFF) * ux + (c11 >> 8 & 0xFF) * wx) >> 8;
+                            uint mix = ((rbT * uy + rbB * wy) >> 8) & 0xFF00FF;
+                            int r = (int)(mix >> 16), g = (int)((gT * uy + gB * wy) >> 8), b = (int)(mix & 0xFF);
+
+                            // screen + lights ("screen" blend: brightens like light, never covers)
+                            if (gl > 0f)
+                            {
+                                r = 255 - ((255 - r) * keepR >> 8);
+                                g = 255 - ((255 - g) * keepG >> 8);
+                                b = 255 - ((255 - b) * keepB >> 8);
+                            }
+                            if (warm > 0)
+                            {
+                                r += ((255 - r) * warm) >> 8;
+                                g += ((170 - g) * warm) >> 8;
+                                b += ((90 - b) * warm) >> 8;
+                            }
+                            O[j * rw + col + i] = ((uint)al << 24) | ((uint)(r * mul >> 8) << 16) | ((uint)(g * mul >> 8) << 8) | (uint)(b * mul >> 8);
+                        }
                 }
             });
-        }
-
-        static int Lerp2(uint c00, uint c10, uint c01, uint c11, int wx, int wy)
-        {
-            int a = (int)(c00 & 0xFF), b = (int)(c10 & 0xFF), c = (int)(c01 & 0xFF), d = (int)(c11 & 0xFF);
-            int top = a + (((b - a) * wx) >> 8);
-            int bot = c + (((d - c) * wx) >> 8);
-            return top + (((bot - top) * wy) >> 8);
         }
 
         public void Present(IntPtr screenDc)
@@ -435,7 +450,6 @@ namespace BetterNotifications
         public void Release()
         {
             if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
-            if (src != null) { src.Dispose(); src = null; }
             if (dst != null) { dst.Dispose(); dst = null; }
         }
     }

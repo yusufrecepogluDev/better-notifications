@@ -1,9 +1,10 @@
 # Builds dist\BetterNotifications.exe with the C# compiler that is part of Windows. Nothing to install.
 #   .\build.ps1            build
 #   .\build.ps1 -Test      build and run the tests
+#   .\build.ps1 -Bench     also build Bench.exe, which measures memory and CPU (see tests\Bench.cs)
 #   .\build.ps1 -Assets    also redraw the icon and the README pictures
 #   .\build.ps1 -OutDir dist2 build into another folder, for when the app is running
-param([switch]$Test, [switch]$Assets, [string]$OutDir = 'dist')
+param([switch]$Test, [switch]$Bench, [switch]$Assets, [string]$OutDir = 'dist')
 $ErrorActionPreference = 'Stop'
 $root = $PSScriptRoot
 $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
@@ -43,6 +44,11 @@ if ($Test) {
   $code = $LASTEXITCODE
   Remove-Item $testExe
   if ($code -ne 0) { throw 'Tests failed' }
+}
+
+if ($Bench) {
+  Invoke-Compiler ($common + @('/target:exe', "/out:$out\Bench.exe", '/main:BetterNotifications.Bench', "/win32manifest:$root\src\app.manifest") + $src + "$root\tests\Bench.cs")
+  Write-Host "Built $out\Bench.exe"
 }
 
 if ($Assets) {

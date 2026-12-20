@@ -56,6 +56,7 @@ English, 简体中文, Español, العربية, Português, Bahasa Indonesia, F
 - **Uygulamanın Windows bildirimi göndermesi gerekir.** WhatsApp'ta sohbeti sessize aldıysan veya Discord'da bildirimleri kapattıysan gösterilecek bir şey yoktur.
 - **Windows'un kendi bildirimi ayrıdır.** Oyun dışındayken Windows kendi bildirimini de gösterebilir ve izleyenler onu görebilir. Nasıl kapatılacağı *Ayarlar > Oyun ve yayın* sayfasında yazar.
 - **WhatsApp hiç bildirim göndermiyor mu?** Kullanıcı Hesabı Denetimi tamamen kapalıysa (`EnableLUA=0`) WhatsApp Desktop bildirim gönderemez. Tekrar aç ve bilgisayarı yeniden başlat.
+- **Sistemi yormaz:** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez. Ayarlar penceresi ayrı bir işlemdir, kapatınca belleği geri verilir. Cam kart ve kenar efekti ekranı okumak zorundadır, bu yüzden göründükleri sürece ekran kartına biraz yük bindirir. Düz kart bunu yapmaz.
 - **Hile koruması:** Uygulama oyuna dokunmaz. Birçok başka katman uygulaması gibi üstüne normal bir pencere çizer. Belirli bir hile korumasının nasıl davranacağına kimse söz veremez.
 
 ## Gizlilik

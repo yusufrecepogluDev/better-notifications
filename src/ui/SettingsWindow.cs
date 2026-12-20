@@ -27,6 +27,7 @@ namespace BetterNotifications.Ui
         void ResetSettings();
         event Action StatusChanged;
         event Action AppsChanged;
+        event Action SoundFailed;      // the user's sound file could not be played
     }
 
     /// <summary>
@@ -74,9 +75,9 @@ namespace BetterNotifications.Ui
             PreviewKeyDown += OnKey;
             app.StatusChanged += UpdateStatus;
             app.AppsChanged += OnAppsChanged;
-            Chime.FileFailed += OnFileFailed;
+            app.SoundFailed += OnFileFailed;
             Closing += delegate { Commit(); };
-            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; Chime.FileFailed -= OnFileFailed; };
+            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SoundFailed -= OnFileFailed; };
             Build();
         }
 
