@@ -24,6 +24,7 @@ namespace BetterNotifications
         readonly Timer anim = new Timer { Interval = 15 };
         Toast toast = new Toast();
         Bitmap avatar, backdrop;
+        float tint = -1;       // of the glass, see Glass.Make
         DateTime phaseStart, lastRender;
         Rectangle screen;
         float dpi = 1f, scale = 1f;
@@ -156,6 +157,7 @@ namespace BetterNotifications
             mode = Mode.Hidden;
             slide = alpha = 0;
             Swap(ref backdrop, null);
+            tint = -1;
             HideWindow();
             RestoreBase();
         }
@@ -210,8 +212,8 @@ namespace BetterNotifications
                     return;
                 case Mode.Hold:
                     if (t >= cfg.Seconds) { Begin(Mode.Out); return; }
-                    // Glass follows the game behind it at about 12 fps; a solid card is drawn once
-                    if (cfg.Style == CardStyle.Glass && backdrop == null && (DateTime.Now - lastRender).TotalMilliseconds >= 80) RenderCard(1, 1);
+                    // Glass follows the game behind it at about 20 fps; a solid card is drawn once
+                    if (cfg.Style == CardStyle.Glass && backdrop == null && (DateTime.Now - lastRender).TotalMilliseconds >= 50) RenderCard(1, 1);
                     return;
                 case Mode.Out:
                     // Back towards the edge it came from, fading all the way
@@ -290,7 +292,7 @@ namespace BetterNotifications
                 int pad = S(14), pic = S(50), gap = S(14), maxText = S(350);
                 float srcW = showSource ? TextRun.Measure(toast.Source, fSource) + S(18) : 0;
                 var headRun = TextRun.Make(head, fHead, 600, Color.White, maxText - srcW, scale);
-                var lineRun = TextRun.Make(line, fLine, 400, Color.FromArgb(225, 255, 255, 255), maxText, scale);
+                var lineRun = TextRun.Make(line, fLine, 400, Color.FromArgb(240, 255, 255, 255), maxText, scale);
                 int W = Math.Max(S(290), (int)(pad + pic + gap + Math.Max(headRun.Width + srcW, lineRun.Width) + S(20)));
                 int H = pic + pad * 2, sh = S(22);
                 float radius = S(16);
@@ -321,10 +323,12 @@ namespace BetterNotifications
                         using (var path = Round(card, radius))
                         {
                             if (cfg.Style == CardStyle.Glass)
-                                using (var glass = Glass(new Rectangle(x, y, W, H)))
+                                using (var behind = Behind(new Rectangle(x, y, W, H)))
+                                using (var glass = Glass.Make(behind, radius, scale, ref tint))
                                 using (var tb = new TextureBrush(glass)) { tb.TranslateTransform(card.X, card.Y); g.FillPath(tb, path); }
                             else using (var br = new SolidBrush(SolidFill)) g.FillPath(br, path);
-                            using (var pen = new Pen(Color.FromArgb(cfg.Style == CardStyle.Glass ? 90 : 45, 255, 255, 255), Math.Max(1f, scale))) g.DrawPath(pen, path);
+                            if (cfg.Style == CardStyle.Glass) Glass.Rim(g, path, card, Math.Max(1f, scale));
+                            else using (var pen = new Pen(Color.FromArgb(45, 255, 255, 255), Math.Max(1f, scale))) g.DrawPath(pen, path);
                         }
 
                         var av = new RectangleF(card.X + pad, card.Y + pad, pic, pic);
@@ -340,7 +344,7 @@ namespace BetterNotifications
                         headRun.Draw(g, tx, card.Y + S(15));
                         lineRun.Draw(g, tx, card.Y + S(40));
                         if (showSource)
-                            using (var br = new SolidBrush(Color.FromArgb(185, 255, 255, 255)))
+                            using (var br = new SolidBrush(Color.FromArgb(215, 255, 255, 255)))
                                 g.DrawString(toast.Source, fSource, br, card.Right - srcW - S(2) + S(6), card.Y + S(19), StringFormat.GenericTypographic);
                     }
                     Present(bmp, x - sh, y - sh, (byte)(255 * Math.Max(0, Math.Min(1, alpha))));
@@ -349,43 +353,25 @@ namespace BetterNotifications
             lastRender = DateTime.Now;
         }
 
-        /// <summary>The screen behind the card, blurred and darkened enough for white text on any scene.</summary>
-        Bitmap Glass(Rectangle r)
+        /// <summary>The part of the screen that is behind the card.</summary>
+        Bitmap Behind(Rectangle r)
         {
-            int w = r.Width, h = r.Height, dw = Math.Max(2, w / 12), dh = Math.Max(2, h / 12);
-            var res = new Bitmap(w, h, PixelFormat.Format32bppPArgb);
             var vis = Rectangle.Intersect(r, screen);
-            using (var cap = new Bitmap(w, h, PixelFormat.Format32bppRgb))
-            using (var small = new Bitmap(dw, dh, PixelFormat.Format32bppRgb))
+            var cap = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
+            using (var g = Graphics.FromImage(cap))
             {
-                using (var g = Graphics.FromImage(cap))
-                {
-                    g.Clear(Color.FromArgb(40, 50, 56));
-                    if (vis.Width > 0 && vis.Height > 0)
-                        try
-                        {
-                            if (backdrop != null)
-                                g.DrawImage(backdrop, new Rectangle(vis.X - r.X, vis.Y - r.Y, vis.Width, vis.Height),
-                                    new Rectangle(vis.X - screen.X, vis.Y - screen.Y, vis.Width, vis.Height), GraphicsUnit.Pixel);
-                            else g.CopyFromScreen(vis.X, vis.Y, vis.X - r.X, vis.Y - r.Y, vis.Size);
-                        }
-                        catch { }
-                }
-                using (var g = Graphics.FromImage(small))
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBilinear;
-                    g.DrawImage(cap, new Rectangle(0, 0, dw, dh));
-                }
-                using (var g = Graphics.FromImage(res))
-                using (var ia = new ImageAttributes())
-                {
-                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    ia.SetWrapMode(WrapMode.TileFlipXY);
-                    g.DrawImage(small, new Rectangle(-2, -2, w + 4, h + 4), 0, 0, dw, dh, GraphicsUnit.Pixel, ia);
-                    using (var br = new SolidBrush(Color.FromArgb(135, 0x14, 0x20, 0x26))) g.FillRectangle(br, 0, 0, w, h);
-                }
+                g.Clear(Color.FromArgb(40, 50, 56));
+                if (vis.Width > 0 && vis.Height > 0)
+                    try
+                    {
+                        if (backdrop != null)
+                            g.DrawImage(backdrop, new Rectangle(vis.X - r.X, vis.Y - r.Y, vis.Width, vis.Height),
+                                new Rectangle(vis.X - screen.X, vis.Y - screen.Y, vis.Width, vis.Height), GraphicsUnit.Pixel);
+                        else g.CopyFromScreen(vis.X, vis.Y, vis.X - r.X, vis.Y - r.Y, vis.Size);
+                    }
+                    catch { }
             }
-            return res;
+            return cap;
         }
 
         static Bitmap GrabScreen(Rectangle r)
@@ -413,6 +399,7 @@ namespace BetterNotifications
             CaptureProtected = true;
             screen = area;
             scale = SizeFactor(s.Size) * 1.25f;
+            tint = -1;
             Swap(ref backdrop, scene == null ? null : (Bitmap)scene.Clone());
             debugG = g; debugOrigin = area.Location;
             RenderCard(1, 1);

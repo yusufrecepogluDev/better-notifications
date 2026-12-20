@@ -29,7 +29,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); BadgePlace();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); BadgePlace(); GlassTint();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -201,6 +201,16 @@ namespace BetterNotifications
             Eq(24, OverlayForm.BadgeTop(24, false, 500, 10), "badge stays in its corner");
             Eq(112, OverlayForm.BadgeTop(24, true, 102, 10), "badge sits under a card in the same corner");
             Eq(24, OverlayForm.BadgeTop(24, true, -60, 10), "badge waits in the corner until the card reaches it");
+        }
+
+        static void GlassTint()
+        {
+            Eq(true, Glass.TintFor(40) < .2f, "dark game: the glass stays clear");
+            foreach (float light in new[] { 130f, 180f, 255f })
+            {
+                float t = Glass.TintFor(light);
+                Eq(true, light * (1 - t) + 31 * t <= 107, "bright game: dark enough for white text, " + light);
+            }
         }
     }
 }

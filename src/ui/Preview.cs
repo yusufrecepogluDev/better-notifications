@@ -60,19 +60,58 @@ namespace BetterNotifications.Ui
             Height = c.Height = H;
             Clip = new RectangleGeometry(new Rect(0, 0, W, H), 12, 12);
             c.Children.Clear();
-            c.Children.Add(Picture(0));
+            c.Children.Add(Picture());
             if (viewer && s.HideFromCapture) return;
             if (s.Edge > 0 && !viewer) Edges(s.Edge);     // the effect is never captured
             double bottom = Card(s, t);
             if (s.Badge) Badge(s.Position == CardPosition.TopRight ? bottom + 10 : 18);
         }
 
-        Image Picture(double blur)
+        Image Picture()
         {
             var i = new Image { Source = Scene, Width = W, Height = H, Stretch = Stretch.UniformToFill };
             RenderOptions.SetBitmapScalingMode(i, BitmapScalingMode.HighQuality);
-            if (blur > 0) i.Effect = new System.Windows.Media.Effects.BlurEffect { Radius = blur };
             return i;
+        }
+
+
+        string glassKey;
+        ImageSource glassPicture;
+        /// <summary>The same glass as the real card, made from the part of the scene behind it.</summary>
+        ImageSource GlassPicture(Rect r, double radius, double scale)
+        {
+            string key = r + "|" + H + "|" + radius;
+            if (key == glassKey) return glassPicture;
+            glassKey = key;
+            const double fine = 2;       // the preview gets scaled up on big windows
+            int w = (int)Math.Ceiling(r.Width * fine), h = (int)Math.Ceiling(r.Height * fine);
+            double f = Math.Max(W / Scene.Width, H / Scene.Height);
+            var v = new DrawingVisual();
+            RenderOptions.SetBitmapScalingMode(v, BitmapScalingMode.HighQuality);
+            using (var dc = v.RenderOpen())
+            {
+                dc.PushTransform(new ScaleTransform(fine, fine));
+                dc.DrawImage(Scene, new Rect((W - Scene.Width * f) / 2 - r.X, (H - Scene.Height * f) / 2 - r.Y, Scene.Width * f, Scene.Height * f));
+            }
+            var shot = new RenderTargetBitmap(w, h, 96, 96, PixelFormats.Pbgra32);
+            shot.Render(v);
+            float tint = -1;
+            using (var behind = new System.Drawing.Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppRgb))
+            {
+                var d = behind.LockBits(new System.Drawing.Rectangle(0, 0, w, h), System.Drawing.Imaging.ImageLockMode.WriteOnly, behind.PixelFormat);
+                shot.CopyPixels(Int32Rect.Empty, d.Scan0, d.Stride * h, d.Stride);
+                behind.UnlockBits(d);
+                using (var glass = Glass.Make(behind, (float)(radius * fine), (float)(scale * fine), ref tint))
+                {
+                    using (var g = System.Drawing.Graphics.FromImage(glass))
+                    {
+                        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+                        var card = new System.Drawing.RectangleF(.8f, .8f, w - 1.6f, h - 1.6f);
+                        using (var path = LayeredForm.Round(card, (float)(radius * fine))) Glass.Rim(g, path, card, 1.6f);
+                    }
+                    return glassPicture = SettingsWindow.ToSource(glass);
+                }
+            }
         }
 
         void Edges(int strength)
@@ -120,12 +159,12 @@ namespace BetterNotifications.Ui
             }
             var texts = new StackPanel { Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
             texts.Children.Add(Text(head, 18, 255, FontWeights.SemiBold, 180));
-            texts.Children.Add(Text(line, 15, 225, FontWeights.Normal, 230));
+            texts.Children.Add(Text(line, 15, 240, FontWeights.Normal, 230));
             var row = new DockPanel { Margin = new Thickness(14), LastChildFill = false };
             row.Children.Add(face); row.Children.Add(texts);
             if (head != t.Source)
             {
-                var src = Text(t.Source, 12.5, 185, FontWeights.Normal, 110);
+                var src = Text(t.Source, 12.5, 215, FontWeights.Normal, 110);
                 src.Margin = new Thickness(18, 6, 0, 0);
                 DockPanel.SetDock(src, Dock.Right);
                 row.Children.Add(src);
@@ -139,13 +178,12 @@ namespace BetterNotifications.Ui
             var shape = new RectangleGeometry(new Rect(x, y, pw, ph), 16 * k, 16 * k);
             if (s.Style == CardStyle.Glass)
             {
-                var glass = new Canvas { Width = W, Height = H, Clip = shape };
-                glass.Children.Add(Picture(18));
-                glass.Children.Add(new Rectangle { Width = W, Height = H, Fill = new SolidColorBrush(Color.FromArgb(135, 0x14, 0x20, 0x26)) });
+                var glass = new Image { Source = GlassPicture(new Rect(x, y, pw, ph), 16 * k, k), Width = pw, Height = ph, Stretch = Stretch.Fill, Clip = new RectangleGeometry(new Rect(0, 0, pw, ph), 16 * k, 16 * k) };
+                Canvas.SetLeft(glass, x); Canvas.SetTop(glass, y);
                 c.Children.Add(glass);
             }
             else c.Children.Add(new Path { Data = shape, Fill = new SolidColorBrush(Color.FromRgb(0x1B, 0x2A, 0x31)) });
-            c.Children.Add(new Path { Data = shape, Stroke = new SolidColorBrush(Color.FromArgb(s.Style == CardStyle.Glass ? (byte)90 : (byte)45, 255, 255, 255)), StrokeThickness = .8 });
+            if (s.Style != CardStyle.Glass) c.Children.Add(new Path { Data = shape, Stroke = new SolidColorBrush(Color.FromArgb(45, 255, 255, 255)), StrokeThickness = .8 });
             row.RenderTransform = new ScaleTransform(k, k);
             Canvas.SetLeft(row, x); Canvas.SetTop(row, y);
             c.Children.Add(row);

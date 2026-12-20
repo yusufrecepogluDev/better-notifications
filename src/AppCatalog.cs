@@ -136,8 +136,25 @@ namespace BetterNotifications
                 }
             }
             catch { b = null; }
-            icons[id] = b;
+            icons[id] = b = b ?? RegisteredIcon(id);
             return b;
+        }
+
+        /// <summary>Parts of Windows itself, such as Windows Security, are not in the Start menu list but register a picture.</summary>
+        static Bitmap RegisteredIcon(string id)
+        {
+            foreach (var root in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+                try
+                {
+                    using (var k = root.OpenSubKey("SOFTWARE\\Classes\\AppUserModelId\\" + id))
+                    {
+                        string path = k == null ? null : k.GetValue("IconUri") as string;
+                        if (path == null || path.Length < 3 || path[1] != ':' || !System.IO.File.Exists(path)) continue;    // local files only
+                        using (var img = Image.FromFile(path)) return new Bitmap(img, 64, 64);
+                    }
+                }
+                catch { }
+            return null;
         }
 
         /// <summary>Image.FromHbitmap drops transparency; copy the 32-bit pixels as they are.</summary>

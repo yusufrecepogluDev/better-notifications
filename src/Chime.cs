@@ -2,8 +2,11 @@ using System;
 using System.IO;
 using System.Media;
 using System.Threading;
-using Windows.Media.Core;
-using Windows.Media.Playback;
+using Windows.Foundation;
+using Windows.Media.MediaProperties;
+using Windows.Media.Transcoding;
+using Windows.Storage;
+using Windows.Storage.Streams;
 
 namespace BetterNotifications
 {
@@ -17,11 +20,13 @@ namespace BetterNotifications
         const int Rate = 44100;
         const double MaxSeconds = 10, FadeSeconds = 1.5;      // someone may pick a whole song
 
-        static readonly object gate = new object();
+        static readonly object gate = new object(), decoding = new object();
         static SoundPlayer player;
-        static MediaPlayer media;
-        static MediaSource source;
-        static Timer limit;
+        static int turn;                    // counts up with every sound, so a slow file cannot start after a newer one
+        static string loaded = "";          // the decoded file below
+        static byte[] loadedWav;
+        static string broken = "";          // the last file that failed, not tried again for a minute
+        static DateTime brokenAt;
 
         /// <summary>The user's file could not be played. Comes from another thread.</summary>
         public static event Action FileFailed;
@@ -32,103 +37,145 @@ namespace BetterNotifications
             if (s.Sound == SoundKind.Off || s.Volume <= 0) return;
             try
             {
-                Stop();
-                if (s.Sound == SoundKind.Custom && s.SoundFile.Length > 0) PlayFile(s.SoundFile, s.Volume / 100.0, twice);
-                else PlayBuiltIn(s.Sound, s.Volume / 100.0, twice);
+                int me = Interlocked.Increment(ref turn);
+                double volume = s.Volume / 100.0;
+                string file = s.SoundFile;
+                if (s.Sound == SoundKind.Custom && file.Length > 0) ThreadPool.QueueUserWorkItem(delegate { PlayFile(file, volume, twice, me); });
+                else Start(ToWav(Make(s.Sound), volume, twice), me);
             }
             catch (Exception ex) { Log.Write("Sound could not be played: " + ex.GetType().Name); }
         }
 
-        static void PlayBuiltIn(SoundKind kind, double volume, bool twice)
+        /// <summary>Every sound leaves through here, so a custom file works wherever the bell works.</summary>
+        static void Start(byte[] wav, int me)
         {
             lock (gate)
             {
-                player = new SoundPlayer(new MemoryStream(ToWav(Make(kind), volume, twice)));
+                if (me != turn) return;
+                if (player != null) { player.Stop(); player.Dispose(); }
+                player = new SoundPlayer(new MemoryStream(wav));
                 player.Play();
             }
         }
 
-        static void PlayFile(string path, double volume, bool twice)
+        static void PlayFile(string path, double volume, bool twice, int me)
         {
-            MediaPlayer m = null;
             try
             {
-                if (!File.Exists(path)) throw new FileNotFoundException();
-                m = new MediaPlayer { AudioCategory = MediaPlayerAudioCategory.SoundEffects, Volume = volume };
-                var me = m;
-                m.CommandManager.IsEnabled = false;       // no entry in the Windows volume flyout, no media keys
-                long started = DateTime.UtcNow.Ticks;
-                bool opened = false;
-                m.MediaFailed += (p, e) => Later(() => { if (Stop(me)) Failed(e.Error.ToString(), volume, twice); });
-                m.MediaEnded += (p, e) => Later(() => Stop(me));
-                var tick = new Timer(delegate
+                byte[] wav;
+                lock (decoding)       // one at a time: in a burst of messages the others find it ready, or are outdated by then
                 {
-                    Guarded(() =>
+                    if (me != Volatile.Read(ref turn)) return;
+                    string key = path + "|" + File.GetLastWriteTimeUtc(path).Ticks;
+                    if (key == broken && (DateTime.UtcNow - brokenAt).TotalSeconds < 60) throw new InvalidDataException();
+                    if (key != loaded)
                     {
-                        // MediaOpened does not come for every file, so look at the player itself
-                        if (!Volatile.Read(ref opened) && (me.PlaybackSession.Position > TimeSpan.Zero || me.PlaybackSession.NaturalDuration > TimeSpan.Zero))
-                        {
-                            Interlocked.Exchange(ref started, DateTime.UtcNow.Ticks);
-                            Volatile.Write(ref opened, true);
-                        }
-                        double at = (DateTime.UtcNow.Ticks - Interlocked.Read(ref started)) / (double)TimeSpan.TicksPerSecond;
-                        // Some broken files never report an error, they just never open
-                        if (!Volatile.Read(ref opened)) { if (at > 6 && Stop(me)) Failed("does not open", volume, twice); }
-                        else if (at >= MaxSeconds) Stop(me);
-                        else if (at > MaxSeconds - FadeSeconds) me.Volume = volume * (MaxSeconds - at) / FadeSeconds;
-                    });
-                }, null, 100, 50);
-                // Nothing that talks to the player runs inside the lock: it can stall, and the card must not wait for it
-                var file = MediaSource.CreateFromUri(new Uri(path));
-                lock (gate) { media = m; limit = tick; source = file; }
-                m.Source = file;
-                m.Play();
+                        try { loadedWav = Decode(path); loaded = key; }
+                        catch { broken = key; brokenAt = DateTime.UtcNow; throw; }
+                    }
+                    wav = loadedWav;
+                }
+                Start(WithVolume(wav, volume), me);
             }
-            catch (Exception ex) { if (m == null || Stop(m)) Failed(ex.GetType().Name, volume, twice); }
-        }
-
-        static void Later(Action a) { ThreadPool.QueueUserWorkItem(delegate { Guarded(a); }); }
-
-        static void Guarded(Action a)
-        {
-            try { a(); } catch (Exception ex) { Log.Write("Sound: " + ex.GetType().Name); }
-        }
-
-        /// <summary>A notification should never be silent because of a broken or missing file.</summary>
-        static void Failed(string why, double volume, bool twice)
-        {
-            Log.Write("The sound file could not be played (" + why + "), playing the bell instead.");
-            PlayBuiltIn(SoundKind.Bell, volume, twice);
-            var h = FileFailed;
-            if (h != null) h();
-        }
-
-        static void Stop()
-        {
-            MediaPlayer m;
-            lock (gate)
+            catch (Exception ex)
             {
-                if (player != null) { player.Stop(); player.Dispose(); player = null; }
-                m = media;
+                // A notification should never be silent because of a broken or missing file
+                Log.Write("The sound file could not be played (" + ex.GetType().Name + "), playing the bell instead.");
+                try
+                {
+                    Start(ToWav(Make(SoundKind.Bell), volume, twice), me);
+                    var h = FileFailed;
+                    if (h != null) h();
+                }
+                catch (Exception ex2) { Log.Write("Sound could not be played: " + ex2.GetType().Name); }
             }
-            if (m != null) Stop(m);
         }
 
-        /// <returns>false if something else is playing by now</returns>
-        static bool Stop(MediaPlayer m)
+        // ------------------------------------------------------------------ the user's file
+
+        /// <summary>Lets Windows turn the first seconds of any sound or video file into a 16-bit stereo WAV.</summary>
+        static byte[] Decode(string path)
         {
-            MediaSource file;
-            lock (gate)
+            if (!File.Exists(path)) throw new FileNotFoundException();
+            var profile = MediaEncodingProfile.CreateWav(AudioEncodingQuality.High);
+            profile.Audio = AudioEncodingProperties.CreatePcm(Rate, 2, 16);
+            using (var to = new InMemoryRandomAccessStream())
             {
-                if (media != m) return false;
-                media = null;
-                limit.Dispose();
-                file = source; source = null;
+                var file = Wait(StorageFile.GetFileFromPathAsync(Path.GetFullPath(path)));
+                using (var from = Wait(file.OpenAsync(FileAccessMode.Read)))
+                {
+                    var job = Wait(new MediaTranscoder().PrepareStreamTranscodeAsync(from, to, profile));
+                    if (!job.CanTranscode) throw new InvalidDataException(job.FailureReason.ToString());
+                    var run = job.TranscodeAsync();
+                    // No need to go through a whole film for ten seconds of sound
+                    ulong enough = (ulong)(44 + Rate * 4 * (MaxSeconds + 1));
+                    for (int i = 0; run.Status == AsyncStatus.Started; i++)
+                    {
+                        if (to.Size > enough || i > 3000) { run.Cancel(); break; }
+                        Thread.Sleep(5);
+                    }
+                    // Cancelling takes a moment, and the streams must stay open until then
+                    for (int i = 0; run.Status == AsyncStatus.Started && i < 400; i++) Thread.Sleep(5);
+                    if (run.Status == AsyncStatus.Error) throw run.ErrorCode;
+                }
+                var all = new byte[to.Size];
+                using (var r = new DataReader(to.GetInputStreamAt(0))) { Wait(r.LoadAsync((uint)all.Length)); r.ReadBytes(all); }
+                return Trim(all);
             }
-            // Closing can take seconds after a broken file, so nobody waits for it
-            Later(() => { try { m.Volume = 0; m.Dispose(); } finally { if (file != null) file.Dispose(); } });
-            return true;
         }
+
+        static T Wait<T>(IAsyncOperation<T> op)
+        {
+            for (int i = 0; op.Status == AsyncStatus.Started; i++) { if (i > 2000) { op.Cancel(); throw new TimeoutException(); } Thread.Sleep(5); }
+            return op.GetResults();
+        }
+
+        /// <summary>Only the samples, with a plain header, at most MaxSeconds long and faded out if cut.</summary>
+        static byte[] Trim(byte[] wav)
+        {
+            long pos = 12;
+            while (pos + 8 <= wav.Length && System.Text.Encoding.ASCII.GetString(wav, (int)pos, 4) != "data")
+            {
+                long size = BitConverter.ToUInt32(wav, (int)pos + 4);
+                pos += 8 + size + (size & 1);
+            }
+            int at = (int)Math.Min(wav.Length, pos + 8);
+            int have = (wav.Length - at) / 4, frames = Math.Min(have, (int)(Rate * MaxSeconds));
+            if (frames < Rate / 100) throw new InvalidDataException();
+            int fade = have > frames ? (int)(Rate * FadeSeconds) : 0;
+            using (var ms = new MemoryStream())
+            using (var w = new BinaryWriter(ms))
+            {
+                Header(w, frames * 4, 2);
+                for (int i = 0; i < frames; i++)
+                {
+                    double k = fade > 0 && i > frames - fade ? (frames - i) / (double)fade : 1;
+                    for (int c = 0; c < 2; c++) w.Write((short)(BitConverter.ToInt16(wav, at + i * 4 + c * 2) * k));
+                }
+                w.Flush();
+                return ms.ToArray();
+            }
+        }
+
+        static byte[] WithVolume(byte[] wav, double volume)
+        {
+            var b = (byte[])wav.Clone();
+            for (int i = 44; i + 1 < b.Length; i += 2)
+            {
+                short v = (short)(BitConverter.ToInt16(b, i) * volume);
+                b[i] = (byte)v; b[i + 1] = (byte)(v >> 8);
+            }
+            return b;
+        }
+
+        static void Header(BinaryWriter w, int bytes, short channels)
+        {
+            w.Write(new[] { 'R', 'I', 'F', 'F' }); w.Write(36 + bytes); w.Write(new[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' });
+            w.Write(16); w.Write((short)1); w.Write(channels); w.Write(Rate); w.Write(Rate * 2 * channels); w.Write((short)(2 * channels)); w.Write((short)16);
+            w.Write(new[] { 'd', 'a', 't', 'a' }); w.Write(bytes);
+        }
+
+        // ------------------------------------------------------------------ built-in sounds
 
         static double[] Make(SoundKind kind)
         {
@@ -161,10 +208,7 @@ namespace BetterNotifications
             using (var ms = new MemoryStream(44 + len))
             using (var w = new BinaryWriter(ms))
             {
-                w.Write(0x46464952); w.Write(36 + len); w.Write(0x45564157);            // RIFF, WAVE
-                w.Write(0x20746D66); w.Write(16); w.Write((short)1); w.Write((short)1); // fmt: PCM, mono
-                w.Write(Rate); w.Write(Rate * 2); w.Write((short)2); w.Write((short)16);
-                w.Write(0x61746164); w.Write(len);                                      // data
+                Header(w, len, 1);
                 for (int n = 0; n < times; n++)
                     foreach (var v in x) w.Write((short)(Math.Max(-1, Math.Min(1, v * volume * 1.4)) * 32000));
                 w.Flush();

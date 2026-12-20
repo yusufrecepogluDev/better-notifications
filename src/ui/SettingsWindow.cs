@@ -91,7 +91,7 @@ namespace BetterNotifications.Ui
             Native.DwmSetWindowAttribute(h, 33, ref round, 4);       // Windows 11 only
         }
 
-        static BitmapSource ToSource(System.Drawing.Bitmap b)
+        public static BitmapSource ToSource(System.Drawing.Bitmap b)
         {
             if (b == null) return null;
             using (var ms = new System.IO.MemoryStream())
@@ -216,7 +216,7 @@ namespace BetterNotifications.Ui
         {
             if (page0 == null || ActualWidth == 0) return;
             double edge = WindowState == WindowState.Maximized ? 16 : 0, w = ActualWidth - edge, h = ActualHeight - edge;
-            double k = Math.Max(1, Math.Min(1.35, Math.Min(w / 1400, h / 900))), big = (k - 1) / .35;
+            double k = Math.Max(1, Math.Min(1.15, Math.Min(w / 1400, h / 900))), big = (k - 1) / .15;
             page0.LayoutTransform = new ScaleTransform(k, k);
             w /= k; h /= k;
             header.Height = 34 / k + 50; header.Padding = new Thickness(0, 34 / k, 0, 0);      // clear of the window buttons
@@ -523,8 +523,7 @@ namespace BetterNotifications.Ui
             Heading(Lang.T("page.apps"), null, false, false);
             foreach (var kind in new[] { AppKind.Chat, AppKind.Browser, AppKind.Other })
             {
-                var apps = S.Apps.Values.Where(a => AppCatalog.KindOf(a.Id) == kind)
-                    .OrderBy(a => AppCatalog.IsWhatsApp(a.Id) ? 0 : AppCatalog.IsDiscord(a.Id) ? 1 : 2).ThenBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+                var apps = Sorted(S.Apps.Values.Where(a => AppCatalog.KindOf(a.Id) == kind), a => a).ToList();
                 if (apps.Count == 0) continue;
                 Group(Lang.T("apps." + kind.ToString().ToLowerInvariant()));
                 foreach (var a in apps) AppRow(a);
@@ -532,12 +531,58 @@ namespace BetterNotifications.Ui
             if (group == null) column.Children.Add(Soft(Lang.T("apps.none"), 13.5));
         }
 
+        /// <summary>Apps that are on come first, then WhatsApp and Discord, then by name.</summary>
+        static IEnumerable<T> Sorted<T>(IEnumerable<T> items, Func<T, AppRule> app)
+        {
+            return items.OrderBy(i => app(i).On ? 0 : 1).ThenBy(i => AppCatalog.IsWhatsApp(app(i).Id) ? 0 : AppCatalog.IsDiscord(app(i).Id) ? 1 : 2)
+                .ThenBy(i => app(i).Name, StringComparer.CurrentCultureIgnoreCase);
+        }
+
+        /// <summary>Slides the rows to their new places after a switch was flipped.</summary>
+        void SortRows(StackPanel panel)
+        {
+            var old = panel.Children.OfType<Grid>().ToList();
+            var now = Sorted(old, r => (AppRule)r.Tag).ToList();
+            if (!panel.IsLoaded || now.SequenceEqual(old)) return;
+            var from = old.ToDictionary(r => r, r => r.TranslatePoint(new Point(), panel).Y);
+            var lines = panel.Children.OfType<Border>().ToList();
+            var focus = Keyboard.FocusedElement as UIElement;
+            bool mine = focus != null && panel.IsKeyboardFocusWithin;
+            double offset = scroll.VerticalOffset;
+            panel.Children.Clear();
+            for (int i = 0; i < now.Count; i++)
+            {
+                if (i > 0) panel.Children.Add(lines[i - 1]);
+                panel.Children.Add(now[i]);
+            }
+            if (mine) focus.Focus();
+            foreach (var r in now) r.RenderTransform = null;
+            panel.UpdateLayout();
+            scroll.ScrollToVerticalOffset(offset);       // stay where the mouse is
+            if (!SystemParameters.ClientAreaAnimation) return;
+            foreach (var r in now)
+            {
+                double move = from[r] - r.TranslatePoint(new Point(), panel).Y;
+                if (Math.Abs(move) < 1) continue;
+                var t = new TranslateTransform();
+                r.RenderTransform = t;
+                t.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(move, 0, TimeSpan.FromMilliseconds(280)) { EasingFunction = new System.Windows.Media.Animation.CubicEase() });
+            }
+        }
+
         void AppRow(AppRule a)
         {
             var d = new DockPanel { Height = 48, Margin = new Thickness(14, 0, 14, 0), LastChildFill = false };
             var img = new Image { Source = IconSource(a.Id), Width = 28, Height = 28, Margin = new Thickness(0, 0, 12, 0) };
             RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-            d.Children.Add(img);
+            if (img.Source != null) d.Children.Add(img);
+            else
+            {
+                var letter = new TextBlock { Text = Avatars.Initials(a.Name), FontSize = 12, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+                var tile = new Border { Width = 28, Height = 28, CornerRadius = new CornerRadius(7), Margin = img.Margin, Child = letter };
+                tile.SetResourceReference(Border.BackgroundProperty, "Button");
+                d.Children.Add(tile);
+            }
             d.Children.Add(new TextBlock { Text = a.Name, VerticalAlignment = VerticalAlignment.Center, MaxWidth = 420, TextTrimming = TextTrimming.CharacterEllipsis });
             var chevron = new Path { Data = Geometry.Parse("M1,1 L6,6 1,11"), StrokeThickness = 1.8, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round, StrokeLineJoin = PenLineJoin.Round, VerticalAlignment = VerticalAlignment.Center };
             chevron.SetResourceReference(Shape.StrokeProperty, "Faint");
@@ -547,11 +592,12 @@ namespace BetterNotifications.Ui
             AutomationProperties.SetName(open, a.Name);
             open.Click += delegate { openApp = a.Id; Open("apps"); FocusOn(null, 0); };
 
-            var sw = Toggle(() => a.On, v => a.On = v);
+            var panel = group;
+            var sw = Toggle(() => a.On, v => { a.On = v; Dispatcher.BeginInvoke(new Action(() => SortRows(panel)), System.Windows.Threading.DispatcherPriority.Background); });
             AutomationProperties.SetName(sw, Lang.T("app.on") + ", " + a.Name);
             sw.HorizontalAlignment = HorizontalAlignment.Right;
             sw.Margin = new Thickness(0, 0, 36, 0);
-            var g = new Grid();
+            var g = new Grid { Tag = a };
             g.Children.Add(open); g.Children.Add(sw);
             AddRow(g, 54);
             air.Add(e => d.Height = 48 + e);

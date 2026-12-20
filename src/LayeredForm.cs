@@ -104,7 +104,7 @@ namespace BetterNotifications
 
         protected static void Swap(ref Bitmap field, Bitmap value) { if (field != null) field.Dispose(); field = value; }
 
-        protected static GraphicsPath Round(RectangleF r, float rad)
+        public static GraphicsPath Round(RectangleF r, float rad)
         {
             float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
             var p = new GraphicsPath();
