@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -278,44 +279,58 @@ namespace BetterNotifications
         }
     }
 
-    /// <summary>The app's mark: a screen frame with a notification dot sitting on its corner. Drawn in code at any size.</summary>
+    /// <summary>The app's icon. Small sizes use a closer crop, so the bell stays readable.</summary>
     static class Mark
     {
-        static readonly Color Ink = Color.White, Red = Color.FromArgb(0xFF, 0x3B, 0x30), Blue = Color.FromArgb(0x0A, 0x7A, 0xFF), Grey = Color.FromArgb(0x5C, 0x5C, 0x62);
+        const float Zoom = 1.3f;       // of icon-small.png
+        static readonly Dictionary<string, Bitmap> pictures = new Dictionary<string, Bitmap>();
 
-        public static Bitmap Draw(int size, bool tile, bool dot, bool dim)
+        static Bitmap Picture(bool small, bool unread)
+        {
+            lock (pictures)
+            {
+                Bitmap b;
+                string name = small ? "icon-small.png" : "icon.png", key = name + unread;
+                if (pictures.TryGetValue(key, out b)) return b;
+                using (var file = Image.FromStream(typeof(Mark).Assembly.GetManifestResourceStream(name))) b = new Bitmap(file);
+                if (!unread)        // on the large picture, so no red shines through at the edge after scaling
+                    using (var g = Graphics.FromImage(b))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        float z = small ? Zoom : 1, x = ((0.6631f - .5f) * z + .5f) * b.Width, y = ((0.2981f - .5f) * z + .5f) * b.Height, r = 0.0879f * z * b.Width;
+                        g.FillEllipse(Brushes.White, x - r, y - r, r * 2, r * 2);
+                    }
+                return pictures[key] = b;
+            }
+        }
+
+        /// <param name="unread">red dot; otherwise the dot is white</param>
+        /// <param name="off">grey, for when nothing is being watched</param>
+        public static Bitmap Draw(int size, bool unread, bool off)
         {
             var b = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
             using (var g = Graphics.FromImage(b))
+            using (var how = new System.Drawing.Imaging.ImageAttributes())
             {
                 g.SmoothingMode = SmoothingMode.AntiAlias;
-                float u = size / 32f;
-                if (tile)
-                    using (var p = Rounded(0, 0, size, size, 7 * u)) using (var br = new SolidBrush(dim ? Grey : Blue)) g.FillPath(br, p);
-                float k = tile ? 0.78f : 1f;
-                g.TranslateTransform(size / 2f, size / 2f); g.ScaleTransform(k, k); g.TranslateTransform(-size / 2f, -size / 2f);
-                using (var pen = new Pen(dim ? Color.FromArgb(205, 205, 210) : Ink, 3.4f * u) { LineJoin = LineJoin.Round, StartCap = LineCap.Round, EndCap = LineCap.Round })
-                {
-                    // Frame, left open at the top right where the dot is
-                    g.DrawLines(pen, new[] { new PointF(16 * u, 6 * u), new PointF(3 * u, 6 * u), new PointF(3 * u, 26 * u), new PointF(29 * u, 26 * u), new PointF(29 * u, 17 * u) });
-                    g.DrawLine(pen, 10 * u, 19 * u, 18 * u, 19 * u);
-                }
-                using (var br = new SolidBrush(dim ? Color.FromArgb(205, 205, 210) : dot ? Red : Ink)) g.FillEllipse(br, 20 * u, 1.5f * u, 11 * u, 11 * u);
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                how.SetWrapMode(WrapMode.TileFlipXY);       // no faded rim
+                if (off)
+                    how.SetColorMatrix(new System.Drawing.Imaging.ColorMatrix(new[]
+                    {
+                        new[] { .30f, .30f, .30f, 0, 0 }, new[] { .45f, .45f, .45f, 0, 0 }, new[] { .12f, .12f, .12f, 0, 0 },
+                        new[] { 0f, 0, 0, 1, 0 }, new[] { .08f, .08f, .08f, 0, 1 },
+                    }));
+                var pic = Picture(size <= 64, unread);
+                g.DrawImage(pic, new Rectangle(0, 0, size, size), 0, 0, pic.Width, pic.Height, GraphicsUnit.Pixel, how);
             }
             return b;
         }
 
-        static GraphicsPath Rounded(float x, float y, float w, float h, float r)
+        public static Icon TrayIcon(bool unread, bool off)
         {
-            var p = new GraphicsPath(); float d = r * 2;
-            p.AddArc(x, y, d, d, 180, 90); p.AddArc(x + w - d, y, d, d, 270, 90); p.AddArc(x + w - d, y + h - d, d, d, 0, 90); p.AddArc(x, y + h - d, d, d, 90, 90);
-            p.CloseFigure();
-            return p;
-        }
-
-        public static Icon TrayIcon(bool dot, bool dim)
-        {
-            using (var b = Draw(32, true, dot, dim))
+            using (var b = Draw(32, unread, off))
             {
                 IntPtr h = b.GetHicon();
                 try { return (Icon)Icon.FromHandle(h).Clone(); } finally { Native.DestroyIcon(h); }
@@ -326,7 +341,7 @@ namespace BetterNotifications
         public static void SaveIco(string path)
         {
             int[] sizes = { 16, 20, 24, 32, 48, 64, 128, 256 };
-            var png = sizes.Select(s => { using (var b = Draw(s, true, true, false)) using (var ms = new System.IO.MemoryStream()) { b.Save(ms, System.Drawing.Imaging.ImageFormat.Png); return ms.ToArray(); } }).ToArray();
+            var png = sizes.Select(s => { using (var b = Draw(s, true, false)) using (var ms = new System.IO.MemoryStream()) { b.Save(ms, System.Drawing.Imaging.ImageFormat.Png); return ms.ToArray(); } }).ToArray();
             using (var w = new System.IO.BinaryWriter(System.IO.File.Create(path)))
             {
                 w.Write((short)0); w.Write((short)1); w.Write((short)sizes.Length);

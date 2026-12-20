@@ -66,7 +66,7 @@ namespace BetterNotifications.Ui
             FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
             FontSize = 13.5;
             UseLayoutRounding = true;
-            using (var b = Mark.Draw(64, true, true, false)) Icon = ToSource(b);
+            using (var b = Mark.Draw(64, true, false)) Icon = ToSource(b);
             // Our own title bar: the sidebar runs to the top edge of the window
             WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 44, ResizeBorderThickness = new Thickness(6), GlassFrameThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(0), UseAeroCaptionButtons = false });
             SourceInitialized += delegate { FrameColors(); };
@@ -758,7 +758,7 @@ namespace BetterNotifications.Ui
         {
             var head = new StackPanel { Margin = new Thickness(0, 14, 0, 24) };
             BitmapSource icon;
-            using (var b = Mark.Draw(192, true, true, false)) icon = ToSource(b);
+            using (var b = Mark.Draw(192, true, false)) icon = ToSource(b);
             head.Children.Add(new Image { Source = icon, Width = 84, Height = 84 });
             head.Children.Add(new TextBlock { Text = "Better Notifications", FontSize = 24, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 2) });
             var v = Soft(Lang.T("about.version", TrayApp.Version), 13.5);

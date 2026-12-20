@@ -1,3 +1,5 @@
+<img src="assets/icon.png" width="96" alt="">
+
 # Better Notifications
 
 [Türkçe](README.tr.md)

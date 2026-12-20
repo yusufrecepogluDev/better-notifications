@@ -21,7 +21,7 @@ $refs = @(
 ) | ForEach-Object { "/r:$_" }
 $src = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
 $lang = Get-ChildItem (Join-Path $root 'src\lang') -Filter *.ini | ForEach-Object { "/resource:$($_.FullName),lang.$($_.Name)" }
-$common = @('/nologo', '/codepage:65001', '/unsafe', '/platform:x64', '/optimize+', '/warn:4') + $refs + $lang + "/resource:$root\src\ui\scene.jpg,scene.jpg"
+$common = @('/nologo', '/codepage:65001', '/unsafe', '/platform:x64', '/optimize+', '/warn:4') + $refs + $lang + "/resource:$root\src\ui\scene.jpg,scene.jpg" + "/resource:$root\assets\icon.png,icon.png" + "/resource:$root\src\ui\icon-small.png,icon-small.png"
 
 function Invoke-Compiler([string[]]$Arguments) {
   & "$fw\csc.exe" @Arguments
