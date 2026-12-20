@@ -176,6 +176,19 @@ namespace BetterNotifications
 
         static void Languages(string dir)
         {
+            foreach (var f in Directory.GetFiles(dir, "*.ini"))
+            {
+                string code = Path.GetFileNameWithoutExtension(f);
+                Lang.Use(code);
+                Eq(code, Lang.Code, code + " can be chosen");
+                Eq(code == "ar", Lang.RightToLeft, code + " direction");
+            }
+            Lang.Use("xx");
+            Eq("en", Lang.Code, "unknown language falls back to English");
+            Eq(true, Lang.StartsRightToLeft("(1) مرحبا"), "Arabic text");
+            Eq(false, Lang.StartsRightToLeft("Deniz مرحبا"), "Latin text with Arabic in it");
+            Eq(false, Lang.StartsRightToLeft("你好"), "Chinese text");
+            Eq(15, Directory.GetFiles(dir, "*.ini").Length, "languages in the folder");
             var en = Lang.Parse(File.ReadAllText(Path.Combine(dir, "en.ini"), Encoding.UTF8));
             foreach (var f in Directory.GetFiles(dir, "*.ini"))
             {

@@ -27,6 +27,7 @@ namespace BetterNotifications
                 s = Plain(s);
                 r.text = Fit(s, x => Measure(x, f), max);
                 r.Width = Measure(r.text, f);
+                r.text = Directed(r.text);
             }
             cache[key] = r;
             return r;
@@ -46,7 +47,7 @@ namespace BetterNotifications
             Fit(s, x =>
             {
                 int w;
-                var b = EmojiText.Render(x, size, weight, color, shadow, out w);
+                var b = EmojiText.Render(Directed(x), size, weight, color, shadow, out w);
                 if (b == null) return 0;
                 if (w <= max || best == null) { if (best != null) best.Dispose(); best = b; } else b.Dispose();
                 return w;
@@ -70,6 +71,9 @@ namespace BetterNotifications
             }
             return res;
         }
+
+        /// <summary>Keeps punctuation and "…" on the correct side of right-to-left text.</summary>
+        static string Directed(string s) { return Lang.StartsRightToLeft(s) ? "\u202B" + s + "\u202C" : s; }
 
         public void Draw(Graphics g, float x, float y)
         {

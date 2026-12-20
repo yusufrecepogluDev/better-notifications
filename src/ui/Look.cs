@@ -144,7 +144,7 @@ namespace BetterNotifications.Ui
     </ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
 </Style>
 <Style TargetType='ComboBox'>
-  <Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/><Setter Property='VerticalAlignment' Value='Center'/><Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='MaxDropDownHeight' Value='360'/>
+  <Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/><Setter Property='VerticalAlignment' Value='Center'/><Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='MaxDropDownHeight' Value='500'/>
   <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='ComboBox'>
     <Grid>
       <ToggleButton Focusable='False' ClickMode='Press' IsChecked='{Binding IsDropDownOpen, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}'>

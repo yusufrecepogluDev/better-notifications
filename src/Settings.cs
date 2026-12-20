@@ -330,14 +330,16 @@ namespace BetterNotifications
             }
         }
 
-        /// <summary>If the old version was set to start with Windows, start this one instead.</summary>
+        /// <summary>If the old version, or this one before its file was moved, starts with Windows, start this file instead.</summary>
         public static void MigrateAutostart()
         {
             try
             {
                 using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
                 {
-                    if (k.GetValue("Fisilti") == null) return;
+                    var here = k.GetValue(RunName) as string;
+                    bool moved = here != null && !File.Exists(here.Trim('"'));
+                    if (k.GetValue("Fisilti") == null && !moved) return;
                     k.DeleteValue("Fisilti", false);
                 }
                 Autostart = true;

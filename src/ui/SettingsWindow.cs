@@ -63,7 +63,6 @@ namespace BetterNotifications.Ui
             Width = Math.Min(936, screen.Width); Height = Math.Min(720, screen.Height);
             MinWidth = Math.Min(760, screen.Width); MinHeight = Math.Min(420, screen.Height);
             WindowStartupLocation = WindowStartupLocation.CenterScreen;
-            FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
             FontSize = 13.5;
             UseLayoutRounding = true;
             using (var b = Mark.Draw(64, true, false)) Icon = ToSource(b);
@@ -119,6 +118,7 @@ namespace BetterNotifications.Ui
             SetResourceReference(ForegroundProperty, "Text");
             FrameColors();
 
+            FontFamily = new FontFamily(Lang.Fonts("Segoe UI Variable Text, Segoe UI"));
             var root = new Grid();
             root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(224) });
             root.ColumnDefinitions.Add(new ColumnDefinition());
@@ -170,7 +170,7 @@ namespace BetterNotifications.Ui
             root.Children.Add(right);
 
             page0 = root;
-            var frame = new Grid();
+            var frame = new Grid { FlowDirection = Lang.RightToLeft ? FlowDirection.RightToLeft : FlowDirection.LeftToRight, Language = System.Windows.Markup.XmlLanguage.GetLanguage(Lang.Code) };
             frame.Children.Add(root);
             frame.Children.Add(CaptionButtons());
             Content = frame;
@@ -352,7 +352,7 @@ namespace BetterNotifications.Ui
                 d.Children.Add(b);
             }
             if (icon != null) d.Children.Add(new Image { Source = icon, Width = 28, Height = 28, Margin = new Thickness(0, 0, 10, 0) });
-            d.Children.Add(new TextBlock { Text = text, FontSize = 24, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI"), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 430, TextTrimming = TextTrimming.CharacterEllipsis });
+            d.Children.Add(new TextBlock { Text = text, FontSize = 24, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily(Lang.Fonts("Segoe UI Variable Display, Segoe UI")), VerticalAlignment = VerticalAlignment.Center, MaxWidth = 430, TextTrimming = TextTrimming.CharacterEllipsis });
             if (test)
             {
                 var b = new Button { Content = Lang.T("test") };
@@ -654,7 +654,7 @@ namespace BetterNotifications.Ui
             Heading(Lang.T("page.card"), null, false, true);
             AddPreview(TrayApp.SampleToast());
             Group(null);
-            var spots = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, Margin = new Thickness(0, 8, -3, 8) };
+            var spots = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3, FlowDirection = FlowDirection.LeftToRight, Margin = new Thickness(0, 8, -3, 8) };
             var names = new[] { "topleft", "top", "topright", "bottomleft", "bottom", "bottomright" };
             for (int i = 0; i < 6; i++)
             {

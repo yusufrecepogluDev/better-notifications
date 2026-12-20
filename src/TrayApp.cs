@@ -230,6 +230,7 @@ namespace BetterNotifications
 
         void BuildMenu()
         {
+            tray.ContextMenuStrip.RightToLeft = Lang.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
             var m = tray.ContextMenuStrip.Items;
             m.Clear();
             if (watcher != null) m.Add(new ToolStripMenuItem(StatusText()) { Enabled = false });

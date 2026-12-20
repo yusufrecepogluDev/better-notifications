@@ -4,6 +4,8 @@
 
 [English](README.md)
 
+**[BetterNotifications.exe dosyasını indir](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe)** (tek küçük dosya, kurulum yok)
+
 **Oyun oynarken mesajları kaçırıyor musun?** Windows, oyun sırasında bildirimleri gizler. Better Notifications onları oyunun üstünde gösterir, seni maçtan çıkarmaz.
 
 ![Oyun sahnesi üstünde üç kart](assets/card-tr.png)
@@ -36,11 +38,17 @@ Ayarlar Windows'un açık ya da koyu görünümüne uyar, hepsine klavyeyle de u
 
 Windows 11 ya da Windows 10 2004 ve sonrası gerekir, 64 bit.
 
-1. `BetterNotifications.exe` dosyasını [Releases](https://github.com/yusufrecepogluDev/better-notifications/releases) sayfasından al ya da kendin derle (aşağıda).
-2. Kalıcı bir klasöre koy ve çalıştır. Kurulum programı yok.
+1. [BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe) dosyasını indir ya da kendin derle (aşağıda).
+2. İndirilenler dışında, kalacağı bir klasöre koy ve çalıştır. Kurulacak bir şey yok.
 3. Windows sorarsa bildirimlerine erişmesine izin ver.
 
-Dosya imzalı olmadığı için Windows ilk açılışta uyarabilir.
+Dosya imzalı olmadığı için Windows ilk açılışta mavi bir uyarı gösterebilir: *Ek bilgi*, sonra *Yine de çalıştır*.
+
+Güncellemek için uygulamadan tepsi simgesiyle çık ve dosyayı yenisiyle değiştir. Kaldırmak için *Ayarlar > Genel > Windows ile başlat* ayarını kapat, çık ve dosyayı sil. Ayarların `%APPDATA%\BetterNotifications` klasöründedir.
+
+## Diller
+
+English, 简体中文, Español, العربية, Português, Bahasa Indonesia, Français, 日本語, Русский, Deutsch, हिन्दी, Türkçe, 한국어, Tiếng Việt, Italiano. Uygulama Windows'un diliyle açılır. Yanlış bir sözcük mü gördün? Her dil tek bir metin dosyasıdır, bkz. [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Bilmende fayda var
 

@@ -1,0 +1,23 @@
+# Push a tag like v1.0.1 to publish a release. Raise AssemblyVersion in src/Program.cs first.
+name: Release
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: .\build.ps1 -Test
+        shell: pwsh
+      - shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = [Reflection.AssemblyName]::GetAssemblyName("$PWD\dist\BetterNotifications.exe").Version.ToString(3)
+          if ("v$version" -ne '${{ github.ref_name }}') { throw "The tag is ${{ github.ref_name }}, but the app is version $version" }
+          $hash = (Get-FileHash dist\BetterNotifications.exe -Algorithm SHA256).Hash.ToLower()
+          gh release create '${{ github.ref_name }}' dist\BetterNotifications.exe --title "Better Notifications $version" --notes "Download BetterNotifications.exe and run it. There is nothing to install. SHA-256: $hash" --generate-notes
+          if ($LASTEXITCODE -ne 0) { exit 1 }

@@ -4,6 +4,8 @@
 
 [Türkçe](README.tr.md)
 
+**[Download BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe)** (one small file, no installer)
+
 **Missing messages while you play?** Windows hides notifications during a game. Better Notifications shows them on top of it, without taking you out of the match.
 
 ![Three cards over a game scene](assets/card-en.png)
@@ -36,11 +38,17 @@ The settings follow the light or dark look of Windows, and everything in them ca
 
 You need Windows 11, or Windows 10 version 2004 or later, 64-bit.
 
-1. Get `BetterNotifications.exe` from [Releases](https://github.com/yusufrecepogluDev/better-notifications/releases), or build it yourself (below).
-2. Put it in a folder where it can stay and run it. There is no installer.
+1. Download [BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe), or build it yourself (below).
+2. Put it in a folder where it can stay, not in Downloads, and run it. There is nothing to install.
 3. If Windows asks, let it access your notifications.
 
-The file is not signed, so Windows may warn you the first time.
+The file is not signed, so Windows may show a blue warning the first time: choose *More info*, then *Run anyway*.
+
+To update, quit the app from its tray icon and replace the file. To remove it, turn off *Settings > General > Start with Windows*, quit and delete the file. Your settings are in `%APPDATA%\BetterNotifications`.
+
+## Languages
+
+English, 简体中文, Español, العربية, Português, Bahasa Indonesia, Français, 日本語, Русский, Deutsch, हिन्दी, Türkçe, 한국어, Tiếng Việt, Italiano. The app starts in the language of Windows. Found a wrong word? Each language is one text file, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Good to know
 

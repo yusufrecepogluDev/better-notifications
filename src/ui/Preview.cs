@@ -24,6 +24,7 @@ namespace BetterNotifications.Ui
         {
             this.viewer = viewer;
             Width = W;
+            FlowDirection = FlowDirection.LeftToRight;      // a picture of the screen, never mirrored
             CornerRadius = new CornerRadius(12);
             Child = c;
             System.Windows.Automation.AutomationProperties.SetName(this, Lang.T("preview"));
