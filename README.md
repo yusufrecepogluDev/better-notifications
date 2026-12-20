@@ -1,82 +1,75 @@
-<img src="assets/icon.png" width="96" alt="">
+<div align="center">
+
+<img src="assets/icon.png" width="128" alt="Better Notifications icon: a bell with a red dot">
 
 # Better Notifications
 
+See your messages while you play.
+
+[![Download for Windows](assets/download-en.svg)](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe)
+
+One small file, free and open source. For Windows 10 and 11.
+
 [Türkçe](README.tr.md)
 
-**[Download BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe)** (one small file, no installer)
+</div>
 
-**Missing messages while you play?** Windows hides notifications during a game. Better Notifications shows them on top of it, without taking you out of the match.
+![Three notification cards over a game](assets/in-game-en.png)
 
-![Three cards over a game scene](assets/card-en.png)
+## What is it?
 
-- The game keeps focus. Clicks go straight through the card while you aim.
-- When you can see your cursor, clicking the card opens that chat.
-- People watching your stream or recording do not see it.
-- You choose which apps, people and groups get through.
+Windows hides your notifications while you play a game. Better Notifications shows them on top of the game, in a small card that comes and goes by itself.
 
-![Settings window](assets/settings-en.png)
+- **You stay in the game.** It keeps focus, and while you aim your clicks go straight through the card.
+- **One click opens the chat.** When your cursor is visible, click the card to open that message.
+- **Your viewers do not see it.** The card is left out of streams and recordings. You can change that.
+- **You choose who gets through.** Every app, website, person and group can be switched on or off.
+- **It works with your apps.** WhatsApp, Discord, Telegram, browsers and anything else that sends Windows notifications.
+- **It is light.** It uses about 30 MB of memory in the background and almost no processor time.
 
-![Settings window, dark](assets/settings-dark-en.png)
+## Download and start
 
-## What you can set
+1. **[Download BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe).**
+2. **Move it to a folder where it can stay**, such as Documents. There is no installer, this file is the whole app.
+3. **Double-click it.** The app is not signed, so Windows may show a blue warning. Choose *More info*, then *Run anyway*.
+4. **Allow notifications** if Windows asks. The app needs this to read them.
+5. **Choose your apps** in the window that opens. Messaging apps are already on.
+6. **On the *Card* page, press *Show a test card*** to see what it looks like. Then close the window and play.
 
-| | |
+The app keeps running next to the clock, under the bell icon. Click the bell to open the settings again. If you want it to start with your computer, turn on *General > Start with Windows*.
+
+**Update:** right-click the bell, choose *Quit*, and replace the file with the new one. Your settings stay.
+
+**Remove:** turn off *Start with Windows*, quit, and delete the file. Your settings are in `%APPDATA%\BetterNotifications`.
+
+## Screenshots
+
+| Choose your apps | Set up each app |
 |---|---|
-| **Apps** | Every app on its own: WhatsApp, Discord, Telegram, browsers and anything else that sends Windows notifications |
-| **WhatsApp** | People, groups and calls separately |
-| **Discord** | Direct messages and server messages separately |
-| **Browsers** | Every website separately. Messaging sites start on, all others start off |
-| **People** | Show only some names, never show some names, or mark names as important |
-| **Card** | Six positions, three sizes, how long it stays, and whether it shows the message, only the name or only the app |
-| **Alert** | Screen edge effect, sound, volume, your own sound file (MP3, WAV, MP4 and more) |
-| **Game** | Always, or only while something is fullscreen |
-
-The settings follow the light or dark look of Windows, and everything in them can be reached with the keyboard.
-
-## Install
-
-You need Windows 11, or Windows 10 version 2004 or later, 64-bit.
-
-1. Download [BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe), or build it yourself (below).
-2. Put it in a folder where it can stay, not in Downloads, and run it. There is nothing to install.
-3. If Windows asks, let it access your notifications.
-
-The file is not signed, so Windows may show a blue warning the first time: choose *More info*, then *Run anyway*.
-
-To update, quit the app from its tray icon and replace the file. To remove it, turn off *Settings > General > Start with Windows*, quit and delete the file. Your settings are in `%APPDATA%\BetterNotifications`.
-
-## Languages
-
-English, 简体中文, Español, العربية, Português, Bahasa Indonesia, Français, 日本語, Русский, Deutsch, हिन्दी, Türkçe, 한국어, Tiếng Việt, Italiano. The app starts in the language of Windows. Found a wrong word? Each language is one text file, see [CONTRIBUTING.md](CONTRIBUTING.md).
+| ![List of apps with switches](assets/window-apps-en.png) | ![WhatsApp page: people, groups and calls](assets/window-whatsapp-en.png) |
+| **Change the card** | **Pick a sound and an effect** |
+| ![Card page in the dark look](assets/window-card-en.png) | ![Sound and effect page in the dark look](assets/window-sound-en.png) |
 
 ## Good to know
 
-- **Borderless or windowed games work.** So do fullscreen games that use Windows' fullscreen optimizations, which is most of them. Old *exclusive* fullscreen does not let any window on top. There the built-in alert sounds play twice instead.
-- **The app must send a Windows notification.** If you muted a chat in WhatsApp or turned off notifications in Discord, there is nothing to show.
-- **Windows' own pop-ups are separate.** Outside a game, Windows may still show its pop-up, and viewers can see that one. *Settings > Game and stream* explains how to turn it off.
-- **WhatsApp shows no notifications at all?** If User Account Control is turned off completely (`EnableLUA=0`), WhatsApp Desktop cannot send any. Turn it back on and restart.
-- **Light on the system:** it sits in the tray with about 30 MB of memory and close to no processor time. The settings window is a separate process, so its memory is freed when you close it. The glass card and the edge effect have to read the screen, which costs the graphics card a little while they are visible. The solid card does not.
-- **Anti-cheat:** the app does not touch the game. It draws a normal window on top, as many other overlays do. No one can promise how a particular anti-cheat reacts.
+- **Which games?** Borderless, windowed and most fullscreen games. Old *exclusive* fullscreen lets nothing on top, so there you only hear the sound.
+- **No card appears?** The app itself has to send a Windows notification. Chats you muted in WhatsApp or Discord do not send one.
+- **WhatsApp never sends any?** It cannot if User Account Control is turned off completely. Turn it back on and restart your computer.
+- **Anti-cheat:** the app does not touch the game, it draws a normal window on top. No one can promise how a particular anti-cheat reacts.
+- **Frame rate:** the glass card and the screen edge effect cost the graphics card a little while they are visible. The solid card costs next to nothing.
 
 ## Privacy
 
-Notifications are read on your computer and stay there. There is no account, no server and no tracking. The only thing ever downloaded is the sender's WhatsApp profile picture, from WhatsApp's own server. The log file never contains names or messages.
+Your notifications are read on your computer and stay there. There is no account, no server and no tracking. The only thing the app downloads is the sender's WhatsApp profile picture, from WhatsApp's own server.
 
-To find pictures and to tell groups from people, the app reads Windows' notification database (`wpndatabase.db`). It never writes to it.
+## For developers
 
-## Build
-
-Nothing to install, the compiler is part of Windows:
+The compiler is part of Windows, so there is nothing to set up. This builds `dist\BetterNotifications.exe` and runs the tests:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-The result is `dist\BetterNotifications.exe`.
+The app speaks 15 languages, and each one is a single text file. To fix or add one, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-## Contributing
-
-Adding a language takes one text file. See [CONTRIBUTING.md](CONTRIBUTING.md).
-
-[MIT](LICENSE). Not affiliated with WhatsApp, Discord or any other app named here.
+[MIT license](LICENSE). Not affiliated with WhatsApp, Discord or any other app named here.

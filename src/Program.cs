@@ -136,7 +136,19 @@ namespace BetterNotifications
             var back = new DrawingVisual();
             using (var d = back.RenderOpen()) d.DrawRectangle(w.Background, null, new Rect(0, 0, c.ActualWidth, c.ActualHeight));
             r.Render(back); r.Render(c);
-            var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(r));
+            // Round corners and a thin outline, as Windows 11 draws them
+            var shape = new Rect(.5, .5, c.ActualWidth - 1, c.ActualHeight - 1);
+            var frame = new DrawingVisual();
+            using (var d = frame.RenderOpen())
+            {
+                d.PushClip(new RectangleGeometry(shape, 8, 8));
+                d.DrawImage(r, new Rect(0, 0, c.ActualWidth, c.ActualHeight));
+                d.Pop();
+                d.DrawRoundedRectangle(null, new System.Windows.Media.Pen(new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x60, 0x80, 0x80, 0x80)), 1), shape, 8, 8);
+            }
+            var done = new RenderTargetBitmap(r.PixelWidth, r.PixelHeight, 144, 144, PixelFormats.Pbgra32);
+            done.Render(frame);
+            var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(done));
             using (var f = File.Create(path)) enc.Save(f);
             w.Close();
         }

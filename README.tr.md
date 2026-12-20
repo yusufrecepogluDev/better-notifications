@@ -1,82 +1,75 @@
-<img src="assets/icon.png" width="96" alt="">
+<div align="center">
+
+<img src="assets/icon.png" width="128" alt="Better Notifications simgesi: kırmızı noktalı bir zil">
 
 # Better Notifications
 
+Oyun oynarken mesajlarını gör.
+
+[![Windows için indir](assets/download-tr.svg)](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe)
+
+Tek küçük dosya, ücretsiz ve açık kaynak. Windows 10 ve 11 için.
+
 [English](README.md)
 
-**[BetterNotifications.exe dosyasını indir](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe)** (tek küçük dosya, kurulum yok)
+</div>
 
-**Oyun oynarken mesajları kaçırıyor musun?** Windows, oyun sırasında bildirimleri gizler. Better Notifications onları oyunun üstünde gösterir, seni maçtan çıkarmaz.
+![Oyunun üstünde üç bildirim kartı](assets/in-game-tr.png)
 
-![Oyun sahnesi üstünde üç kart](assets/card-tr.png)
+## Bu nedir?
 
-- Oyun odağını kaybetmez. Nişan alırken yaptığın tıklamalar kartın içinden geçer.
-- İmleç görünürken karta tıklarsan ilgili sohbet açılır.
-- Yayınını veya kaydını izleyenler kartı görmez.
-- Hangi uygulamanın, kişinin ve grubun geçeceğini sen seçersin.
+Windows, oyun oynarken bildirimlerini gizler. Better Notifications onları oyunun üstünde, kendi kendine gelip giden küçük bir kartta gösterir.
 
-![Ayarlar penceresi](assets/settings-tr.png)
+- **Oyundan çıkmazsın.** Oyun odağını kaybetmez, nişan alırken yaptığın tıklamalar kartın içinden geçer.
+- **Tek tıkla sohbet açılır.** İmlecin görünürken karta tıklarsan o mesaj açılır.
+- **İzleyenler görmez.** Kart yayında ve kayıtta çıkmaz. İstersen bunu değiştirebilirsin.
+- **Kimin geçeceğini sen seçersin.** Her uygulamayı, siteyi, kişiyi ve grubu ayrı ayrı açıp kapatabilirsin.
+- **Kullandığın uygulamalarla çalışır.** WhatsApp, Discord, Telegram, tarayıcılar ve Windows bildirimi gönderen her şey.
+- **Hafiftir.** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez.
 
-![Ayarlar penceresi, koyu](assets/settings-dark-tr.png)
+## İndir ve başlat
 
-## Neleri ayarlayabilirsin
+1. **[BetterNotifications.exe dosyasını indir](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe).**
+2. **Kalacağı bir klasöre taşı**, örneğin Belgeler. Kurulum yok, uygulamanın tamamı bu dosya.
+3. **Çift tıkla.** Uygulama imzalı olmadığı için Windows mavi bir uyarı gösterebilir. *Ek bilgi*, sonra *Yine de çalıştır* de.
+4. **Windows sorarsa bildirimlere izin ver.** Uygulama onları okumak için buna ihtiyaç duyar.
+5. **Açılan pencerede uygulamalarını seç.** Mesajlaşma uygulamaları zaten açık gelir.
+6. ***Kart* sayfasında *Deneme kartı göster* düğmesine bas** ve nasıl göründüğüne bak. Sonra pencereyi kapat ve oyununa dön.
 
-| | |
+Uygulama saatin yanında, zil simgesinin altında çalışmaya devam eder. Ayarları tekrar açmak için zile tıkla. Bilgisayarla birlikte açılsın istersen *Genel > Windows ile başlat* ayarını aç.
+
+**Güncelleme:** Zile sağ tıkla, *Çıkış* de ve dosyayı yenisiyle değiştir. Ayarların kalır.
+
+**Kaldırma:** *Windows ile başlat* ayarını kapat, uygulamadan çık ve dosyayı sil. Ayarların `%APPDATA%\BetterNotifications` klasöründedir.
+
+## Ekran görüntüleri
+
+| Uygulamalarını seç | Her uygulamayı ayrı ayarla |
 |---|---|
-| **Uygulamalar** | Her biri ayrı ayrı: WhatsApp, Discord, Telegram, tarayıcılar ve Windows bildirimi gönderen her şey |
-| **WhatsApp** | Kişiler, gruplar ve aramalar ayrı ayrı |
-| **Discord** | Özel mesajlar ve sunucu mesajları ayrı ayrı |
-| **Tarayıcılar** | Her site ayrı ayrı. Mesajlaşma siteleri açık, diğerleri kapalı başlar |
-| **Kişiler** | Yalnızca bazı adları göster, bazılarını hiç gösterme ya da önemli olarak işaretle |
-| **Kart** | Altı konum, üç boyut, ekranda kalma süresi; mesajı, yalnızca adı ya da yalnızca uygulamayı gösterme |
-| **Uyarı** | Ekran kenarı efekti, ses, ses düzeyi, kendi ses dosyan (MP3, WAV, MP4 ve diğerleri) |
-| **Oyun** | Her zaman ya da yalnızca tam ekranda |
-
-Ayarlar Windows'un açık ya da koyu görünümüne uyar, hepsine klavyeyle de ulaşılır.
-
-## Kurulum
-
-Windows 11 ya da Windows 10 2004 ve sonrası gerekir, 64 bit.
-
-1. [BetterNotifications.exe](https://github.com/yusufrecepogluDev/better-notifications/releases/latest/download/BetterNotifications.exe) dosyasını indir ya da kendin derle (aşağıda).
-2. İndirilenler dışında, kalacağı bir klasöre koy ve çalıştır. Kurulacak bir şey yok.
-3. Windows sorarsa bildirimlerine erişmesine izin ver.
-
-Dosya imzalı olmadığı için Windows ilk açılışta mavi bir uyarı gösterebilir: *Ek bilgi*, sonra *Yine de çalıştır*.
-
-Güncellemek için uygulamadan tepsi simgesiyle çık ve dosyayı yenisiyle değiştir. Kaldırmak için *Ayarlar > Genel > Windows ile başlat* ayarını kapat, çık ve dosyayı sil. Ayarların `%APPDATA%\BetterNotifications` klasöründedir.
-
-## Diller
-
-English, 简体中文, Español, العربية, Português, Bahasa Indonesia, Français, 日本語, Русский, Deutsch, हिन्दी, Türkçe, 한국어, Tiếng Việt, Italiano. Uygulama Windows'un diliyle açılır. Yanlış bir sözcük mü gördün? Her dil tek bir metin dosyasıdır, bkz. [CONTRIBUTING.md](CONTRIBUTING.md).
+| ![Anahtarlarıyla uygulama listesi](assets/window-apps-tr.png) | ![WhatsApp sayfası: kişiler, gruplar ve aramalar](assets/window-whatsapp-tr.png) |
+| **Kartı değiştir** | **Ses ve efekt seç** |
+| ![Koyu görünümde kart sayfası](assets/window-card-tr.png) | ![Koyu görünümde ses ve efekt sayfası](assets/window-sound-tr.png) |
 
 ## Bilmende fayda var
 
-- **Kenarlıksız ve pencereli oyunlarda çalışır.** Windows'un tam ekran iyileştirmelerini kullanan tam ekran oyunlarda da çalışır, çoğu oyun böyledir. Eski tip *exclusive* tam ekran üstüne hiçbir pencere çizdirmez. Orada hazır uyarı sesleri iki kez çalar.
-- **Uygulamanın Windows bildirimi göndermesi gerekir.** WhatsApp'ta sohbeti sessize aldıysan veya Discord'da bildirimleri kapattıysan gösterilecek bir şey yoktur.
-- **Windows'un kendi bildirimi ayrıdır.** Oyun dışındayken Windows kendi bildirimini de gösterebilir ve izleyenler onu görebilir. Nasıl kapatılacağı *Ayarlar > Oyun ve yayın* sayfasında yazar.
-- **WhatsApp hiç bildirim göndermiyor mu?** Kullanıcı Hesabı Denetimi tamamen kapalıysa (`EnableLUA=0`) WhatsApp Desktop bildirim gönderemez. Tekrar aç ve bilgisayarı yeniden başlat.
-- **Sistemi yormaz:** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez. Ayarlar penceresi ayrı bir işlemdir, kapatınca belleği geri verilir. Cam kart ve kenar efekti ekranı okumak zorundadır, bu yüzden göründükleri sürece ekran kartına biraz yük bindirir. Düz kart bunu yapmaz.
-- **Hile koruması:** Uygulama oyuna dokunmaz. Birçok başka katman uygulaması gibi üstüne normal bir pencere çizer. Belirli bir hile korumasının nasıl davranacağına kimse söz veremez.
+- **Hangi oyunlar?** Kenarlıksız, pencereli ve çoğu tam ekran oyun. Eski tip *exclusive* tam ekran üstüne hiçbir şey çizdirmez, orada yalnızca sesi duyarsın.
+- **Kart çıkmıyor mu?** Uygulamanın kendisi Windows bildirimi göndermeli. WhatsApp'ta veya Discord'da sessize aldığın sohbetler bildirim göndermez.
+- **WhatsApp hiç bildirim göndermiyor mu?** Kullanıcı Hesabı Denetimi tamamen kapalıysa gönderemez. Tekrar aç ve bilgisayarını yeniden başlat.
+- **Hile koruması:** Uygulama oyuna dokunmaz, üstüne normal bir pencere çizer. Belirli bir hile korumasının nasıl davranacağına kimse söz veremez.
+- **FPS:** Cam kart ve ekran kenarı efekti, göründükleri sürece ekran kartına biraz yük bindirir. Düz kartın yükü yok denecek kadar azdır.
 
 ## Gizlilik
 
-Bildirimler bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. İndirilen tek şey, yazan kişinin WhatsApp profil fotoğrafıdır; o da WhatsApp'ın kendi sunucusundan gelir. Günlük dosyasında ad veya mesaj bulunmaz.
+Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. Uygulamanın indirdiği tek şey, yazan kişinin WhatsApp profil fotoğrafıdır; o da WhatsApp'ın kendi sunucusundan gelir.
 
-Uygulama, fotoğrafı bulmak ve grupları kişilerden ayırmak için Windows'un bildirim veritabanını (`wpndatabase.db`) okur. Ona hiçbir şey yazmaz.
+## Geliştiriciler için
 
-## Derleme
-
-Bir şey kurman gerekmez, derleyici Windows'un içinde gelir:
+Derleyici Windows'un içinde gelir, bir şey kurman gerekmez. Bu komut `dist\BetterNotifications.exe` dosyasını derler ve testleri çalıştırır:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1 -Test
 ```
 
-Sonuç `dist\BetterNotifications.exe` olur.
+Uygulama 15 dil konuşur ve her dil tek bir metin dosyasıdır. Düzeltmek ya da yeni dil eklemek için bkz. [CONTRIBUTING.md](CONTRIBUTING.md) (İngilizce).
 
-## Katkı
-
-Yeni dil eklemek tek bir metin dosyası ister. Bkz. [CONTRIBUTING.md](CONTRIBUTING.md) (İngilizce).
-
-[MIT](LICENSE) lisanslıdır. WhatsApp, Discord ya da burada adı geçen başka bir uygulamayla bağlantısı yoktur.
+[MIT lisansı](LICENSE). WhatsApp, Discord ya da burada adı geçen başka bir uygulamayla bağlantısı yoktur.

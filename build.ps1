@@ -55,8 +55,10 @@ if ($Assets) {
   $a = Join-Path $root 'assets'
   Start-Tool '--make-icon', "`"$ico`""
   foreach ($l in 'en', 'tr') {
-    Start-Tool '--make-card', "`"$a\card-$l.png`"", $l
-    Start-Tool '--make-window', "`"$a\settings-$l.png`"", $l, 'apps', '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App', 'light'
-    Start-Tool '--make-window', "`"$a\settings-dark-$l.png`"", $l, 'card', '-', 'dark'
+    Start-Tool '--make-card', "`"$a\in-game-$l.png`"", $l
+    Start-Tool '--make-window', "`"$a\window-whatsapp-$l.png`"", $l, 'apps', '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App', 'light'
+    Start-Tool '--make-window', "`"$a\window-apps-$l.png`"", $l, 'apps', '-', 'light'
+    Start-Tool '--make-window', "`"$a\window-card-$l.png`"", $l, 'card', '-', 'dark'
+    Start-Tool '--make-window', "`"$a\window-sound-$l.png`"", $l, 'alert', '-', 'dark'
   }
 }
