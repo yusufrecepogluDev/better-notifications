@@ -1,0 +1,4 @@
+dist/
+eski/
+*.pdb
+.vs/

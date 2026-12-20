@@ -1,0 +1,449 @@
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+
+namespace BetterNotifications
+{
+    /// <summary>
+    /// Edge effect: one to two seconds of heat shimmer moving in from all four screen edges.
+    ///
+    /// It is real refraction: every frame the edge strips are captured (BitBlt), bent by a wave function and
+    /// drawn again. The windows are excluded from capture (WDA_EXCLUDEFROMCAPTURE), so
+    ///   1) our own output never ends up in the next capture (no feedback),
+    ///   2) streams and recordings never see the effect.
+    /// Only the strips are processed, the work is split over all cores, and memory is freed when it ends.
+    /// </summary>
+    class HazeEffect : IDisposable
+    {
+        const float DurationSec = 1.6f;
+
+        readonly EdgeWindow[] edges = new EdgeWindow[4];
+        readonly Timer timer = new Timer();
+        readonly Stopwatch clock = new Stopwatch();
+        Rectangle mon;
+        float scale = 1f, amp, glow;
+        int depthX, depthY;
+        float[] rowA, rowB, colA, colB, curtain, hue, ray, vprof;
+        bool running;
+        int frames; double workMs;
+
+        public bool Supported { get; private set; }
+
+        public HazeEffect()
+        {
+            timer.Interval = 30; // about 30 fps: smooth without taking CPU/GPU from the game
+            timer.Tick += delegate { Tick(); };
+            for (int i = 0; i < 4; i++) { edges[i] = new EdgeWindow(); var h = edges[i].Handle; }
+            Supported = OverlayForm.CaptureSupported && edges[0].Excluded;
+            if (!Supported) Log.Write("Edge effect off: this Windows version cannot exclude windows from capture.");
+        }
+
+        /// <param name="strength">0 light, 1 medium, 2 strong</param>
+        public void Play(Rectangle monitor, float dpiScale, int strength)
+        {
+            if (!Supported) return;
+            Stop();
+            mon = monitor;
+            scale = Math.Max(1f, dpiScale);
+            int minSide = Math.Min(mon.Width, mon.Height);
+            depthY = (int)(minSide * 0.10f);   // top/bottom: heat
+            depthX = (int)(minSide * 0.18f);   // left/right: deeper, northern lights
+            amp = (strength <= 0 ? 4.5f : strength == 1 ? 7.5f : 11.5f) * scale;
+            glow = strength <= 0 ? 0.6f : strength == 1 ? 0.8f : 1f;
+            int m = (int)Math.Ceiling(amp * 2.4f) + 2; // capture margin for the bending
+
+            rowA = new float[mon.Height]; rowB = new float[mon.Height];
+            colA = new float[mon.Width]; colB = new float[mon.Width];
+            curtain = new float[mon.Height]; hue = new float[mon.Height]; vprof = new float[mon.Height]; ray = new float[mon.Width];
+
+            var top = new Rectangle(mon.X, mon.Y, mon.Width, depthY);
+            var bottom = new Rectangle(mon.X, mon.Bottom - depthY, mon.Width, depthY);
+            var left = new Rectangle(mon.X, mon.Y + depthY, depthX, mon.Height - 2 * depthY);
+            var right = new Rectangle(mon.Right - depthX, mon.Y + depthY, depthX, mon.Height - 2 * depthY);
+            Rectangle[] rects = { top, bottom, left, right };
+            for (int i = 0; i < 4; i++) edges[i].Prepare(rects[i], mon, m);
+
+            frames = 0; workMs = 0;
+            running = true;
+            clock.Restart();
+            Tick();
+            for (int i = 0; i < 4; i++) edges[i].ShowNoActivate();
+            timer.Start();
+        }
+
+        public void Stop()
+        {
+            timer.Stop();
+            if (!running) return;
+            running = false;
+            foreach (var e in edges) e.Release();
+            if (frames > 0)
+                Log.Write("Edge effect: " + frames + " frames, average " + (workMs / frames).ToString("0.0") + " ms");
+        }
+
+        void Tick()
+        {
+            if (!running) return;
+            double el = clock.Elapsed.TotalSeconds;
+            if (el >= DurationSec) { Stop(); return; }
+            RenderAt(el, true);
+        }
+
+        void RenderAt(double el, bool present)
+        {
+            float t = (float)(el / DurationSec);
+            var sw = Stopwatch.StartNew();
+            float tau = (float)el;
+            float k = 1f / scale;
+
+            var f = new HazeFrame();
+            // Envelope: arrives fast, fades slowly
+            f.A = Smooth(0f, 0.18f, t) * (1f - Smooth(0.5f, 1f, t));
+            // The northern lights arrive a little softer and stay a little longer
+            f.Aurora = glow * Smooth(0f, 0.25f, t) * (1f - Smooth(0.62f, 1f, t));
+            // The wave moves inward from the edge (0..1 of the strip depth)
+            f.ReachN = 0.3f + 0.7f * EaseOut(Math.Min(1f, t / 0.5f));
+            f.Amp = amp;
+            f.InvDX = 1f / Math.Max(1, depthX);
+            f.InvDY = 1f / Math.Max(1, depthY);
+            f.RowA = rowA; f.RowB = rowB; f.ColA = colA; f.ColB = colB;
+            f.Curtain = curtain; f.Hue = hue; f.Ray = ray; f.VProf = vprof;
+
+            // Separable wave tables, so there is no sin() per pixel.
+            // Phase = k*y + w*time: the waves drift UP, like rising hot air.
+            for (int y = 0; y < rowA.Length; y++)
+            {
+                rowA[y] = 0.7f * (float)Math.Sin(y * 0.052f * k + tau * 11f) + 0.3f * (float)Math.Sin(y * 0.021f * k - tau * 6.3f);
+                rowB[y] = (float)Math.Sin(y * 0.033f * k + tau * 8.1f);
+                // Curtain of light: wavy reach, colour shifting along it, thin rays
+                curtain[y] = 0.70f + 0.20f * (float)Math.Sin(y * 0.0085f * k + tau * 1.7f) + 0.10f * (float)Math.Sin(y * 0.023f * k - tau * 2.9f);
+                hue[y] = 0.5f + 0.5f * (float)Math.Sin(y * 0.0055f * k + tau * 1.3f);
+                // Vertical intensity: areas that slowly brighten and fade along the curtain
+                vprof[y] = 0.55f + 0.30f * (float)Math.Sin(y * 0.0042f * k + tau * 0.9f) + 0.15f * (float)Math.Sin(y * 0.011f * k - tau * 1.6f);
+            }
+            for (int x = 0; x < colA.Length; x++)
+            {
+                colA[x] = (float)Math.Sin(x * 0.047f * k + tau * 7.3f);
+                colB[x] = (float)Math.Sin(x * 0.029f * k - tau * 5.1f);
+                // VERTICAL rays: bright lines of varying width that drift slowly
+                float r1 = (float)Math.Sin(x * 0.085f * k + tau * 1.4f + 2.4f * (float)Math.Sin(x * 0.019f * k + tau * 0.5f));
+                float r2 = (float)Math.Sin(x * 0.031f * k - tau * 0.8f);
+                float r3 = (float)Math.Sin(x * 0.21f * k + tau * 2.2f + 1.3f * (float)Math.Sin(x * 0.043f * k - tau * 0.7f));
+                float rv = 0.5f + 0.5f * r1, rf = 0.5f + 0.5f * r3;
+                // wide beams + thin rays
+                ray[x] = 0.22f + 0.45f * rv * rv + 0.23f * rf * rf + 0.10f * (0.5f + 0.5f * r2);
+            }
+
+            IntPtr screenDc = Native.GetDC(IntPtr.Zero);
+            try
+            {
+                foreach (var e in edges) e.Grab(screenDc);         // capture all strips first, so they belong to the same moment
+                foreach (var e in edges) e.Process(f);
+                if (present) foreach (var e in edges) e.Present(screenDc);
+            }
+            finally { Native.ReleaseDC(IntPtr.Zero, screenDc); }
+
+            frames++;
+            workMs += sw.Elapsed.TotalMilliseconds;
+        }
+
+        /// <summary>Developer tool: writes one moment of the effect, over a screenshot, to a PNG.
+        /// (The real effect is excluded from capture, so a normal screenshot does not show it.)</summary>
+        public void DebugSnapshot(Rectangle monitor, float dpiScale, int strength, double atSec, string path)
+        {
+            Play(monitor, dpiScale, strength);
+            timer.Stop();
+            foreach (var e in edges) e.Release();
+            for (int i = 0; i < 4; i++) edges[i].Prepare(edges[i].Rect, mon, (int)Math.Ceiling(amp * 2.4f) + 2);
+            RenderAt(atSec, false);
+            using (var bmp = new Bitmap(mon.Width, mon.Height, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
+            {
+                using (var g = Graphics.FromImage(bmp))
+                {
+                    g.CopyFromScreen(mon.Location, Point.Empty, mon.Size);
+                    foreach (var e in edges) e.DrawTo(g, mon.Location);
+                }
+                bmp.Save(path);
+            }
+            running = false;
+            foreach (var e in edges) e.Release();
+        }
+
+        /// <summary>Developer tool: draws one moment of the effect onto a given screenshot.</summary>
+        public void DebugCompose(Graphics g, Rectangle monitor, float dpiScale, int strength, double atSec)
+        {
+            Play(monitor, dpiScale, strength);
+            timer.Stop();
+            foreach (var e in edges) e.Release();
+            for (int i = 0; i < 4; i++) edges[i].Prepare(edges[i].Rect, mon, (int)Math.Ceiling(amp * 2.4f) + 2);
+            RenderAt(atSec, false);
+            foreach (var e in edges) e.DrawTo(g, mon.Location);
+            running = false;
+            foreach (var e in edges) e.Release();
+        }
+
+        static float Smooth(float e0, float e1, float x)
+        {
+            float t = Math.Max(0f, Math.Min(1f, (x - e0) / (e1 - e0)));
+            return t * t * (3 - 2 * t);
+        }
+
+        static float EaseOut(float x) { return 1 - (1 - x) * (1 - x) * (1 - x); }
+
+        public void Dispose()
+        {
+            Stop();
+            foreach (var e in edges) e.Dispose();
+            timer.Dispose();
+        }
+    }
+
+    /// <summary>Effect parameters of one frame, shared by all edge windows.</summary>
+    class HazeFrame
+    {
+        public float A, Aurora, ReachN, Amp, InvDX, InvDY;
+        public float[] RowA, RowB, ColA, ColB, Curtain, Hue, Ray, VProf;
+    }
+
+    /// <summary>32-bit top-down GDI bitmap with direct memory access.</summary>
+    sealed class Dib : IDisposable
+    {
+        public readonly IntPtr Dc, HBmp, Bits;
+        readonly IntPtr old;
+        public readonly int W, H;
+
+        public Dib(int w, int h)
+        {
+            W = w; H = h;
+            Dc = Native.CreateCompatibleDC(IntPtr.Zero);
+            var bih = new Native.BITMAPINFOHEADER { biSize = 40, biWidth = w, biHeight = -h, biPlanes = 1, biBitCount = 32 };
+            IntPtr bits;
+            HBmp = Native.CreateDIBSection(Dc, ref bih, 0, out bits, IntPtr.Zero, 0);
+            Bits = bits;
+            old = Native.SelectObject(Dc, HBmp);
+        }
+
+        public void Dispose()
+        {
+            Native.SelectObject(Dc, old);
+            Native.DeleteObject(HBmp);
+            Native.DeleteDC(Dc);
+        }
+    }
+
+    /// <summary>Shows one edge strip. Click-through, never focused, excluded from capture.</summary>
+    class EdgeWindow : Form
+    {
+        Rectangle rect, cap, mon;
+        Dib src, dst;
+
+        public bool Excluded { get; private set; }
+        public Rectangle Rect { get { return rect; } }
+
+        public void DrawTo(Graphics g, Point origin)
+        {
+            if (dst == null) return;
+            using (var b = new Bitmap(dst.W, dst.H, dst.W * 4, System.Drawing.Imaging.PixelFormat.Format32bppPArgb, dst.Bits))
+                g.DrawImage(b, rect.X - origin.X, rect.Y - origin.Y);
+        }
+
+        public EdgeWindow()
+        {
+            FormBorderStyle = FormBorderStyle.None;
+            ShowInTaskbar = false;
+            StartPosition = FormStartPosition.Manual;
+            Text = "Better Notifications effect";
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= Native.WS_EX_LAYERED | Native.WS_EX_TRANSPARENT | Native.WS_EX_TOOLWINDOW
+                              | Native.WS_EX_NOACTIVATE | Native.WS_EX_TOPMOST;
+                return cp;
+            }
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            // This window must ALWAYS be excluded from capture, or it would capture and bend its own output forever.
+            uint cur;
+            Excluded = Native.SetWindowDisplayAffinity(Handle, Native.WDA_EXCLUDEFROMCAPTURE)
+                       && Native.GetWindowDisplayAffinity(Handle, out cur) && cur == Native.WDA_EXCLUDEFROMCAPTURE;
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            const int WM_NCHITTEST = 0x84, HTTRANSPARENT = -1, WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3;
+            if (m.Msg == WM_NCHITTEST) { m.Result = (IntPtr)HTTRANSPARENT; return; }
+            if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
+            base.WndProc(ref m);
+        }
+
+        public void Prepare(Rectangle r, Rectangle monitor, int margin)
+        {
+            Release();
+            rect = r; mon = monitor;
+            cap = Rectangle.Inflate(r, margin, margin);
+            cap.Intersect(monitor);
+            if (rect.Width <= 0 || rect.Height <= 0) return;
+            src = new Dib(cap.Width, cap.Height);
+            dst = new Dib(rect.Width, rect.Height);
+        }
+
+        public void Grab(IntPtr screenDc)
+        {
+            if (src == null) return;
+            Native.BitBlt(src.Dc, 0, 0, cap.Width, cap.Height, screenDc, cap.X, cap.Y, Native.SRCCOPY);
+        }
+
+        public unsafe void Process(HazeFrame f)
+        {
+            if (src == null) return;
+            IntPtr sBits = src.Bits, dBits = dst.Bits;
+            int sw = cap.Width, sh = cap.Height, rw = rect.Width;
+            int offX = rect.X - cap.X, offY = rect.Y - cap.Y;
+            int baseX = rect.X - mon.X, baseY = rect.Y - mon.Y;
+            int monW = mon.Width, monH = mon.Height;
+            float maxX = sw - 1.001f, maxY = sh - 1.001f;
+            float reachN = f.ReachN, invReach = 1f / Math.Max(0.001f, f.ReachN);
+            float A = f.A, aur = f.Aurora, amp = f.Amp, invDX = f.InvDX, invDY = f.InvDY;
+            float[] rowA = f.RowA, rowB = f.RowB, colA = f.ColA, colB = f.ColB, curtain = f.Curtain, hue = f.Hue, ray = f.Ray, vprof = f.VProf;
+            float foldAmp = 0.22f / invDX;  // the curtain's own slow sway: about 22% of the strip depth
+            float sideAmp = amp * 1.5f;     // the heat bends a little more at the sides
+
+            // Layers, bottom to top:
+            //   1) the screen
+            //   2) northern lights: left and right only, full height
+            //   3) heat: all four edges; at the sides exactly as deep as the lights
+            // The heat is the TOP layer, so it bends everything below it (screen and lights) in the SAME way:
+            // for each pixel find the bent point P' first, then read both lower layers at P'.
+            Parallel.For(0, rect.Height, row =>
+            {
+                uint* S = (uint*)sBits;
+                uint* O = (uint*)dBits + row * rw;
+                int sy = baseY + row;
+                float ra = rowA[sy], rb = rowB[sy];
+                float ny = Math.Min(sy, monH - 1 - sy) * invDY;           // normalised distance to top/bottom edge
+                for (int col = 0; col < rw; col++)
+                {
+                    int sx = baseX + col;
+                    float nx = Math.Min(sx, monW - 1 - sx) * invDX;        // normalised distance to left/right edge
+
+                    // ---------- layer 3: heat (how much to bend)
+                    float Itb = 0f, Isd = 0f;
+                    if (ny < reachN) { float q = 1f - ny * invReach; Itb = A * q * q * (3f - 2f * q); }
+                    if (nx < reachN) { float q = 1f - nx * invReach; Isd = A * q * (2f - q); }   // fuller toward the inside at the sides
+                    float I = Itb > Isd ? Itb : Isd;
+                    float tb = Itb + Isd > 0.0001f ? Itb / (Itb + Isd) : 0f;  // share of top/bottom (for the orange tint)
+
+                    float wvx = ra + 0.5f * colB[sx];
+                    float wvy = colA[sx] + 0.5f * rb;
+                    float k2 = amp + (sideAmp - amp) * (1f - tb);
+                    float dx = I * k2 * wvx, dy = I * k2 * 0.6f * wvy;
+
+                    // ---------- layer 2: northern lights, read at the bent point P'
+                    float px = sx + dx, py = sy + dy;
+                    float gl = 0f, cR = 0f, cG = 0f, cB = 0f;
+                    if (aur > 0.001f)
+                    {
+                        int ay = (int)py; if (ay < 0) ay = 0; else if (ay >= monH) ay = monH - 1;
+                        // the curtain's own slow sideways sway, independent of the heat
+                        float axf = px + (hue[ay] - 0.5f) * foldAmp;
+                        int ax = (int)axf; if (ax < 0) ax = 0; else if (ax >= monW) ax = monW - 1;
+                        float nxa = Math.Min(axf, monW - 1 - axf) * invDX;
+                        if (nxa < 0f) nxa = 0f;
+                        float cr = reachN * curtain[ay];
+                        if (nxa < cr)
+                        {
+                            float pr = 1f - nxa / cr;
+                            float pp = 1f - (1f - pr) * (1f - pr);
+                            gl = aur * pp * ray[ax] * vprof[ay];
+                            if (gl > 1f) gl = 1f;
+                            float hz = hue[ay];
+                            cR = 30f + 60f * hz * hz; cG = 235f - 120f * hz; cB = 205f + 50f * hz;
+                        }
+                    }
+
+                    if (I < 0.004f && gl < 0.004f) { O[col] = 0; continue; }
+
+                    // ---------- layer 1: the screen, at the bent point P'
+                    float fx = col + offX + dx;
+                    float fy = row + offY + dy;
+                    if (fx < 0) fx = 0; else if (fx > maxX) fx = maxX;
+                    if (fy < 0) fy = 0; else if (fy > maxY) fy = maxY;
+                    int x0 = (int)fx, y0 = (int)fy;
+                    int wx = (int)((fx - x0) * 256), wy = (int)((fy - y0) * 256);
+                    uint* p0 = S + y0 * sw + x0;
+                    uint c00 = p0[0], c10 = p0[1], c01 = p0[sw], c11 = p0[sw + 1];
+                    int r = Lerp2(c00 >> 16, c10 >> 16, c01 >> 16, c11 >> 16, wx, wy);
+                    int g = Lerp2(c00 >> 8, c10 >> 8, c01 >> 8, c11 >> 8, wx, wy);
+                    int b = Lerp2(c00, c10, c01, c11, wx, wy);
+
+                    // screen + lights ("screen" blend: brightens like light, never covers)
+                    if (gl > 0f)
+                    {
+                        r = 255 - (int)((255 - r) * (255f - cR * gl) / 255f);
+                        g = 255 - (int)((255 - g) * (255f - cG * gl) / 255f);
+                        b = 255 - (int)((255 - b) * (255f - cB * gl) / 255f);
+                    }
+                    // the heat's own faint orange glow: top/bottom only
+                    int warm = (int)(I * 26f * tb);
+                    if (warm > 0)
+                    {
+                        r += ((255 - r) * warm) >> 8;
+                        g += ((170 - g) * warm) >> 8;
+                        b += ((90 - b) * warm) >> 8;
+                    }
+
+                    // Opacity: full where the effect is, blending into the real screen at the inner end
+                    float af = I * 2.4f, ag = gl * 2.2f;
+                    if (ag > af) af = ag;
+                    int al = (int)(af * 255f);
+                    if (al > 255) al = 255;
+                    O[col] = ((uint)al << 24) | ((uint)(r * al / 255) << 16) | ((uint)(g * al / 255) << 8) | (uint)(b * al / 255);
+                }
+            });
+        }
+
+        static int Lerp2(uint c00, uint c10, uint c01, uint c11, int wx, int wy)
+        {
+            int a = (int)(c00 & 0xFF), b = (int)(c10 & 0xFF), c = (int)(c01 & 0xFF), d = (int)(c11 & 0xFF);
+            int top = a + (((b - a) * wx) >> 8);
+            int bot = c + (((d - c) * wx) >> 8);
+            return top + (((bot - top) * wy) >> 8);
+        }
+
+        public void Present(IntPtr screenDc)
+        {
+            if (dst == null) return;
+            var size = new Native.SIZE(rect.Width, rect.Height);
+            var srcPt = new Native.POINT(0, 0);
+            var pos = new Native.POINT(rect.X, rect.Y);
+            var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = 255, AlphaFormat = Native.AC_SRC_ALPHA };
+            Native.UpdateLayeredWindow(Handle, screenDc, ref pos, ref size, dst.Dc, ref srcPt, 0, ref blend, Native.ULW_ALPHA);
+        }
+
+        public void ShowNoActivate()
+        {
+            if (dst == null) return;
+            Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
+        }
+
+        public void Release()
+        {
+            if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
+            if (src != null) { src.Dispose(); src = null; }
+            if (dst != null) { dst.Dispose(); dst = null; }
+        }
+    }
+}

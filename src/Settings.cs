@@ -1,0 +1,364 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Text;
+using Microsoft.Win32;
+
+namespace BetterNotifications
+{
+    enum CardPosition { TopLeft, Top, TopRight, BottomLeft, Bottom, BottomRight }
+    enum CardContent { AppOnly, Sender, Message }
+    enum CardStyle { Glass, Solid }
+    enum AlertLevel { Full, CardAndSound, CardOnly }
+    enum SoundKind { Off, Bell, Drop, Knock, Custom }
+
+    /// <summary>What to do with one app's notifications.</summary>
+    class AppRule
+    {
+        public string Id;
+        public string Name = "";
+        public bool On = true;
+        public AlertLevel Alert = AlertLevel.Full;
+        public bool Direct = true;   // messages from a person
+        public bool Group = true;    // group chats, server channels
+        public bool Calls = true;
+        public List<string> Only = new List<string>();   // if not empty: show nobody else
+        public List<string> Hide = new List<string>();
+        public SortedDictionary<string, bool> Sites = new SortedDictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
+        public AppRule Clone()
+        {
+            var r = (AppRule)MemberwiseClone();
+            r.Only = new List<string>(Only);
+            r.Hide = new List<string>(Hide);
+            r.Sites = new SortedDictionary<string, bool>(Sites, StringComparer.OrdinalIgnoreCase);
+            return r;
+        }
+    }
+
+    /// <summary>
+    /// User settings, stored as a plain INI file so it can be read and edited by hand.
+    /// The UI owns one instance; other threads only ever get a Clone().
+    /// </summary>
+    class Settings
+    {
+        public string Language = "auto";
+        public bool OnlyInGame = false;
+        public CardPosition Position = CardPosition.Bottom;
+        public CardContent Content = CardContent.Sender;
+        public CardStyle Style = CardStyle.Glass;
+        public int Size = 1;             // 0 small, 1 normal, 2 large
+        public int Seconds = 6;
+        public int Edge = 2;             // 0 off, 1 light, 2 medium, 3 strong
+        public bool Badge = true;
+        public bool HideFromCapture = true;
+        public SoundKind Sound = SoundKind.Bell;
+        public int Volume = 70;          // percent
+        public string SoundFile = "";
+        public List<string> Vip = new List<string>();
+        public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
+
+        public static string Dir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BetterNotifications"); }
+        }
+        public static string FilePath { get { return Path.Combine(Dir, "settings.ini"); } }
+
+        public Settings Clone()
+        {
+            var c = (Settings)MemberwiseClone();
+            c.Vip = new List<string>(Vip);
+            c.Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kv in Apps) c.Apps[kv.Key] = kv.Value.Clone();
+            return c;
+        }
+
+        /// <summary>The rule for an app; unknown apps get the default for their kind (not stored).</summary>
+        public AppRule RuleFor(string id, string name)
+        {
+            AppRule r;
+            if (Apps.TryGetValue(id, out r)) return r;
+            return DefaultRule(id, name);
+        }
+
+        public static AppRule DefaultRule(string id, string name)
+        {
+            var kind = AppCatalog.KindOf(id);
+            // Browsers start on, but each site inside them has its own switch.
+            return new AppRule { Id = id, Name = name ?? "", On = kind != AppKind.Other };
+        }
+
+        // ------------------------------------------------------------------ load / save
+
+        public static Settings Load()
+        {
+            try
+            {
+                if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath, Encoding.UTF8));
+                return MigrateOld() ?? new Settings();
+            }
+            catch (Exception ex) { Log.Write("Settings could not be read: " + ex.Message); return new Settings(); }
+        }
+
+        public static Settings Parse(string text)
+        {
+            var s = new Settings();
+            AppRule app = null;
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = raw.Trim().TrimStart('\uFEFF');
+                if (line.Length == 0 || line[0] == '#' || line[0] == ';') continue;
+                if (line[0] == '[' && line[line.Length - 1] == ']')
+                {
+                    string sec = line.Substring(1, line.Length - 2);
+                    app = null;
+                    if (sec.StartsWith("app ", StringComparison.OrdinalIgnoreCase) && sec.Length > 4)
+                    {
+                        string id = sec.Substring(4).Trim();
+                        app = DefaultRule(id, "");
+                        s.Apps[id] = app;
+                    }
+                    continue;
+                }
+                int eq = line.IndexOf('=');
+                if (eq <= 0) continue;
+                string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
+                if (app != null) SetApp(app, k, v); else s.Set(k, v);
+            }
+            return s;
+        }
+
+        void Set(string k, string v)
+        {
+            switch (k.ToLowerInvariant())
+            {
+                case "language": Language = v.Length > 0 ? v : "auto"; break;
+                case "onlyingame": OnlyInGame = Bool(v, OnlyInGame); break;
+                case "position": Position = Enum_(v, Position); break;
+                case "content": Content = Enum_(v, Content); break;
+                case "style": Style = Enum_(v, Style); break;
+                case "size": Size = Int(v, Size, 0, 2); break;
+                case "seconds": Seconds = Int(v, Seconds, 2, 60); break;
+                case "edge": Edge = Int(v, Edge, 0, 3); break;
+                case "badge": Badge = Bool(v, Badge); break;
+                case "hidefromcapture": HideFromCapture = Bool(v, HideFromCapture); break;
+                case "sound": Sound = Enum_(v, Sound); break;
+                case "volume": Volume = Int(v, Volume, 0, 100); break;
+                case "soundfile": SoundFile = v; break;
+                case "important": Vip = SplitNames(v); break;
+            }
+        }
+
+        static void SetApp(AppRule a, string k, string v)
+        {
+            if (k.StartsWith("Site.", StringComparison.OrdinalIgnoreCase)) { a.Sites[k.Substring(5)] = Bool(v, false); return; }
+            switch (k.ToLowerInvariant())
+            {
+                case "name": a.Name = v; break;
+                case "on": a.On = Bool(v, a.On); break;
+                case "alert": a.Alert = Enum_(v, a.Alert); break;
+                case "direct": a.Direct = Bool(v, a.Direct); break;
+                case "group": a.Group = Bool(v, a.Group); break;
+                case "calls": a.Calls = Bool(v, a.Calls); break;
+                case "only": a.Only = SplitNames(v); break;
+                case "hide": a.Hide = SplitNames(v); break;
+            }
+        }
+
+        public string Serialize()
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("# Better Notifications settings");
+            sb.AppendLine("Language=" + Language);
+            sb.AppendLine("OnlyInGame=" + B(OnlyInGame));
+            sb.AppendLine("Position=" + Position);
+            sb.AppendLine("Content=" + Content);
+            sb.AppendLine("Style=" + Style);
+            sb.AppendLine("Size=" + Size);
+            sb.AppendLine("Seconds=" + Seconds);
+            sb.AppendLine("Edge=" + Edge);
+            sb.AppendLine("Badge=" + B(Badge));
+            sb.AppendLine("HideFromCapture=" + B(HideFromCapture));
+            sb.AppendLine("Sound=" + Sound);
+            sb.AppendLine("Volume=" + Volume);
+            sb.AppendLine("SoundFile=" + SoundFile);
+            sb.AppendLine("Important=" + string.Join(", ", Vip));
+            foreach (var a in Apps.Values)
+            {
+                sb.AppendLine();
+                sb.AppendLine("[app " + a.Id + "]");
+                sb.AppendLine("Name=" + OneLine(a.Name));
+                sb.AppendLine("On=" + B(a.On));
+                sb.AppendLine("Alert=" + a.Alert);
+                sb.AppendLine("Direct=" + B(a.Direct));
+                sb.AppendLine("Group=" + B(a.Group));
+                sb.AppendLine("Calls=" + B(a.Calls));
+                sb.AppendLine("Only=" + string.Join(", ", a.Only));
+                sb.AppendLine("Hide=" + string.Join(", ", a.Hide));
+                foreach (var site in a.Sites) sb.AppendLine("Site." + site.Key + "=" + B(site.Value));
+            }
+            return sb.ToString();
+        }
+
+        public void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Dir);
+                // Write next to the old file first, so a crash never leaves half a settings file.
+                string tmp = FilePath + ".tmp";
+                File.WriteAllText(tmp, Serialize(), new UTF8Encoding(true));
+                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
+                else File.Move(tmp, FilePath);
+            }
+            catch (Exception ex) { Log.Write("Settings could not be saved: " + ex.Message); }
+        }
+
+        // ------------------------------------------------------------------ upgrade from the first version ("Fisilti")
+
+        static Settings MigrateOld()
+        {
+            string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"Fisilti\ayarlar.ini");
+            if (!File.Exists(old)) return null;
+            var s = FromOld(File.ReadAllText(old, Encoding.UTF8));
+            Log.Write("Settings carried over from the previous version.");
+            return s;
+        }
+
+        public static Settings FromOld(string text)
+        {
+            var s = new Settings();
+            bool only = false, edge = true, sound = true; int strength = 1;
+            foreach (var raw in text.Split('\n'))
+            {
+                var line = raw.Trim();
+                int eq = line.IndexOf('=');
+                if (eq <= 0 || line[0] == '#') continue;
+                string v = line.Substring(eq + 1).Trim();
+                switch (line.Substring(0, eq).Trim().ToLowerInvariant())
+                {
+                    case "kisiler": s.Vip = SplitNames(v); break;
+                    case "sadecekisiler": only = Bool(v, false); break;
+                    case "yayinkorumasi": s.HideFromCapture = Bool(v, true); break;
+                    case "ses": sound = Bool(v, true); break;
+                    case "sesdosyasi": s.SoundFile = v; break;
+                    case "rozet": s.Badge = Bool(v, true); break;
+                    case "kenarefekti": edge = Bool(v, true); break;
+                    case "efektgucu": strength = Int(v, 1, 0, 2); break;
+                    case "sure": s.Seconds = Int(v, s.Seconds, 2, 60); break;
+                    case "konum":
+                        if (v == "UstOrta") s.Position = CardPosition.Top;
+                        else if (v == "UstSag") s.Position = CardPosition.TopRight;
+                        else if (v == "UstSol") s.Position = CardPosition.TopLeft;
+                        break;
+                }
+            }
+            s.Edge = edge ? strength + 1 : 0;
+            s.Sound = !sound ? SoundKind.Off : s.SoundFile.Length > 0 ? SoundKind.Custom : SoundKind.Bell;
+            if (only && s.Vip.Count > 0)
+            {
+                var wa = DefaultRule(AppCatalog.WhatsAppId, "WhatsApp");
+                wa.Only = new List<string>(s.Vip);
+                s.Apps[wa.Id] = wa;
+            }
+            return s;
+        }
+
+        // ------------------------------------------------------------------ helpers
+
+        public static List<string> SplitNames(string v)
+        {
+            var list = new List<string>();
+            foreach (var part in (v ?? "").Split(new[] { ',', ';', '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var t = part.Trim();
+                if (t.Length > 0 && !list.Contains(t)) list.Add(t);
+            }
+            return list;
+        }
+
+        static string OneLine(string s) { return (s ?? "").Replace('\r', ' ').Replace('\n', ' '); }
+        static string B(bool b) { return b ? "1" : "0"; }
+        static bool Bool(string v, bool def)
+        {
+            v = v.Trim().ToLowerInvariant();
+            if (v == "1" || v == "true" || v == "on" || v == "yes") return true;
+            if (v == "0" || v == "false" || v == "off" || v == "no") return false;
+            return def;
+        }
+        static int Int(string v, int def, int min, int max)
+        {
+            int n;
+            return int.TryParse(v, NumberStyles.Integer, CultureInfo.InvariantCulture, out n) ? Math.Max(min, Math.Min(max, n)) : def;
+        }
+        static T Enum_<T>(string v, T def) where T : struct
+        {
+            T r;
+            return Enum.TryParse(v, true, out r) && Enum.IsDefined(typeof(T), r) ? r : def;
+        }
+
+        // ------------------------------------------------------------------ start with Windows
+
+        const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        const string RunName = "BetterNotifications";
+
+        public static bool Autostart
+        {
+            get
+            {
+                try { using (var k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue(RunName) != null; }
+                catch { return false; }
+            }
+            set
+            {
+                try
+                {
+                    using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                    {
+                        if (value) k.SetValue(RunName, "\"" + System.Windows.Forms.Application.ExecutablePath + "\"");
+                        else k.DeleteValue(RunName, false);
+                    }
+                }
+                catch (Exception ex) { Log.Write("Start with Windows could not be changed: " + ex.Message); }
+            }
+        }
+
+        /// <summary>If the old version was set to start with Windows, start this one instead.</summary>
+        public static void MigrateAutostart()
+        {
+            try
+            {
+                using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+                {
+                    if (k.GetValue("Fisilti") == null) return;
+                    k.DeleteValue("Fisilti", false);
+                }
+                Autostart = true;
+            }
+            catch (Exception ex) { Log.Write("Old autostart entry could not be moved: " + ex.Message); }
+        }
+    }
+
+    static class Log
+    {
+        static readonly object Gate = new object();
+        public static string FilePath { get { return Path.Combine(Settings.Dir, "log.txt"); } }
+
+        // Privacy: never write message text or people's names here.
+        public static void Write(string msg)
+        {
+            try
+            {
+                lock (Gate)
+                {
+                    Directory.CreateDirectory(Settings.Dir);
+                    var fi = new FileInfo(FilePath);
+                    if (fi.Exists && fi.Length > 512 * 1024) fi.Delete();
+                    File.AppendAllText(FilePath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + msg + Environment.NewLine, Encoding.UTF8);
+                }
+            }
+            catch { }
+        }
+    }
+}

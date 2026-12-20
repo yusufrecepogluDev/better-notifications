@@ -1,0 +1,179 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+
+namespace BetterNotifications
+{
+    /// <summary>Plain console tests, run with: build.ps1 -Test. All names are made up.</summary>
+    static class Tests
+    {
+        static int failed, passed;
+        const string WA = AppCatalog.WhatsAppId, DC = "com.squirrel.Discord.Discord", OP = "OperaSoftware.OperaGXWebBrowser.1";
+
+        static void Eq<T>(T expected, T actual, string what)
+        {
+            if (EqualityComparer<T>.Default.Equals(expected, actual)) { passed++; return; }
+            failed++;
+            Console.WriteLine("FAIL " + what + ": expected <" + expected + ">, got <" + actual + ">");
+        }
+
+        static string WaXml(string chat, string title, string body, string extra)
+        {
+            return "<toast launch=\"action=Click&amp;key=msg%3Afalse_" + chat + "_ABC&amp;tag=x\"><visual><binding template=\"ToastGeneric\"><text>" + title + "</text><text>" + body + "</text>" + extra
+                + "<image src=\"https://media-ist1-2.cdn.whatsapp.net/v/a.jpg?x=1&amp;y=2\" placement=\"appLogoOverride\" hint-crop=\"circle\"/></binding></visual></toast>";
+        }
+
+        static Toast P(string app, string xml, string tag = null) { return ToastParser.Parse(1, app, "App", xml, tag, null); }
+
+        static int Main(string[] args)
+        {
+            WhatsApp(); Discord(); Browser(); Filters(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Wav();
+            Console.WriteLine(passed + " passed, " + failed + " failed");
+            return failed == 0 ? 0 : 1;
+        }
+
+        static void WhatsApp()
+        {
+            var t = P(WA, WaXml("123%40lid", "Deniz", "hi: there", "<group><subgroup><text>3 unread</text></subgroup></group>"));
+            Eq(ToastKind.Direct, t.Kind, "person kind");
+            Eq("Deniz", t.Title, "person title");
+            Eq("hi: there", t.Body, "person body keeps colon, drops footer");
+            Eq("https://media-ist1-2.cdn.whatsapp.net/v/a.jpg?x=1&y=2", t.ImageSrc, "picture address");
+
+            t = P(WA, WaXml("120363%40g.us", "Raid night", "Mert: ready?", ""));
+            Eq(ToastKind.Group, t.Kind, "group kind");
+            Eq("Raid night", t.Title, "group title");
+            Eq("Mert", t.Sender, "group sender");
+            Eq("ready?", t.Body, "group body");
+            // A group message whose key also carries the writer's own id is still a group
+            Eq(ToastKind.Group, P(WA, WaXml("120363%40g.us_XYZ_55%40lid", "G", "A: b", "")).Kind, "group with participant id");
+
+            string call = "<toast launch=\"todo\" scenario=\"incomingCall\"><visual><binding template=\"ToastGeneric\"><text>Deniz</text><text>Voice call</text></binding></visual></toast>";
+            Eq(ToastKind.Call, P(WA, call).Kind, "call by scenario");
+            Eq(ToastKind.Call, P(WA, call.Replace(" scenario=\"incomingCall\"", ""), "VoipToast.Incoming").Kind, "call by tag");
+            Eq(true, P(WA, call, "VoipToast.AcceptedElsewhere").Skip, "answered elsewhere is skipped");
+
+            t = ToastParser.Parse(1, WA, "WhatsApp", null, null, new[] { "Deniz", "hi" });
+            Eq("Deniz", t.Title, "texts from API when there is no XML");
+            Eq("hi", ToastParser.Parse(1, WA, "WhatsApp", "<toast><broken", null, new[] { "Deniz", "hi" }).Body, "broken XML falls back");
+            Eq("", P(WA, "<!DOCTYPE a [<!ENTITY x \"y\">]><toast><visual><binding><text>&x;</text></binding></visual></toast>").Title, "DTD refused");
+        }
+
+        static void Discord()
+        {
+            Func<string, string> x = title => "<?xml version=\"1.0\"?><toast><visual><binding template=\"ToastGeneric\"><text>" + title + "</text><text>hello</text><image placement=\"appLogoOverride\" src=\"C:\\a.png\"/></binding></visual></toast>";
+            var t = P(DC, x("\u2068Mert\u2069 (\u2068#general\u2069, \u2068Text channels\u2069)"));
+            Eq(ToastKind.Group, t.Kind, "server kind");
+            Eq("#general", t.Title, "channel");
+            Eq("Mert", t.Sender, "channel writer");
+            Eq("C:\\a.png", t.ImageSrc, "picture file");
+            Eq(ToastKind.Direct, P(DC, x("Mert")).Kind, "DM kind");
+            Eq(ToastKind.Direct, P(DC, x("Mert (he/him)")).Kind, "DM with brackets in the name");
+        }
+
+        static void Browser()
+        {
+            Func<string, string> x = url => "<toast launch=\"0|1|Default|Opera|0|" + url + "|n#x\"><visual><binding template=\"ToastGeneric\"><text>T</text><text>B</text><text placement=\"attribution\">site</text></binding></visual></toast>";
+            var t = P(OP, x("https://www.youtube.com/"));
+            Eq("youtube.com", t.Host, "host without www");
+            Eq("B", t.Body, "attribution is not body");
+            Eq("youtube.com", t.Source, "unknown site shown by address");
+            t = P(OP, x("https://web.whatsapp.com/|n#https://web.whatsapp.com#120363@g.us"));
+            Eq(ToastKind.Group, t.Kind, "WhatsApp Web group");
+            Eq("WhatsApp Web", t.Source, "known site name");
+        }
+
+        static void Filters()
+        {
+            var s = new Settings();
+            var wa = Settings.DefaultRule(WA, "WhatsApp"); s.Apps[WA] = wa;
+            var person = P(WA, WaXml("1%40lid", "İrem Işık", "a", "")); var group = P(WA, WaXml("1%40g.us", "Raid night", "Mert: a", ""));
+            Eq(null, Filter.Check(s, person), "person shown by default");
+            Eq(null, Filter.Check(s, group), "group shown by default");
+            wa.Group = false;
+            Eq("groups off", Filter.Check(s, group), "groups off");
+            Eq(null, Filter.Check(s, person), "groups off leaves people alone");
+            wa.Group = true; wa.Direct = false;
+            Eq("direct messages off", Filter.Check(s, person), "people off");
+            Eq(null, Filter.Check(s, group), "people off leaves groups alone");
+            wa.Direct = true;
+            wa.Only.Add("irem");
+            Eq(null, Filter.Check(s, person), "only-list, Turkish dotted I");
+            Eq("not on the only-show list", Filter.Check(s, group), "only-list hides others");
+            wa.Only[0] = "mert";
+            Eq(null, Filter.Check(s, group), "only-list matches the writer in a group");
+            wa.Only.Clear(); wa.Hide.Add("raid");
+            Eq("on the hide list", Filter.Check(s, group), "hide list");
+            wa.Hide.Clear(); wa.Alert = AlertLevel.CardOnly; s.Vip.Add("ISIK");
+            Filter.Check(s, person); Filter.Check(s, group);
+            Eq(AlertLevel.Full, person.Alert, "important person gets the full alert");
+            Eq(AlertLevel.CardOnly, group.Alert, "others keep the app's level");
+            wa.On = false;
+            Eq("app off", Filter.Check(s, person), "app off beats important people");
+
+            var yt = new Toast { AppId = OP, Host = "youtube.com", Title = "x" }; var web = new Toast { AppId = OP, Host = "web.whatsapp.com", Title = "x" };
+            Eq("site off", Filter.Check(s, yt), "ordinary sites start off");
+            Eq(null, Filter.Check(s, web), "messaging sites start on");
+            var op = Settings.DefaultRule(OP, "Opera"); op.Sites["youtube.com"] = true; op.Sites["web.whatsapp.com"] = false; s.Apps[OP] = op;
+            Eq(null, Filter.Check(s, yt), "site switched on");
+            Eq("site off", Filter.Check(s, web), "site switched off");
+            Eq("app off", Filter.Check(s, new Toast { AppId = "com.nvidia.nvapp", Title = "x" }), "other apps start off");
+        }
+
+        static void Config()
+        {
+            var s = new Settings { Position = CardPosition.TopLeft, Content = CardContent.Message, Edge = 0, Volume = 30, Seconds = 15, Sound = SoundKind.Drop, Language = "tr" };
+            s.Vip.AddRange(new[] { "Ayşe", "Can" });
+            var r = Settings.DefaultRule("Chrome._crx_x=y", "A = B"); r.Sites["youtube.com"] = true; r.Group = false; r.Only.Add("Ali Veli"); r.Alert = AlertLevel.CardOnly;
+            s.Apps[r.Id] = r;
+            Eq(s.Serialize(), Settings.Parse(s.Serialize()).Serialize(), "settings survive save and load");
+            Eq("A = B", Settings.Parse(s.Serialize()).Apps[r.Id].Name, "name with an equals sign");
+            var bad = Settings.Parse("Position=Nowhere\nSeconds=999\nEdge=-4\nSize=x\n[app ]\ngarbage\n");
+            Eq(CardPosition.Bottom, bad.Position, "unknown value keeps the default");
+            Eq(60, bad.Seconds, "number is kept in range");
+            Eq(0, bad.Edge, "negative number is kept in range");
+            Eq(CardPosition.Bottom, Settings.Parse("Position=77").Position, "undefined enum number");
+
+            var old = Settings.FromOld("Kisiler=Ayşe\nSadeceKisiler=1\nSes=0\nKenarEfekti=1\nEfektGucu=2\nKonum=UstSag\nSure=5");
+            Eq("Ayşe", old.Vip.Single(), "old names become important people");
+            Eq("Ayşe", old.Apps[WA].Only.Single(), "old only-these-people carries over");
+            Eq(SoundKind.Off, old.Sound, "old sound off");
+            Eq(3, old.Edge, "old effect strength");
+            Eq(CardPosition.TopRight, old.Position, "old position");
+            Eq(0, Settings.FromOld("Kisiler=\nSadeceKisiler=1").Apps.Count, "old empty list does not hide everyone");
+        }
+
+        static void Languages(string dir)
+        {
+            var en = Lang.Parse(File.ReadAllText(Path.Combine(dir, "en.ini"), Encoding.UTF8));
+            foreach (var f in Directory.GetFiles(dir, "*.ini"))
+            {
+                var l = Lang.Parse(File.ReadAllText(f, Encoding.UTF8));
+                string n = Path.GetFileName(f);
+                Eq("", string.Join(" ", en.Keys.Except(l.Keys).ToArray()), n + " missing keys");
+                Eq("", string.Join(" ", l.Keys.Except(en.Keys).ToArray()), n + " unknown keys");
+                foreach (var k in en.Keys.Where(l.ContainsKey)) Eq(en[k].Contains("{0}"), l[k].Contains("{0}"), n + " {0} in " + k);
+            }
+        }
+
+        static void Pictures()
+        {
+            Eq(true, Avatars.IsAllowedUrl("https://media-ist1-2.cdn.whatsapp.net/v/a.jpg"), "WhatsApp picture server");
+            foreach (var u in new[] { "http://media.cdn.whatsapp.net/a", "https://evil.com/a", "https://whatsapp.net.evil.com/a", "https://evilwhatsapp.net/a", "https://a.whatsapp.net:8443/a", "file:///c:/a", "", "C:\\a.png" })
+                Eq(false, Avatars.IsAllowedUrl(u), "refused: " + u);
+            Eq("DI", Avatars.Initials("Deniz ışık").Replace('İ', 'I'), "initials");
+            Eq("?", Avatars.Initials("🔥"), "initials of an emoji name");
+        }
+
+        static void Wav()
+        {
+            Chime.Scale(new byte[0], .5); Chime.Scale(new byte[50], .5);       // must not throw or hang
+            var w = new byte[48];
+            Encoding.ASCII.GetBytes("RIFF").CopyTo(w, 0); Encoding.ASCII.GetBytes("fmt ").CopyTo(w, 12); w[16] = 16; w[20] = 1; w[34] = 16;
+            Encoding.ASCII.GetBytes("data").CopyTo(w, 36); w[40] = 4; BitConverter.GetBytes((short)1000).CopyTo(w, 44);
+            Eq((short)500, BitConverter.ToInt16(Chime.Scale(w, .5), 44), "volume halves the samples");
+        }
+    }
+}

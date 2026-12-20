@@ -1,0 +1,53 @@
+﻿# Builds dist\BetterNotifications.exe with the C# compiler that is part of Windows. Nothing to install.
+#   .\build.ps1            build
+#   .\build.ps1 -Test      build and run the tests
+#   .\build.ps1 -Assets    also redraw the icon and the README pictures
+param([switch]$Test, [switch]$Assets)
+$ErrorActionPreference = 'Stop'
+$root = $PSScriptRoot
+$fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+$wm = "$env:WINDIR\System32\WinMetadata"
+$out = Join-Path $root 'dist'
+$exe = Join-Path $out 'BetterNotifications.exe'
+New-Item -ItemType Directory -Force $out | Out-Null
+
+$refs = @(
+  "$fw\System.Runtime.dll", "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Xaml.dll",
+  "$fw\WPF\PresentationFramework.dll", "$fw\WPF\PresentationCore.dll", "$fw\WPF\WindowsBase.dll",
+  "$fw\WPF\WindowsFormsIntegration.dll", "$fw\WPF\UIAutomationProvider.dll", "$fw\WPF\UIAutomationTypes.dll",
+  "$wm\Windows.Foundation.winmd", "$wm\Windows.UI.winmd", "$wm\Windows.ApplicationModel.winmd"
+) | ForEach-Object { "/r:$_" }
+$src = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
+$lang = Get-ChildItem (Join-Path $root 'src\lang') -Filter *.ini | ForEach-Object { "/resource:$($_.FullName),lang.$($_.Name)" }
+$common = @('/nologo', '/codepage:65001', '/unsafe', '/platform:x64', '/optimize+', '/warn:4') + $refs + $lang
+
+function Invoke-Compiler([string[]]$Arguments) {
+  & "$fw\csc.exe" @Arguments
+  if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
+}
+function Start-Tool([string[]]$Arguments) {
+  $p = Start-Process $exe -ArgumentList $Arguments -PassThru -Wait
+  if ($p.ExitCode -ne 0) { throw "Failed: $Arguments" }
+}
+
+$ico = Join-Path $root 'assets\icon.ico'
+Invoke-Compiler ($common + @('/target:winexe', "/out:$exe", "/win32manifest:$root\src\app.manifest", "/win32icon:$ico") + $src)
+Write-Host "Built $exe"
+
+if ($Test) {
+  $testExe = Join-Path $out 'Tests.exe'
+  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs")
+  & $testExe "$root\src\lang"
+  $code = $LASTEXITCODE
+  Remove-Item $testExe
+  if ($code -ne 0) { throw 'Tests failed' }
+}
+
+if ($Assets) {
+  $a = Join-Path $root 'assets'
+  Start-Tool '--make-icon', "`"$ico`""
+  foreach ($l in 'en', 'tr') {
+    Start-Tool '--make-card', "`"$a\card-$l.png`"", $l
+    Start-Tool '--make-window', "`"$a\settings-$l.png`"", $l, 'apps', '5319275A.WhatsAppDesktop_cv1g1gvanyjgm!App'
+  }
+}
