@@ -48,7 +48,6 @@ namespace BetterNotifications.Ui
         Grid page0;
         Button maximize;
         readonly List<Preview> previews = new List<Preview>();
-        readonly List<Action<double>> air = new List<Action<double>>();       // give a row more height
         ScrollViewer scroll;
         TextBlock status;
         Ellipse statusDot;
@@ -211,7 +210,7 @@ namespace BetterNotifications.Ui
             AutomationProperties.SetName(maximize, name);
         }
 
-        /// <summary>On a bigger window everything grows a little, and the preview and the rows take up the free height.</summary>
+        /// <summary>On a bigger window everything grows by up to 15 %, and the preview takes up free height.</summary>
         void Fit()
         {
             if (page0 == null || ActualWidth == 0) return;
@@ -220,10 +219,9 @@ namespace BetterNotifications.Ui
             page0.LayoutTransform = new ScaleTransform(k, k);
             w /= k; h /= k;
             header.Height = 34 / k + 50; header.Padding = new Thickness(0, 34 / k, 0, 0);      // clear of the window buttons
-            double room = w - 224, width = Math.Min(room - 48, 640 + 240 * big);
+            double room = w - 224, width = Math.Min(room - 48, 640 + 100 * big);
             header.MaxWidth = column.MaxWidth = width;
 
-            foreach (var a in air) a(0);
             bool single = previews.Count == 1;
             column.Measure(new Size(room, double.PositiveInfinity));
             double free = h - header.Height - column.DesiredSize.Height;
@@ -233,9 +231,7 @@ namespace BetterNotifications.Ui
             {
                 double add = Math.Min(free, (360 - Preview.MinH) * big * width / Preview.W);
                 previews[0].Resize(Math.Floor(Preview.MinH + add * Preview.W / width));
-                free -= add;
             }
-            if (air.Count > 0) { double each = Math.Floor(Math.Min(free / air.Count, 36 * big)); foreach (var a in air) a(each); }
         }
 
         static Brush Solid(uint rgb) { return new SolidColorBrush(Color.FromRgb((byte)(rgb >> 16), (byte)(rgb >> 8), (byte)rgb)); }
@@ -278,7 +274,7 @@ namespace BetterNotifications.Ui
             Commit();
             commits.Clear();
             page = p;
-            previews.Clear(); air.Clear();
+            previews.Clear();
             pauseBox = null; group = null; fileHelp = null;
             column.Children.Clear();
             header.Child = null;
@@ -454,7 +450,6 @@ namespace BetterNotifications.Ui
                 g.Children.Add(control);
             }
             AddRow(g, 14);
-            air.Add(e => left.Margin = new Thickness(0, 10 + e / 2, 24, 11 + e / 2));
             return h;
         }
 
@@ -600,7 +595,6 @@ namespace BetterNotifications.Ui
             var g = new Grid { Tag = a };
             g.Children.Add(open); g.Children.Add(sw);
             AddRow(g, 54);
-            air.Add(e => d.Height = 48 + e);
         }
 
         void AppPage(AppRule a)
