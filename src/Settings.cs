@@ -53,6 +53,7 @@ namespace BetterNotifications
         public int Seconds = 6;
         public int Edge = 2;             // 0 off, 1 light, 2 medium, 3 strong
         public bool Badge = true;
+        public bool ClickOpens = true;   // a click on the card opens the notification
         public bool HideFromCapture = true;
         public SoundKind Sound = SoundKind.Bell;
         public int Volume = 70;          // percent
@@ -144,6 +145,7 @@ namespace BetterNotifications
                 case "seconds": Seconds = Int(v, Seconds, 2, 60); break;
                 case "edge": Edge = Int(v, Edge, 0, 3); break;
                 case "badge": Badge = Bool(v, Badge); break;
+                case "clickopens": ClickOpens = Bool(v, ClickOpens); break;
                 case "hidefromcapture": HideFromCapture = Bool(v, HideFromCapture); break;
                 case "sound": Sound = Enum_(v, Sound); break;
                 case "volume": Volume = Int(v, Volume, 0, 100); break;
@@ -182,6 +184,7 @@ namespace BetterNotifications
             sb.AppendLine("Seconds=" + Seconds);
             sb.AppendLine("Edge=" + Edge);
             sb.AppendLine("Badge=" + B(Badge));
+            sb.AppendLine("ClickOpens=" + B(ClickOpens));
             sb.AppendLine("HideFromCapture=" + B(HideFromCapture));
             sb.AppendLine("Sound=" + Sound);
             sb.AppendLine("Volume=" + Volume);

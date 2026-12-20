@@ -29,7 +29,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); BadgePlace(); GlassTint();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -194,6 +194,26 @@ namespace BetterNotifications
                 Eq(false, Avatars.IsAllowedUrl(u), "refused: " + u);
             Eq("DI", Avatars.Initials("Deniz ışık").Replace('İ', 'I'), "initials");
             Eq("?", Avatars.Initials("🔥"), "initials of an emoji name");
+        }
+
+        static void Clicks()
+        {
+            Eq(true, OverlayForm.CanClick(true, true, false, true, 0), "cursor moved onto the card");
+            Eq(false, OverlayForm.CanClick(false, true, false, true, 9), "game hides the cursor");
+            Eq(false, OverlayForm.CanClick(true, false, false, true, 9), "cursor beside the card");
+            Eq(false, OverlayForm.CanClick(true, true, true, true, 9), "dragging across the card");
+            Eq(false, OverlayForm.CanClick(true, true, false, false, 0.3), "card came up under the cursor");
+
+            const string id = "local_01234567-89ab-cdef-0123-456789abcdef", claude = "Claude_pzs8sxrjxfjjc!Claude";
+            Eq("claude://claude.ai/epitaxy/" + id, Opener.ClaudeLink(P(claude, "<toast/>", "idle-" + id)), "Claude session from the tag");
+            Eq("claude://claude.ai/epitaxy/" + id, Opener.ClaudeLink(P(claude, "<toast launch='type=click&amp;tag=idle-" + id + "'/>")), "Claude session from the launch data");
+            Eq(null, Opener.ClaudeLink(P(claude, "<toast/>", "idle-local_01234567-89ab~0011223344556677")), "cut off Claude session");
+            Eq(null, Opener.ClaudeLink(P(WA, "<toast/>", "idle-" + id)), "other apps do not open Claude");
+
+            var t = P(WA, "<toast launch='https://example.com/a' activationType='protocol'/>");
+            Eq(true, t.Protocol && Opener.SafeLink(t.Launch), "web link");
+            Eq(true, Opener.SafeLink("ms-settings:display"), "app link");
+            foreach (var bad in new[] { "", "calc.exe", "C:\\Windows\\a.exe", "file:///C:/a.exe", "\\\\server\\a.exe", "shell:startup", "javascript:alert(1)" }) Eq(false, Opener.SafeLink(bad), "not a safe link: " + bad);
         }
 
         static void BadgePlace()

@@ -30,6 +30,12 @@ namespace BetterNotifications
         float dpi = 1f, scale = 1f;
         float slide, alpha, slideFrom, alphaFrom;   // where the card is now, and where this phase began
         int cardBottom;
+        Rectangle cardRect;
+        bool armed;            // the cursor has been off the card since it came up, see CanClick
+        DateTime shownAt, hoverStart;
+
+        /// <summary>The card was clicked. It is already on its way out.</summary>
+        public event Action<Toast> Clicked;
 
         readonly BadgeForm badge = new BadgeForm();
         string badgeName = "";
@@ -46,6 +52,7 @@ namespace BetterNotifications
         {
             cfg = baseCfg = s;
             anim.Tick += delegate { Frame(); };
+            Cursor = Cursors.Hand;
         }
 
         protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); ApplyCaptureProtection(); }
@@ -96,6 +103,9 @@ namespace BetterNotifications
 
             bool visible = mode == Mode.In || mode == Mode.Hold;
             toast = t;
+            armed = false;
+            shownAt = DateTime.Now;
+            SetHover(false);
             SetAvatar(picture);
             bool sample = test != null && pending <= 0;
             if (sample) sampleUntil = DateTime.Now.AddSeconds(InSec + test.Seconds + OutSec + 2);
@@ -155,6 +165,7 @@ namespace BetterNotifications
         void HideCard()
         {
             mode = Mode.Hidden;
+            Clickable = false;
             slide = alpha = 0;
             Swap(ref backdrop, null);
             tint = -1;
@@ -211,7 +222,10 @@ namespace BetterNotifications
                     else RenderCard(slideFrom + (1 - slideFrom) * EaseOut(t / InSec), alphaFrom + (1 - alphaFrom) * EaseOut(t / 0.25f));
                     return;
                 case Mode.Hold:
-                    if (t >= cfg.Seconds) { Begin(Mode.Out); return; }
+                    Hover();
+                    // Stays while the cursor is on it, but not for ever: it may just be parked there
+                    if (Clickable && (DateTime.Now - hoverStart).TotalSeconds < 10 && t > cfg.Seconds - 1.5) { phaseStart = DateTime.Now.AddSeconds(1.5 - cfg.Seconds); t = 0; }
+                    if (t >= cfg.Seconds) { Clickable = false; Begin(Mode.Out); return; }
                     // Glass follows the game behind it at about 20 fps; a solid card is drawn once
                     if (cfg.Style == CardStyle.Glass && backdrop == null && (DateTime.Now - lastRender).TotalMilliseconds >= 50) RenderCard(1, 1);
                     return;
@@ -221,6 +235,44 @@ namespace BetterNotifications
                     else HideCard();
                     return;
             }
+        }
+
+        // ------------------------------------------------------------------ click
+
+        /// <summary>
+        /// A click meant for the game must not open anything. So the card takes clicks only while the cursor is visible and on
+        /// it, no button is held, and the cursor came there after the card did (or has had time to notice it).
+        /// </summary>
+        public static bool CanClick(bool cursorVisible, bool inside, bool buttonDown, bool cameFromOutside, double secondsShown)
+        {
+            return cursorVisible && inside && !buttonDown && (cameFromOutside || secondsShown >= 1.5);
+        }
+
+        void Hover()
+        {
+            Point p;
+            bool visible = Native.VisibleCursor(out p), inside = cardRect.Contains(p);
+            if (visible && !inside) armed = true;
+            if (Clickable && visible && inside) return;         // a press that began on the card has to end there
+            SetHover(cfg.ClickOpens && toast.AppId.Length > 0 && CanClick(visible, inside, Native.MouseDown, armed, (DateTime.Now - shownAt).TotalSeconds));
+        }
+
+        void SetHover(bool on)
+        {
+            if (Clickable == on) return;
+            Clickable = on;
+            if (on) hoverStart = DateTime.Now;
+            if (mode == Mode.Hold) RenderCard(1, 1);
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            if (e.Button != MouseButtons.Left || mode != Mode.Hold || !Clickable || !cardRect.Contains(PointToScreen(e.Location))) return;
+            var t = toast;
+            Clickable = false;
+            Begin(Mode.Out);
+            var h = Clicked; if (h != null) h(t);
         }
 
         // ------------------------------------------------------------------ badge
@@ -304,6 +356,7 @@ namespace BetterNotifications
                 int yStart = top ? screen.Top - H - sh : screen.Bottom + sh;
                 int y = (int)Math.Round(yStart + (yEnd - yStart) * slide);
                 cardBottom = y + H;
+                cardRect = new Rectangle(x, y, W, H);
 
                 using (var bmp = new Bitmap(W + sh * 2, H + sh * 2, PixelFormat.Format32bppPArgb))
                 {
@@ -327,6 +380,7 @@ namespace BetterNotifications
                                 using (var glass = Glass.Make(behind, radius, scale, ref tint))
                                 using (var tb = new TextureBrush(glass)) { tb.TranslateTransform(card.X, card.Y); g.FillPath(tb, path); }
                             else using (var br = new SolidBrush(SolidFill)) g.FillPath(br, path);
+                            if (Clickable) using (var br = new SolidBrush(Color.FromArgb(cfg.Style == CardStyle.Glass ? 16 : 24, 255, 255, 255))) g.FillPath(br, path);
                             if (cfg.Style == CardStyle.Glass) Glass.Rim(g, path, card, Math.Max(1f, scale));
                             else using (var pen = new Pen(Color.FromArgb(45, 255, 255, 255), Math.Max(1f, scale))) g.DrawPath(pen, path);
                         }

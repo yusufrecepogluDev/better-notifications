@@ -27,9 +27,9 @@ namespace BetterNotifications
 
         static bool warned;
 
-        public static bool Read(uint id, out string xml, out string tag)
+        public static bool Read(uint id, out string xml, out string tag, out string group)
         {
-            xml = null; tag = null;
+            xml = null; tag = null; group = null;
             string path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\Windows\Notifications\wpndatabase.db");
             IntPtr db = IntPtr.Zero, st = IntPtr.Zero;
             try
@@ -38,13 +38,14 @@ namespace BetterNotifications
                 if (rc == 0)
                 {
                     sqlite3_busy_timeout(db, 200);
-                    rc = sqlite3_prepare_v2(db, Utf8("SELECT Payload, Tag FROM Notification WHERE Id = ?1 AND Type = 'toast'"), -1, out st, IntPtr.Zero);
+                    rc = sqlite3_prepare_v2(db, Utf8("SELECT Payload, Tag, \"Group\" FROM Notification WHERE Id = ?1 AND Type = 'toast'"), -1, out st, IntPtr.Zero);
                 }
                 if (rc != 0) { Warn("SQLite error " + rc); return false; }
                 sqlite3_bind_int64(st, 1, id);
                 if (sqlite3_step(st) != Row) return false;
                 xml = Text(st, 0);
                 tag = Text(st, 1);
+                group = Text(st, 2);
                 return xml != null;
             }
             catch (Exception ex) { Warn(ex.GetType().Name); return false; }

@@ -6,7 +6,8 @@
 
 ![Three cards over a game scene](assets/card-en.png)
 
-- The game keeps focus. Clicks go straight through the card.
+- The game keeps focus. Clicks go straight through the card while you aim.
+- When you can see your cursor, clicking the card opens that chat.
 - People watching your stream or recording do not see it.
 - You choose which apps, people and groups get through.
 

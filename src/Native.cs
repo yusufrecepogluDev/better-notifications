@@ -53,6 +53,32 @@ namespace BetterNotifications
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
 
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")]
+        public static extern IntPtr GetWindowLongPtr(IntPtr hWnd, int index);
+
+        [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+        public static extern IntPtr SetWindowLongPtr(IntPtr hWnd, int index, IntPtr value);
+
+        [DllImport("user32.dll")]
+        static extern short GetAsyncKeyState(int key);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CURSORINFO { public int Size, Flags; public IntPtr Cursor; public POINT Position; }
+
+        [DllImport("user32.dll")]
+        static extern bool GetCursorInfo(ref CURSORINFO info);
+
+        /// <returns>false while a game hides the cursor</returns>
+        public static bool VisibleCursor(out System.Drawing.Point at)
+        {
+            var c = new CURSORINFO { Size = Marshal.SizeOf(typeof(CURSORINFO)) };
+            bool ok = GetCursorInfo(ref c);
+            at = new System.Drawing.Point(c.Position.X, c.Position.Y);
+            return ok && c.Flags == 1 && c.Cursor != IntPtr.Zero;
+        }
+
+        public static bool MouseDown { get { return GetAsyncKeyState(1) < 0 || GetAsyncKeyState(2) < 0; } }
+
         [DllImport("user32.dll")]
         public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
 

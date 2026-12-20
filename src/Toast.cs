@@ -20,6 +20,9 @@ namespace BetterNotifications
         public string Body = "";
         public ToastKind Kind = ToastKind.Other;
         public string ImageSrc = "";
+        public string Launch = "";      // what the app wants back when the notification is clicked
+        public bool Protocol;           // Launch is a link
+        public string Tag = "", Group = "";
         public bool Skip;               // not worth an alert (e.g. "call answered on another device")
         public double AgeSeconds;
         public int Count = 1;           // unread from the same source
@@ -48,7 +51,7 @@ namespace BetterNotifications
         /// <param name="apiTexts">texts from the notification API, used when there is no XML</param>
         public static Toast Parse(uint id, string appId, string appName, string xml, string tag, IList<string> apiTexts)
         {
-            var t = new Toast { Id = id, AppId = appId ?? "", AppName = appName ?? "" };
+            var t = new Toast { Id = id, AppId = appId ?? "", AppName = appName ?? "", Tag = tag ?? "" };
             string launch = "", scenario = "", attribution = "", actions = "";
             var texts = new List<string>();
 
@@ -61,7 +64,8 @@ namespace BetterNotifications
                         new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, CheckCharacters = false }))
                         doc.Load(r);
                     var root = doc.DocumentElement;
-                    launch = root.GetAttribute("launch");
+                    t.Launch = launch = root.GetAttribute("launch");
+                    t.Protocol = root.GetAttribute("activationType") == "protocol";
                     scenario = root.GetAttribute("scenario");
                     foreach (XmlElement e in root.GetElementsByTagName("text"))
                     {

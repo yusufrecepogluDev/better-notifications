@@ -6,13 +6,14 @@ using System.Windows.Forms;
 namespace BetterNotifications
 {
     /// <summary>
-    /// A window drawn from one picture on top of the game. It lets clicks through, never takes focus, and can be
+    /// A window drawn from one picture on top of the game. It lets clicks through unless told
+    /// otherwise, never takes focus, and can be
     /// left out of screen capture (WDA_EXCLUDEFROMCAPTURE), so streams and recordings do not see it.
     /// </summary>
     class LayeredForm : Form
     {
         readonly Timer topmost = new Timer { Interval = 1500 };
-        bool captureProtected;
+        bool captureProtected, clickable;
 
         public bool CaptureProtected { get { return captureProtected; } protected set { captureProtected = value; } }
 
@@ -41,10 +42,12 @@ namespace BetterNotifications
         protected override void WndProc(ref Message m)
         {
             const int WM_NCHITTEST = 0x84, HTTRANSPARENT = -1, WM_MOUSEACTIVATE = 0x21, MA_NOACTIVATE = 3;
-            if (m.Msg == WM_NCHITTEST) { m.Result = (IntPtr)HTTRANSPARENT; return; }
+            if (m.Msg == WM_NCHITTEST && !clickable) { m.Result = (IntPtr)HTTRANSPARENT; return; }
             if (m.Msg == WM_MOUSEACTIVATE) { m.Result = (IntPtr)MA_NOACTIVATE; return; }
             base.WndProc(ref m);
         }
+
+        protected override void OnHandleCreated(EventArgs e) { clickable = false; base.OnHandleCreated(e); }      // new windows let clicks through
 
         protected override void Dispose(bool disposing)
         {
@@ -58,6 +61,20 @@ namespace BetterNotifications
             bool ok = Native.SetWindowDisplayAffinity(Handle, hide ? Native.WDA_EXCLUDEFROMCAPTURE : Native.WDA_NONE);
             uint cur;
             captureProtected = hide && ok && Native.GetWindowDisplayAffinity(Handle, out cur) && cur == Native.WDA_EXCLUDEFROMCAPTURE;
+        }
+
+        /// <summary>Whether the mouse can reach this window. If not, clicks go to whatever is behind it.</summary>
+        protected bool Clickable
+        {
+            get { return clickable; }
+            set
+            {
+                if (clickable == value || !IsHandleCreated) return;
+                clickable = value;
+                const int GWL_EXSTYLE = -20;
+                long ex = (long)Native.GetWindowLongPtr(Handle, GWL_EXSTYLE);
+                Native.SetWindowLongPtr(Handle, GWL_EXSTYLE, (IntPtr)(value ? ex & ~(long)Native.WS_EX_TRANSPARENT : ex | (long)Native.WS_EX_TRANSPARENT));
+            }
         }
 
         protected void ShowNoActivate()

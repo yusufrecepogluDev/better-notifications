@@ -675,6 +675,7 @@ namespace BetterNotifications.Ui
             Group(null);
             Choice("card.content", Options("card.content", "app", "sender", "message"), () => (int)S.Content, n => S.Content = (CardContent)n);
             Choice("card.seconds", Seconds.Select(x => Lang.T("seconds", x)).ToArray(), () => Nearest(Seconds, S.Seconds), n => S.Seconds = Seconds[n]);
+            Switch("card.click", () => S.ClickOpens, v => S.ClickOpens = v);
             Switch("card.badge", () => S.Badge, v => S.Badge = v);
         }
 

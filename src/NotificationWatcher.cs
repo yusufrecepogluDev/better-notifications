@@ -30,6 +30,7 @@ namespace BetterNotifications
         readonly object gate = new object();
         readonly Dictionary<uint, Toast> present = new Dictionary<uint, Toast>();
         readonly Dictionary<uint, DateTime> waiting = new Dictionary<uint, DateTime>();   // XML not there yet
+        readonly HashSet<uint> opened = new HashSet<uint>();
         readonly HashSet<uint> dismissed = new HashSet<uint>();
         bool firstPoll = true;
         int lastPending = -1, errors;
@@ -56,6 +57,12 @@ namespace BetterNotifications
         public void DismissAll()
         {
             lock (gate) { foreach (var id in present.Keys) dismissed.Add(id); RaisePending(); }
+        }
+
+        /// <summary>The user opened this one, so it leaves the notification centre like it does after a click there.</summary>
+        public void Remove(uint id)
+        {
+            lock (gate) { if (present.ContainsKey(id)) { opened.Add(id); dismissed.Add(id); RaisePending(); } }
         }
 
         void SetState(WatcherState s)
@@ -113,6 +120,9 @@ namespace BetterNotifications
 
         void Poll(UserNotificationListener listener)
         {
+            uint[] gone;
+            lock (gate) { gone = opened.ToArray(); opened.Clear(); }
+            foreach (var id in gone) try { listener.RemoveNotification(id); } catch (Exception) { }    // the app was faster
             var list = Wait(listener.GetNotificationsAsync(NotificationKinds.Toast), 5000);
             var ids = new HashSet<uint>();
             var fresh = new List<Toast>();
@@ -161,7 +171,7 @@ namespace BetterNotifications
 
         static Toast Read(UserNotification n, out bool complete)
         {
-            string name = "", appId = "", xml, tag;
+            string name = "", appId = "", xml, tag, group;
             try { name = n.AppInfo.DisplayInfo.DisplayName ?? ""; } catch { }
             try { appId = n.AppInfo.AppUserModelId ?? ""; } catch { }
             if (appId.Length == 0) appId = name;
@@ -173,9 +183,10 @@ namespace BetterNotifications
             }
             catch { }
             // The database row can appear a moment after the notification itself
-            for (int i = 0; !ToastDb.Read(n.Id, out xml, out tag) && i < 3; i++) Thread.Sleep(40);
+            for (int i = 0; !ToastDb.Read(n.Id, out xml, out tag, out group) && i < 3; i++) Thread.Sleep(40);
             complete = xml != null;
             var t = ToastParser.Parse(n.Id, appId, name, xml, tag, texts);
+            t.Group = group ?? "";
             try { t.AgeSeconds = (DateTimeOffset.Now - n.CreationTime).TotalSeconds; } catch { }
             return t;
         }

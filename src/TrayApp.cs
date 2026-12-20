@@ -50,6 +50,7 @@ namespace BetterNotifications
             saveTimer.Tick += delegate { saveTimer.Stop(); Settings.Save(); };
             watcher = new NotificationWatcher(Settings.Clone());
             watcher.Arrived += t => OnUi(() => Show(t));
+            overlay.Clicked += t => Opener.Open(t, ok => { if (ok && t.Id != 0) watcher.Remove(t.Id); });
             watcher.PendingChanged += n => OnUi(() => { pending = n; UpdateBadge(); Status(); });
             watcher.StateChanged += s => OnUi(OnState);
             watcher.SourceSeen += (id, name, host) => OnUi(() => Learn(id, name, host));

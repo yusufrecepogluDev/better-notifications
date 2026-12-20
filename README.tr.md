@@ -6,7 +6,8 @@
 
 ![Oyun sahnesi üstünde üç kart](assets/card-tr.png)
 
-- Oyun odağını kaybetmez. Tıklamalar kartın içinden geçer.
+- Oyun odağını kaybetmez. Nişan alırken yaptığın tıklamalar kartın içinden geçer.
+- İmleç görünürken karta tıklarsan ilgili sohbet açılır.
 - Yayınını veya kaydını izleyenler kartı görmez.
 - Hangi uygulamanın, kişinin ve grubun geçeceğini sen seçersin.
 
