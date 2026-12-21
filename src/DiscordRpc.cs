@@ -136,8 +136,9 @@ namespace BetterNotifications
         {
             for (int i = 0; i < 10; i++)
             {
+                if (!Exists(prefix + i)) continue;       // asking for a pipe that is not there would make the connect spin
                 var p = new NamedPipeClientStream(".", prefix + i, PipeDirection.InOut, PipeOptions.Asynchronous);
-                try { await p.ConnectAsync(80).ConfigureAwait(false); }
+                try { await p.ConnectAsync(200).ConfigureAwait(false); }
                 catch (Exception) { p.Dispose(); continue; }
                 var d = new DiscordPipe(p);
                 if (attach != null && !attach(d)) { d.Dispose(); return null; }
@@ -152,6 +153,16 @@ namespace BetterNotifications
             }
             LastRefusal = "";
             return null;
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+        static extern bool WaitNamedPipe(string name, uint timeout);
+
+        /// <summary>Whether a pipe of this name exists, without connecting to it (it does not use up Discord's only instance).</summary>
+        static bool Exists(string name)
+        {
+            if (WaitNamedPipe(@"\\.\pipe\" + name, 1)) return true;
+            return System.Runtime.InteropServices.Marshal.GetLastWin32Error() != 2;     // 2: no such file
         }
 
         /// <summary>Why the last connection attempt was refused ("" if Discord was not there).</summary>
@@ -299,17 +310,33 @@ namespace BetterNotifications
         }
 
         /// <summary>The only place the app talks to the internet for Discord, and only to discord.com.</summary>
-        public static async Task<string> Post(string body)
+        public static async Task<string> Post(string body, CancellationToken ct)
         {
+            HttpWebRequest rq = null;
             try
             {
                 ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;     // TLS 1.2
-                var rq = (HttpWebRequest)WebRequest.Create(TokenUrl);
+                rq = (HttpWebRequest)WebRequest.Create(TokenUrl);
                 if (rq.RequestUri.Host != "discord.com" || rq.RequestUri.Scheme != "https") return null;
                 rq.Method = "POST";
                 rq.ContentType = "application/x-www-form-urlencoded";
                 rq.UserAgent = "BetterNotifications";
-                rq.Timeout = 15000;
+                // The timeout of a request only covers the synchronous calls, so the whole exchange is cut off from outside
+                var work = Exchange(rq, body);
+                using (ct.Register(rq.Abort))
+                {
+                    var done = await Task.WhenAny(work, Task.Delay(15000)).ConfigureAwait(false);
+                    if (done != work) { rq.Abort(); Log.Write("Discord sign-in step timed out."); return null; }
+                    return work.Result;
+                }
+            }
+            catch (Exception ex) { Log.Write("Discord sign-in step failed: " + ex.GetType().Name); return null; }
+        }
+
+        static async Task<string> Exchange(HttpWebRequest rq, string body)
+        {
+            try
+            {
                 var bytes = Encoding.ASCII.GetBytes(body);
                 using (var s = await rq.GetRequestStreamAsync().ConfigureAwait(false)) await s.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
                 using (var rs = (HttpWebResponse)await rq.GetResponseAsync().ConfigureAwait(false))
@@ -328,8 +355,20 @@ namespace BetterNotifications
     /// <summary>Tokens and the optional secret, encrypted for this Windows account and kept in a file of their own (never in the settings).</summary>
     sealed class DiscordVault
     {
-        public string ClientId = "", Access = "", Refresh = "", Secret = "";
+        public string ClientId = "", Access = "", Refresh = "", Secret = "", SecretFor = "";      // the secret only counts for the application id it was typed for
         public DateTime Expires = DateTime.MinValue;       // UTC
+
+        /// <summary>One thread at a time reads or writes the file, so a refresh and a sign-out cannot undo each other.</summary>
+        public static readonly object Gate = new object();
+
+        /// <summary>The secret that belongs to this application, or "".</summary>
+        public string SecretOf(string clientId) { return SecretFor == clientId ? Secret : ""; }
+
+        /// <summary>Reads, lets change() work on the contents and writes them back, all under the lock.</summary>
+        public static void Update(string path, Action<DiscordVault> change)
+        {
+            lock (Gate) { var v = Load(path); change(v); v.Save(path); }
+        }
 
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BetterNotifications Discord 1");
 
@@ -339,13 +378,15 @@ namespace BetterNotifications
         {
             try
             {
-                if (!File.Exists(path)) return new DiscordVault();
-                var plain = ProtectedData.Unprotect(File.ReadAllBytes(path), Entropy, DataProtectionScope.CurrentUser);
+                lock (Gate) { if (!File.Exists(path)) return new DiscordVault(); }
+                byte[] raw;
+                lock (Gate) raw = File.ReadAllBytes(path);
+                var plain = ProtectedData.Unprotect(raw, Entropy, DataProtectionScope.CurrentUser);
                 var d = Json.Parse(Encoding.UTF8.GetString(plain));
                 long ticks;
                 return new DiscordVault
                 {
-                    ClientId = Json.Str(d, "client") ?? "", Access = Json.Str(d, "access") ?? "", Refresh = Json.Str(d, "refresh") ?? "", Secret = Json.Str(d, "secret") ?? "",
+                    ClientId = Json.Str(d, "client") ?? "", Access = Json.Str(d, "access") ?? "", Refresh = Json.Str(d, "refresh") ?? "", Secret = Json.Str(d, "secret") ?? "", SecretFor = Json.Str(d, "secretfor") ?? "",
                     Expires = long.TryParse(Json.Str(d, "expires"), out ticks) ? new DateTime(ticks, DateTimeKind.Utc) : DateTime.MinValue,
                 };
             }
@@ -356,16 +397,20 @@ namespace BetterNotifications
         {
             try
             {
-                var d = new Dictionary<string, object> { { "client", ClientId }, { "access", Access }, { "refresh", Refresh }, { "secret", Secret }, { "expires", Expires.Ticks.ToString() } };
+                var d = new Dictionary<string, object> { { "client", ClientId }, { "access", Access }, { "refresh", Refresh }, { "secret", Secret }, { "secretfor", SecretFor }, { "expires", Expires.Ticks.ToString() } };
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
                 string tmp = path + ".tmp";
-                File.WriteAllBytes(tmp, ProtectedData.Protect(Encoding.UTF8.GetBytes(Json.Write(d)), Entropy, DataProtectionScope.CurrentUser));
-                if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                var sealedBytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(Json.Write(d)), Entropy, DataProtectionScope.CurrentUser);
+                lock (Gate)
+                {
+                    File.WriteAllBytes(tmp, sealedBytes);
+                    if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+                }
             }
             catch (Exception ex) { Log.Write("Discord sign-in file could not be saved: " + ex.GetType().Name); }
         }
 
-        public static void Delete(string path) { try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { } }
+        public static void Delete(string path) { try { lock (Gate) { if (File.Exists(path)) File.Delete(path); } } catch (Exception) { } }
     }
 
     enum DiscordStatus { Off, NoSetup, Waiting, Connecting, SignIn, Ready, Denied }
@@ -380,8 +425,9 @@ namespace BetterNotifications
     {
         public DiscordStatus Status;
         public bool InVoice, Muted, Deafened, Streaming;
+        public bool ShareKnown;                 // Discord accepted the request to tell us about sharing; without that we do not know whether a stream runs
         public string Channel = "", StreamName = "";
-        public int StreamPid;
+        public int StreamPid;                   // 0 while it is not known which program is shared, so it cannot be stopped from here
         public DiscordSound[] Sounds = new DiscordSound[0];
         public DiscordState Copy() { return (DiscordState)MemberwiseClone(); }
     }
@@ -389,14 +435,16 @@ namespace BetterNotifications
     /// <summary>
     /// Mute, deafen, soundboard and screen sharing of the Discord app, over its local connection. It signs in only when
     /// the user asks, and after that reconnects quietly, with longer and longer waits while Discord is not there.
+    /// Everything that is slow (files, encryption, writing to the pipe, the web) runs off the UI thread.
     /// </summary>
     sealed class DiscordLink : IDisposable
     {
         const int FirstWait = 4000, LongestWait = 60000;
+        // Everything the island uses, asked for in one go; "rpc" alone for the application's owner is the fallback
         static readonly string[][] ScopeSets =
         {
-            new[] { "rpc" },
             new[] { "rpc", "rpc.voice.read", "rpc.voice.write", "rpc.screenshare.read", "rpc.screenshare.write" },
+            new[] { "rpc" },
         };
 
         readonly Action<Action> post;
@@ -404,10 +452,11 @@ namespace BetterNotifications
         readonly object gate = new object();
         DiscordState state = new DiscordState();
         string clientId = "";
-        int generation;
-        bool signInAsked;
+        int generation, sharePid;
+        volatile bool signInAsked, secretSaved;
         TaskCompletionSource<bool> wake = new TaskCompletionSource<bool>();
         DiscordPipe pipe;
+        CancellationTokenSource cancel = new CancellationTokenSource();
 
         public event Action Changed;      // on the UI thread
 
@@ -418,16 +467,20 @@ namespace BetterNotifications
         }
 
         public DiscordState State { get { lock (gate) return state.Copy(); } }
-        public bool HasSecret { get { return DiscordVault.Load(vaultPath).Secret.Length > 0; } }
+        /// <summary>A secret is saved for the application in use. Worked out in the background, so the UI never waits for the file.</summary>
+        public bool HasSecret { get { return secretSaved; } }
 
         public static bool ValidId(string id) { return !string.IsNullOrEmpty(id) && id.Length >= 15 && id.Length <= 22 && id.Trim().Length == id.Length && IsDigits(id); }
         static bool IsDigits(string s) { foreach (char c in s) if (c < '0' || c > '9') return false; return true; }
 
-        void Update(Action<DiscordState> change)
+        /// <param name="gen">the connection this belongs to; a connection that has been replaced or switched off changes nothing (-1: whoever calls is in charge)</param>
+        void Set(int gen, Action<DiscordState> change)
         {
-            lock (gate) change(state);
+            lock (gate) { if (gen >= 0 && gen != generation) return; change(state); }
             post(delegate { var h = Changed; if (h != null) h(); });
         }
+
+        static void Work(Action a) { ThreadPool.QueueUserWorkItem(delegate { try { a(); } catch (Exception ex) { Log.Write("Discord background work failed: " + ex.GetType().Name); } }); }
 
         // ------------------------------------------------------------------ switching on and off
 
@@ -438,23 +491,46 @@ namespace BetterNotifications
             if (on && ValidId(id) && id == clientId && generation > 0 && state.Status != DiscordStatus.Off && state.Status != DiscordStatus.NoSetup) return;
             Stop();
             clientId = id;
-            if (!on) { Update(s => s.Status = DiscordStatus.Off); return; }
-            if (!ValidId(id)) { Update(s => s.Status = DiscordStatus.NoSetup); return; }
-            Update(s => s.Status = DiscordStatus.Waiting);
-            Loop(++generation);
+            if (!on) { Set(-1, s => s.Status = DiscordStatus.Off); return; }
+            if (!ValidId(id)) { Set(-1, s => s.Status = DiscordStatus.NoSetup); return; }
+            Set(-1, s => s.Status = DiscordStatus.Waiting);
+            int gen = ++generation;
+            var token = cancel.Token;
+            Work(() => { Tidy(id); Loop(gen, token); });
         }
+
+        /// <summary>What was saved for another application is of no use for this one, and is not kept.</summary>
+        void Tidy(string id)
+        {
+            lock (DiscordVault.Gate)
+            {
+                var v = DiscordVault.Load(vaultPath);
+                if (v.ClientId.Length == 0 && v.Secret.Length == 0) { SecretFlag(id); return; }
+                bool changed = false;
+                if (v.ClientId != id && (v.Access.Length > 0 || v.Refresh.Length > 0)) { v.Access = v.Refresh = ""; v.ClientId = id; changed = true; }
+                if (v.SecretFor != id && v.Secret.Length > 0) { v.Secret = v.SecretFor = ""; changed = true; }
+                if (changed) v.Save(vaultPath);
+                secretSaved = v.SecretOf(id).Length > 0;
+            }
+            post(delegate { var h = Changed; if (h != null) h(); });
+        }
+
+        void SecretFlag(string id) { secretSaved = false; post(delegate { var h = Changed; if (h != null) h(); }); }
 
         void Stop()
         {
-            generation++;
+            lock (gate) generation++;
+            var old = cancel; cancel = new CancellationTokenSource();
+            old.Cancel();                       // ends the waits of a connection that is no longer wanted
             var p = pipe; pipe = null;
             if (p != null) p.Dispose();
             var w = wake; wake = new TaskCompletionSource<bool>(); w.TrySetResult(true);
-            signInAsked = false;
-            Update(s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = false; s.Channel = s.StreamName = ""; s.StreamPid = 0; });
+            signInAsked = false; sharePid = 0;
+            Set(-1, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = false; s.Channel = s.StreamName = ""; s.StreamPid = 0; });
         }
 
-        public void Dispose() { Changed = null; Stop(); }
+        public void Dispose() { Changed = null; Stop(); old_dispose(); }
+        void old_dispose() { cancel.Dispose(); }
 
         /// <summary>The user pressed Connect: the next connection asks Discord for permission.</summary>
         public void SignIn()
@@ -466,67 +542,83 @@ namespace BetterNotifications
 
         public void SignOut()
         {
-            DiscordVault.Delete(vaultPath);
             string id = clientId;
             bool was = state.Status != DiscordStatus.Off && state.Status != DiscordStatus.NoSetup;
             Stop();
             clientId = "";
-            if (was) Configure(true, id);
+            secretSaved = false;
+            Work(() =>
+            {
+                DiscordVault.Delete(vaultPath);
+                if (was) post(() => Configure(true, id));
+            });
         }
 
         public void SetSecret(string secret)
         {
-            var v = DiscordVault.Load(vaultPath);
-            v.Secret = (secret ?? "").Trim();
-            v.Save(vaultPath);
+            string id = clientId, s = (secret ?? "").Trim();
+            Work(() =>
+            {
+                DiscordVault.Update(vaultPath, v => { v.Secret = s; v.SecretFor = s.Length > 0 ? id : ""; });
+                secretSaved = s.Length > 0;
+                post(delegate { var h = Changed; if (h != null) h(); });
+            });
         }
 
         // ------------------------------------------------------------------ the connection
 
-        async void Loop(int gen)
+        async void Loop(int gen, CancellationToken ct)
         {
             int wait = FirstWait;
             while (gen == generation)
             {
                 bool wasReady = false;
-                try { wasReady = await Session(gen).ConfigureAwait(false); }
+                try { wasReady = await Session(gen, ct).ConfigureAwait(false); }
                 catch (Exception ex) { Log.Write("Discord connection failed: " + ex.GetType().Name); }
                 if (gen != generation) return;
                 if (!wasReady) signInAsked = false;      // Discord was not there: do not pop up a request when it starts later
-                if (state.Status != DiscordStatus.Denied) Update(s => s.Status = DiscordStatus.Waiting);
+                if (state.Status != DiscordStatus.Denied) Set(gen, s => s.Status = DiscordStatus.Waiting);
                 var w = wake;
-                if (!signInAsked) await Task.WhenAny(w.Task, Task.Delay(wait)).ConfigureAwait(false);
+                if (!signInAsked) await Task.WhenAny(w.Task, Task.Delay(wait, ct)).ConfigureAwait(false);
                 wait = wasReady ? FirstWait : Math.Min(wait * 2, LongestWait);
             }
         }
 
         /// <returns>true if the connection was up and working until it ended</returns>
-        async Task<bool> Session(int gen)
+        async Task<bool> Session(int gen, CancellationToken ct)
         {
             var closed = new TaskCompletionSource<bool>();
-            var p = await DiscordPipe.Open(prefix, clientId, d => { d.Closed += () => closed.TrySetResult(true); d.Event += OnEvent; return true; }).ConfigureAwait(false);
+            var p = await DiscordPipe.Open(prefix, clientId, d =>
+            {
+                d.Closed += () => closed.TrySetResult(true);
+                d.Event += (evt, data) => OnEvent(gen, evt, data);
+                return true;
+            }).ConfigureAwait(false);
             if (p == null)
             {
-                if (DiscordPipe.LastRefusal.Length > 0) Update(s => s.Status = DiscordStatus.Denied);
+                if (DiscordPipe.LastRefusal.Length > 0) Set(gen, s => s.Status = DiscordStatus.Denied);
                 return false;
             }
             if (gen != generation) { p.Dispose(); return false; }
             pipe = p;
-            Update(s => s.Status = DiscordStatus.Connecting);
-            try
+            using (ct.Register(() => closed.TrySetResult(true)))
             {
-                if (!await SignInWith(p, gen, closed).ConfigureAwait(false)) return false;
-                signInAsked = false;
-                await Prepare(p).ConfigureAwait(false);
-                Update(s => s.Status = DiscordStatus.Ready);
-                await closed.Task.ConfigureAwait(false);
-                return true;
-            }
-            finally
-            {
-                p.Dispose();
-                if (ReferenceEquals(pipe, p)) pipe = null;
-                if (gen == generation) Update(s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = false; s.Channel = s.StreamName = ""; s.StreamPid = 0; });
+                Set(gen, s => s.Status = DiscordStatus.Connecting);
+                try
+                {
+                    if (!await SignInWith(p, gen, closed, ct).ConfigureAwait(false) || gen != generation) return false;
+                    signInAsked = false;
+                    await Prepare(p, gen).ConfigureAwait(false);
+                    Set(gen, s => s.Status = DiscordStatus.Ready);
+                    await closed.Task.ConfigureAwait(false);
+                    return gen == generation;
+                }
+                finally
+                {
+                    p.Dispose();
+                    if (ReferenceEquals(pipe, p)) pipe = null;
+                    Set(gen, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = false; s.Channel = s.StreamName = ""; s.StreamPid = 0; });
+                }
             }
         }
 
@@ -537,14 +629,15 @@ namespace BetterNotifications
         }
 
         /// <summary>Signs in with what is stored; asks Discord only if the user pressed Connect.</summary>
-        async Task<bool> SignInWith(DiscordPipe p, int gen, TaskCompletionSource<bool> closed)
+        async Task<bool> SignInWith(DiscordPipe p, int gen, TaskCompletionSource<bool> closed, CancellationToken ct)
         {
             var v = DiscordVault.Load(vaultPath);
             if (v.ClientId == clientId && v.Access.Length > 0)
             {
-                if (v.Expires < DateTime.UtcNow.AddMinutes(5) && v.Refresh.Length > 0) await Renew(v).ConfigureAwait(false);
+                if (v.Expires < DateTime.UtcNow.AddMinutes(5) && v.Refresh.Length > 0) await Renew(v, gen, ct).ConfigureAwait(false);
+                if (gen != generation) return false;
                 if (v.Access.Length > 0 && await Authenticate(p, v.Access).ConfigureAwait(false)) return true;
-                if (v.Refresh.Length > 0 && await Renew(v).ConfigureAwait(false) && await Authenticate(p, v.Access).ConfigureAwait(false)) return true;
+                if (gen == generation && v.Refresh.Length > 0 && await Renew(v, gen, ct).ConfigureAwait(false) && await Authenticate(p, v.Access).ConfigureAwait(false)) return true;
             }
             while (gen == generation && !p.IsClosed)
             {
@@ -552,27 +645,37 @@ namespace BetterNotifications
                 if (signInAsked)
                 {
                     signInAsked = false;
-                    Update(s => s.Status = DiscordStatus.Connecting);
-                    if (await Ask(p).ConfigureAwait(false)) return true;
-                    Update(s => s.Status = DiscordStatus.Denied);
+                    Set(gen, s => s.Status = DiscordStatus.Connecting);
+                    if (await Ask(p, gen, ct).ConfigureAwait(false)) return true;
+                    Set(gen, s => s.Status = DiscordStatus.Denied);
                 }
-                else Update(s => { if (s.Status != DiscordStatus.Denied) s.Status = DiscordStatus.SignIn; });
+                else Set(gen, s => { if (s.Status != DiscordStatus.Denied) s.Status = DiscordStatus.SignIn; });
                 if (!signInAsked) await Task.WhenAny(w.Task, closed.Task).ConfigureAwait(false);
             }
             return false;
         }
 
-        async Task<bool> Renew(DiscordVault v)
+        /// <summary>Keeps the new tokens, unless this connection has been replaced in the meantime.</summary>
+        void Keep(DiscordVault v, int gen)
         {
-            string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(clientId, v.Refresh, v.Secret)).ConfigureAwait(false);
+            lock (DiscordVault.Gate)
+            {
+                if (gen != generation) return;
+                DiscordVault.Update(vaultPath, s => { s.ClientId = clientId; s.Access = v.Access; s.Refresh = v.Refresh; s.Expires = v.Expires; });
+            }
+        }
+
+        async Task<bool> Renew(DiscordVault v, int gen, CancellationToken ct)
+        {
+            string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(clientId, v.Refresh, v.SecretOf(clientId)), ct).ConfigureAwait(false);
+            if (gen != generation) return false;
             if (text == null || !DiscordAuth.ReadTokens(text, v, DateTime.UtcNow)) { v.Access = ""; return false; }
-            v.ClientId = clientId;
-            v.Save(vaultPath);
+            Keep(v, gen);
             return true;
         }
 
         /// <summary>Discord shows its own permission window; the code that comes out is traded for tokens at discord.com.</summary>
-        async Task<bool> Ask(DiscordPipe p)
+        async Task<bool> Ask(DiscordPipe p, int gen, CancellationToken ct)
         {
             var v = DiscordVault.Load(vaultPath);
             foreach (var scopes in ScopeSets)
@@ -583,75 +686,88 @@ namespace BetterNotifications
                     { "client_id", clientId }, { "scopes", scopes }, { "code_challenge", DiscordAuth.Challenge(verifier) }, { "code_challenge_method", "S256" },
                 };
                 var r = await p.Call("AUTHORIZE", args, null, 120000).ConfigureAwait(false);
+                if (gen != generation) return false;
                 if (!r.Ok) { Log.Write("Discord did not authorize: " + r.Code); if (r.Code == 5000 || r.Code == 4009) return false; continue; }
                 string code = Json.Str(r.Data, "code");
                 if (string.IsNullOrEmpty(code)) return false;
-                string text = await DiscordAuth.Post(DiscordAuth.ExchangeBody(clientId, code, verifier, v.Secret)).ConfigureAwait(false);
-                if (text == null || !DiscordAuth.ReadTokens(text, v, DateTime.UtcNow)) return false;
-                v.ClientId = clientId;
-                v.Save(vaultPath);
+                string text = await DiscordAuth.Post(DiscordAuth.ExchangeBody(clientId, code, verifier, v.SecretOf(clientId)), ct).ConfigureAwait(false);
+                if (gen != generation || text == null || !DiscordAuth.ReadTokens(text, v, DateTime.UtcNow)) return false;
+                Keep(v, gen);
                 return await Authenticate(p, v.Access).ConfigureAwait(false);
             }
             return false;
         }
 
         /// <summary>Listens for changes and reads what is true now.</summary>
-        async Task Prepare(DiscordPipe p)
+        async Task Prepare(DiscordPipe p, int gen)
         {
+            bool share = false;
             foreach (var evt in new[] { "VOICE_SETTINGS_UPDATE", "VOICE_CHANNEL_SELECT", "SCREENSHARE_STATE_UPDATE" })
-                await p.Call("SUBSCRIBE", null, evt, 4000).ConfigureAwait(false);
+            {
+                var r = await p.Call("SUBSCRIBE", null, evt, 4000).ConfigureAwait(false);
+                if (!r.Ok) Log.Write("Discord would not tell us about " + evt + ": " + r.Code);
+                if (evt == "SCREENSHARE_STATE_UPDATE") share = r.Ok;
+            }
+            Set(gen, s => s.ShareKnown = share);
             var vs = await p.Call("GET_VOICE_SETTINGS", null).ConfigureAwait(false);
-            if (vs.Ok) ReadVoice(vs.Data);
-            await ReadChannel(p).ConfigureAwait(false);
+            if (vs.Ok) ReadVoice(gen, vs.Data);
+            await ReadChannel(p, gen).ConfigureAwait(false);
         }
 
-        void ReadVoice(object data)
+        void ReadVoice(int gen, object data)
         {
             if (data == null) return;
             bool mute = Json.Flag(data, false, "mute"), deaf = Json.Flag(data, false, "deaf");
-            Update(s => { s.Muted = mute; s.Deafened = deaf; });
+            Set(gen, s => { s.Muted = mute; s.Deafened = deaf; });
         }
 
-        async Task ReadChannel(DiscordPipe p)
+        async Task ReadChannel(DiscordPipe p, int gen)
         {
             var c = await p.Call("GET_SELECTED_VOICE_CHANNEL", null).ConfigureAwait(false);
             if (!c.Ok) return;
             string name = c.Data == null ? null : (Json.Str(c.Data, "name") ?? "");
-            Update(s => { s.InVoice = name != null; s.Channel = name ?? ""; if (name == null) { s.Streaming = false; s.StreamName = ""; s.StreamPid = 0; } });
+            Set(gen, s => { s.InVoice = name != null; s.Channel = name ?? ""; if (name == null) { s.Streaming = false; s.StreamName = ""; s.StreamPid = 0; } });
         }
 
-        void OnEvent(string evt, object data)
+        void OnEvent(int gen, string evt, object data)
         {
             switch (evt)
             {
-                case "VOICE_SETTINGS_UPDATE": ReadVoice(data); break;
+                case "VOICE_SETTINGS_UPDATE": ReadVoice(gen, data); break;
                 case "VOICE_CHANNEL_SELECT":
                     var p = pipe;
-                    if (Json.Str(data, "channel_id") == null) Update(s => { s.InVoice = false; s.Channel = ""; s.Streaming = false; s.StreamName = ""; s.StreamPid = 0; });
-                    else if (p != null) { var ignored = ReadChannel(p); }
+                    if (Json.Str(data, "channel_id") == null) Set(gen, s => { s.InVoice = false; s.Channel = ""; s.Streaming = false; s.StreamName = ""; s.StreamPid = 0; });
+                    else if (p != null) { var ignored = ReadChannel(p, gen); }
                     break;
                 case "SCREENSHARE_STATE_UPDATE":
                     bool on = Json.Flag(data, false, "active");
                     int pid = Json.Int(data, 0, "pid");
                     string app = Json.Str(data, "application", "name") ?? "";
-                    Update(s => { s.Streaming = on; s.StreamPid = on ? pid : 0; s.StreamName = on ? app : ""; });
+                    if (on && pid <= 0) pid = sharePid;       // Discord did not say which program: the one we started, if we did
+                    if (!on) sharePid = 0;
+                    Set(gen, s => { s.Streaming = on; s.StreamPid = on ? pid : 0; s.StreamName = on ? app : ""; });
                     break;
             }
         }
 
         // ------------------------------------------------------------------ what the island can ask for
 
-        async void Command(string cmd, object args, bool voiceSettings)
+        /// <summary>Writing to the pipe can wait, so it is never done on the UI thread.</summary>
+        void Command(string cmd, object args, bool voiceSettings)
         {
             var p = pipe;
+            int gen = generation;
             if (p == null || state.Status != DiscordStatus.Ready) return;
-            try
+            Task.Run(async () =>
             {
-                var r = await p.Call(cmd, args).ConfigureAwait(false);
-                if (!r.Ok) Log.Write("Discord refused " + cmd + ": " + r.Code);
-                else if (voiceSettings) ReadVoice(r.Data);
-            }
-            catch (Exception ex) { Log.Write("Discord command failed: " + ex.GetType().Name); }
+                try
+                {
+                    var r = await p.Call(cmd, args).ConfigureAwait(false);
+                    if (!r.Ok) Log.Write("Discord refused " + cmd + ": " + r.Code);
+                    else if (voiceSettings) ReadVoice(gen, r.Data);
+                }
+                catch (Exception ex) { Log.Write("Discord command failed: " + ex.GetType().Name); }
+            });
         }
 
         public void SetMuted(bool mute) { Command("SET_VOICE_SETTINGS", new Dictionary<string, object> { { "mute", mute } }, true); }
@@ -662,10 +778,22 @@ namespace BetterNotifications
             Command("PLAY_SOUNDBOARD_SOUND", new Dictionary<string, object> { { "guild_id", s.Guild }, { "sound_id", s.Id } }, false);
         }
 
-        /// <summary>Starts sharing the windows of this program, or stops sharing if it is running.</summary>
-        public void ToggleShare(int pid)
+        /// <summary>Starts sharing the windows of this program. Without a program Discord would show its own picker, so that is never asked.</summary>
+        public void StartShare(int pid)
         {
-            Command("TOGGLE_SCREENSHARE", pid > 0 ? new Dictionary<string, object> { { "pid", pid } } : null, false);
+            if (pid <= 0) return;
+            sharePid = pid;
+            Command("TOGGLE_SCREENSHARE", new Dictionary<string, object> { { "pid", pid } }, false);
+        }
+
+        /// <summary>Stops the share of the program we know about. Nothing is sent when it is not known, because Discord would only open its picker.</summary>
+        /// <returns>false if it cannot be stopped from here</returns>
+        public bool StopShare()
+        {
+            int pid = state.StreamPid > 0 ? state.StreamPid : sharePid;
+            if (pid <= 0) return false;
+            Command("TOGGLE_SCREENSHARE", new Dictionary<string, object> { { "pid", pid } }, false);
+            return true;
         }
 
         public static DiscordSound[] ReadSounds(object data)
@@ -681,16 +809,20 @@ namespace BetterNotifications
             return list.ToArray();
         }
 
-        public async void LoadSounds()
+        public void LoadSounds()
         {
             var p = pipe;
+            int gen = generation;
             if (p == null || state.Status != DiscordStatus.Ready) return;
-            try
+            Task.Run(async () =>
             {
-                var r = await p.Call("GET_SOUNDBOARD_SOUNDS", null).ConfigureAwait(false);
-                if (r.Ok) { var sounds = ReadSounds(r.Data); Update(s => s.Sounds = sounds); }
-            }
-            catch (Exception ex) { Log.Write("Soundboard could not be read: " + ex.GetType().Name); }
+                try
+                {
+                    var r = await p.Call("GET_SOUNDBOARD_SOUNDS", null).ConfigureAwait(false);
+                    if (r.Ok) { var sounds = ReadSounds(r.Data); Set(gen, s => s.Sounds = sounds); }
+                }
+                catch (Exception ex) { Log.Write("Soundboard could not be read: " + ex.GetType().Name); }
+            });
         }
     }
 }

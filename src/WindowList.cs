@@ -10,6 +10,9 @@ namespace BetterNotifications
     {
         public int Pid;
         public string Title = "", Path = "";
+        public int Count = 1;               // windows of this program: Discord may pick any of them
+        public DateTime Started;            // of the process, so a pid that was reused by another program is noticed
+        public string Program { get { return Path.Length == 0 ? "" : System.IO.Path.GetFileNameWithoutExtension(Path); } }
     }
 
     /// <summary>The program windows that are open, for picking what to share on Discord.</summary>
@@ -34,11 +37,10 @@ namespace BetterNotifications
         public static List<ShareWindow> Open(int max)
         {
             var list = new List<ShareWindow>();
-            var seen = new HashSet<uint>();
+            var seen = new Dictionary<uint, ShareWindow>();
             uint mine = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
             EnumWindows(delegate(IntPtr h, IntPtr p)
             {
-                if (list.Count >= max) return false;
                 const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, GW_OWNER = 4, DWMWA_CLOAKED = 14;
                 if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || (GetWindowLong(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
                 int cloaked;
@@ -50,11 +52,29 @@ namespace BetterNotifications
                 if (Array.IndexOf(Skip, cls.ToString()) >= 0) return true;
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
-                if (pid == mine || !seen.Add(pid)) return true;
-                list.Add(new ShareWindow { Pid = (int)pid, Title = title.ToString().Trim(), Path = PathOf(pid) });
+                if (pid == mine) return true;
+                ShareWindow known;
+                if (seen.TryGetValue(pid, out known)) { known.Count++; return true; }
+                var w = new ShareWindow { Pid = (int)pid, Title = title.ToString().Trim(), Path = PathOf(pid), Started = StartOf((int)pid) };
+                seen[pid] = w;
+                list.Add(w);
                 return true;
             }, IntPtr.Zero);
+            if (list.Count > max) list.RemoveRange(max, list.Count - max);
             return list;
+        }
+
+        static DateTime StartOf(int pid)
+        {
+            try { using (var p = System.Diagnostics.Process.GetProcessById(pid)) return p.StartTime; } catch (Exception) { return DateTime.MinValue; }
+        }
+
+        /// <summary>Just before sharing: is this still the same program, with a window to show?</summary>
+        public static bool StillThere(ShareWindow w)
+        {
+            if (w.Started == DateTime.MinValue || StartOf(w.Pid) != w.Started) return false;
+            foreach (var o in Open(500)) if (o.Pid == w.Pid) return true;
+            return false;
         }
 
         static string PathOf(uint pid)
@@ -76,7 +96,11 @@ namespace BetterNotifications
             try
             {
                 if (path.Length == 0) return null;
-                using (var i = Icon.ExtractAssociatedIcon(path)) return i == null ? null : new Bitmap(i.ToBitmap(), 16, 16);
+                using (var i = Icon.ExtractAssociatedIcon(path))
+                {
+                    if (i == null) return null;
+                    using (var big = i.ToBitmap()) return new Bitmap(big, 16, 16);
+                }
             }
             catch (Exception) { return null; }
         }

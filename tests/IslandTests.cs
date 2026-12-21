@@ -211,6 +211,11 @@ namespace BetterNotifications
             try
             {
                 Eq("", DiscordVault.Load(path).Access, "nothing stored yet");
+                Eq("", new DiscordVault { Secret = "s", SecretFor = "1" }.SecretOf("2"), "a secret does not follow to another application");
+                Eq("s", new DiscordVault { Secret = "s", SecretFor = "1" }.SecretOf("1"), "but works for its own");
+                DiscordVault.Update(path, v => { v.Secret = "x"; v.SecretFor = "1"; });
+                Eq("1", DiscordVault.Load(path).SecretFor, "the application of a secret is kept");
+                DiscordVault.Delete(path);
                 new DiscordVault { ClientId = "111", Access = "tok-A-123", Refresh = "tok-R-456", Secret = "sec-S-789", Expires = new DateTime(2031, 5, 5, 0, 0, 0, DateTimeKind.Utc) }.Save(path);
                 var back = DiscordVault.Load(path);
                 Eq("111 tok-A-123 tok-R-456 sec-S-789 " + new DateTime(2031, 5, 5, 0, 0, 0, DateTimeKind.Utc).Ticks, back.ClientId + " " + back.Access + " " + back.Refresh + " " + back.Secret + " " + back.Expires.Ticks, "tokens and secret survive");
@@ -273,7 +278,7 @@ namespace BetterNotifications
 
         static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false)
         {
-            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, AppVolume = true, Discord = discord, InVoice = voice, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
         }
 
         static void IslandPlaces()
@@ -349,7 +354,17 @@ namespace BetterNotifications
             Eq("True True True True", string.Join(" ", new[] { Kind.Mic, Kind.Deaf, Kind.Sounds, Kind.Share }.Select(x => d.Find(x).Enabled.ToString())), "in a voice channel everything works");
             var out_ = IslandLayout.Expanded(View(IslandPage.Discord, voice: false), 1f);
             Eq("True True False False", string.Join(" ", new[] { Kind.Mic, Kind.Deaf, Kind.Sounds, Kind.Share }.Select(x => out_.Find(x).Enabled.ToString())), "outside a voice channel, soundboard and sharing are off");
-            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, voice: false, streaming: true), 1f).Find(Kind.Share).Enabled, "a stream can always be stopped");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, voice: false, streaming: true), 1f).Find(Kind.Share).Enabled, "a stream can be stopped when we know which program it is");
+            var unknownStream = View(IslandPage.Discord, voice: true, streaming: true); unknownStream.StopKnown = false;
+            Eq(false, IslandLayout.Expanded(unknownStream, 1f).Find(Kind.Share).Enabled, "a stream we cannot name is not stopped by guessing");
+            var noScope = View(IslandPage.Discord); noScope.ShareOk = false;
+            Eq(false, IslandLayout.Expanded(noScope, 1f).Find(Kind.Share).Enabled, "sharing is off while Discord does not tell us about it");
+            Eq(true, IslandLayout.Expanded(noScope, 1f).Find(Kind.Sounds).Enabled, "the soundboard does not depend on that");
+            var tight = IslandLayout.Expanded(View(IslandPage.Media), 1f);
+            Eq(true, tight.Find(Kind.Play).Rect.Top - tight.Find(Kind.Artist).Rect.Bottom >= 2 && tight.Find(Kind.VolApp).Rect.Top - tight.Find(Kind.Play).Rect.Bottom >= 2, "the keys have room above and below");
+            Eq(150, tight.Find(Kind.Play).Rect.X + tight.Find(Kind.Play).Rect.Width / 2, "and sit in the middle of the island");
+            Eq(true, IslandForm.IsPlainMaximized(true, 0xC00000 | 0x10000000) && !IslandForm.IsPlainMaximized(true, unchecked((int)0x90000000)) && !IslandForm.IsPlainMaximized(false, 0xC00000), "a maximized window with a title bar is not a game; one without is");
+            Eq(true, IslandForm.MatterMove(0, new IntPtr(5), new IntPtr(5)) && !IslandForm.MatterMove(0, new IntPtr(5), new IntPtr(6)) && !IslandForm.MatterMove(-4, new IntPtr(5), new IntPtr(5)) && !IslandForm.MatterMove(0, IntPtr.Zero, IntPtr.Zero), "only the move of the window in front counts");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.Setup) != null, "not set up: a button to the settings");
             Eq(null, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.Mic), "not set up: no controls");
             Eq(null, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.Waiting), 1f).Find(Kind.Setup), "Discord not running: nothing to set up");
@@ -489,15 +504,27 @@ namespace BetterNotifications
                     Eq(true, Until(() => server.Saw("PLAY_SOUNDBOARD_SOUND"), 4000), "a sound is played");
                     Eq("0 9", Json.Str(server.ArgsOf("PLAY_SOUNDBOARD_SOUND"), "guild_id") + " " + Json.Str(server.ArgsOf("PLAY_SOUNDBOARD_SOUND"), "sound_id"), "with its guild and id");
 
-                    link.ToggleShare(4321);
+                    Eq(true, link.State.ShareKnown, "Discord accepted the request to tell us about sharing");
+                    link.StartShare(4321);
                     Eq(true, Until(() => server.Saw("TOGGLE_SCREENSHARE"), 4000), "sharing a window is asked for");
                     Eq("4321", Json.Str(server.ArgsOf("TOGGLE_SCREENSHARE"), "pid"), "by program, so Discord does not show its own picker");
                     Eq(false, link.State.Streaming, "the island does not claim a stream that Discord has not confirmed");
                     server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", true, "pid", 4321, "application", Dict("name", "Game")));
                     Eq(true, Until(() => link.State.Streaming, 4000), "a stream that started shows up");
                     Eq("4321 Game", link.State.StreamPid + " " + link.State.StreamName, "with what is shared");
+                    Eq(true, link.StopShare(), "a share we know can be stopped");
+                    Eq(true, Until(() => { lock (server.Commands) return server.Commands.Count(c => c == "TOGGLE_SCREENSHARE") == 2; }, 4000), "by sending its program again");
                     server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", false, "pid", null, "application", null));
                     Eq(true, Until(() => !link.State.Streaming && link.State.StreamPid == 0, 4000), "and one that ended");
+                    Eq(false, link.StopShare(), "with nothing shared there is nothing to stop, and nothing is sent");
+                    link.StartShare(0);
+                    Thread.Sleep(200);
+                    lock (server.Commands) Eq(2, server.Commands.Count(c => c == "TOGGLE_SCREENSHARE"), "never asks for a share without a program: Discord would open its own picker");
+                    link.StartShare(88);
+                    server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", true, "pid", null, "application", null));
+                    Eq(true, Until(() => link.State.Streaming && link.State.StreamPid == 88, 4000), "no program named by Discord: the one we started");
+                    server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", false));
+                    Eq(true, Until(() => !link.State.Streaming, 4000), "ended again");
 
                     server.Ping();
                     Eq(true, Until(() => server.PongSeen, 4000), "pings are answered");
@@ -534,10 +561,10 @@ namespace BetterNotifications
                     lock (server.Commands)
                     {
                         var asks = Enumerable.Range(0, server.Commands.Count).Where(i => server.Commands[i] == "AUTHORIZE").ToList();
-                        Eq(2, asks.Count, "it tries the owner's scope first and then the single scopes");
+                        Eq(2, asks.Count, "it asks for all scopes first and then for the owner scope alone");
                         var a = server.Args[asks[0]]; var b = server.Args[asks[1]];
-                        Eq("rpc", string.Join(",", Json.List(a, "scopes").Select(x => Convert.ToString(x))), "first request: rpc");
-                        Eq(true, Json.List(b, "scopes").Select(x => Convert.ToString(x)).Contains("rpc.voice.write") && Json.List(b, "scopes").Select(x => Convert.ToString(x)).Contains("rpc.screenshare.write"), "second request: the single scopes");
+                        Eq(true, Json.List(a, "scopes").Select(x => Convert.ToString(x)).Contains("rpc.screenshare.read") && Json.List(a, "scopes").Select(x => Convert.ToString(x)).Contains("rpc.voice.write"), "first request: everything the island uses, including what sharing needs");
+                        Eq("rpc", string.Join(",", Json.List(b, "scopes").Select(x => Convert.ToString(x))), "second request: the owner scope alone");
                         Eq("S256 " + id, Json.Str(a, "code_challenge_method") + " " + Json.Str(a, "client_id"), "PKCE, and the user's own application");
                         Eq(43, (Json.Str(a, "code_challenge") ?? "").Length, "a code challenge is sent, no secret needed");
                         Eq(true, Json.Str(a, "code_challenge") != Json.Str(b, "code_challenge"), "each request has its own challenge");
@@ -568,7 +595,7 @@ namespace BetterNotifications
                 Eq(true, Until(() => link.State.Status == DiscordStatus.Waiting, 4000), "Discord not running: waiting, quietly");
                 link.Configure(false, "123456789012345678");
                 Eq(DiscordStatus.Off, link.State.Status, "switched off");
-                link.SetMuted(true); link.Play(new DiscordSound { Id = "1" }); link.ToggleShare(1); link.LoadSounds();
+                link.SetMuted(true); link.Play(new DiscordSound { Id = "1" }); link.StartShare(1); link.StopShare(); link.LoadSounds();
                 Eq(DiscordStatus.Off, link.State.Status, "commands without a connection do nothing");
                 link.SignIn();
                 Eq(DiscordStatus.Off, link.State.Status, "Connect while switched off does nothing");

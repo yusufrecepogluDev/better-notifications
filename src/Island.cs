@@ -94,8 +94,10 @@ namespace BetterNotifications
         int wantTick, recheckLeft;
         string lastKey = "";
 
-        readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 };
-        IntPtr hookForeground, hookMoved, hookMouse;
+        readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, moveTimer = new Timer { Interval = 250 }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 };
+        IntPtr hookForeground, hookMoved, hookLocation, hookMouse;
+        bool idle;                          // the session is locked or the computer sleeps: nothing is shown, nothing runs
+        int confirm = -1;                   // the program in the share list that was clicked once, and has several windows
         WinEventProc foregroundProc;
         MouseProc mouseProc;
 
@@ -118,6 +120,7 @@ namespace BetterNotifications
             anim.Tick += delegate { Frame(); };
             closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty) Collapse(); };
             volTimer.Tick += delegate { if (dragging != Kind.Empty) return; bool was = appOk; ReadVolumes(); if (was != appOk) Rebuild(); else Draw(); };
+            moveTimer.Tick += delegate { moveTimer.Stop(); CheckGame(); };
             recheck.Tick += delegate { CheckGame(); if (--recheckLeft <= 0) recheck.Stop(); };
             foregroundProc = OnForeground;
             mouseProc = OnMouseHook;
@@ -134,7 +137,7 @@ namespace BetterNotifications
             if (disposing)
             {
                 Disable();
-                anim.Dispose(); closeTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
+                anim.Dispose(); closeTimer.Dispose(); moveTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
                 media.Dispose(); Discord.Dispose();
                 DropVolumes();
                 CloseIcons();
@@ -169,7 +172,11 @@ namespace BetterNotifications
                 IntPtr id = SetWinEventHook(h, h, IntPtr.Zero, foregroundProc, 0, 0, 0);
                 if (h == 3) hookForeground = id; else hookMoved = id;
             }
+            HookLocation();
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnDisplay;
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreference;       // the taskbar moved or hides itself
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
+            Microsoft.Win32.SystemEvents.PowerModeChanged += OnPower;
             UpdateScreen();
             hiddenByGame = GameInFront();
             Decide();
@@ -183,8 +190,13 @@ namespace BetterNotifications
             if (hookForeground != IntPtr.Zero) UnhookWinEvent(hookForeground);
             if (hookMoved != IntPtr.Zero) UnhookWinEvent(hookMoved);
             hookForeground = hookMoved = IntPtr.Zero;
+            if (hookLocation != IntPtr.Zero) UnhookWinEvent(hookLocation);
+            hookLocation = IntPtr.Zero;
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnDisplay;
-            recheck.Stop();
+            Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnPreference;
+            Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
+            Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
+            recheck.Stop(); moveTimer.Stop();
             Decide();
         }
 
@@ -192,7 +204,7 @@ namespace BetterNotifications
 
         void Decide()
         {
-            bool want = enabled && cfg.Island != IslandMode.Off && !hiddenByGame;
+            bool want = enabled && cfg.Island != IslandMode.Off && !hiddenByGame && !idle;
             if (want && !shown) ShowIsland();
             else if (!want && shown) HideIsland();
         }
@@ -240,6 +252,26 @@ namespace BetterNotifications
             catch (Exception) { k = 1f; }
         }
 
+        void OnPreference(object sender, Microsoft.Win32.UserPreferenceChangedEventArgs e)
+        {
+            if (e.Category == Microsoft.Win32.UserPreferenceCategory.Desktop || e.Category == Microsoft.Win32.UserPreferenceCategory.General || e.Category == Microsoft.Win32.UserPreferenceCategory.Window) OnDisplay(sender, e);
+        }
+
+        void OnSession(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            bool away = e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock || e.Reason == Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect || e.Reason == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect;
+            bool back = e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock || e.Reason == Microsoft.Win32.SessionSwitchReason.ConsoleConnect || e.Reason == Microsoft.Win32.SessionSwitchReason.RemoteConnect;
+            if (away || back) post(delegate { SetIdle(away); });
+        }
+
+        void OnPower(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == Microsoft.Win32.PowerModes.Suspend) post(delegate { SetIdle(true); });
+            else if (e.Mode == Microsoft.Win32.PowerModes.Resume) post(delegate { SetIdle(false); });
+        }
+
+        void SetIdle(bool v) { if (idle == v) return; idle = v; if (!v) UpdateScreen(); Decide(); }
+
         void OnDisplay(object sender, EventArgs e)
         {
             post(delegate
@@ -260,12 +292,34 @@ namespace BetterNotifications
             if (Native.IsExclusiveFullscreen()) return true;
             if (!Native.IsFullscreenForeground()) return false;
             IntPtr fg = Native.GetForegroundWindow();
-            return fg != IntPtr.Zero && Screen.FromHandle(fg).Primary;
+            if (fg == IntPtr.Zero || !Screen.FromHandle(fg).Primary) return false;
+            return !IsPlainMaximized(IsZoomed(fg), (int)GetWindowLong(fg, -16));
+        }
+
+        /// <summary>A maximized window with a title bar is an ordinary window, even if the taskbar hides itself and it covers the whole screen.</summary>
+        public static bool IsPlainMaximized(bool zoomed, int style) { const int WS_CAPTION = 0xC00000; return zoomed && (style & WS_CAPTION) == WS_CAPTION; }
+
+        /// <summary>Whether a move or resize of this window can change what is fullscreen: only the window in front.</summary>
+        public static bool MatterMove(int idObject, IntPtr hwnd, IntPtr foreground) { return idObject == 0 && hwnd != IntPtr.Zero && hwnd == foreground; }
+
+        /// <summary>The window in front may go fullscreen without another one coming forward (F11, Alt+Enter): its moves are listened to, and only its own.</summary>
+        void HookLocation()
+        {
+            if (hookLocation != IntPtr.Zero) { UnhookWinEvent(hookLocation); hookLocation = IntPtr.Zero; }
+            IntPtr fg = Native.GetForegroundWindow();
+            uint pid;
+            uint thread = fg == IntPtr.Zero ? 0 : GetWindowThreadProcessId(fg, out pid);
+            if (thread == 0) return;
+            GetWindowThreadProcessId(fg, out pid);
+            hookLocation = SetWinEventHook(0x800B, 0x800B, IntPtr.Zero, foregroundProc, pid, thread, 0);
         }
 
         void OnForeground(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
         {
-            if (!enabled || (evt == 0xB && idObject != 0)) return;
+            if (!enabled) return;
+            if (evt == 0x800B) { if (MatterMove(idObject, hwnd, Native.GetForegroundWindow())) { moveTimer.Stop(); moveTimer.Start(); } return; }
+            if (evt == 0xB && idObject != 0) return;
+            if (evt == 3) HookLocation();
             CheckGame();
             if (shown) BringTop();
             recheckLeft = 2;       // a game that goes fullscreen a moment after it came to the front
@@ -413,7 +467,7 @@ namespace BetterNotifications
                         float bw = r.Width / 4f - S(1), bh = r.Height * v, bx = r.X + i * r.Width / 4f;
                         using (var p = Round(new RectangleF(bx, r.Bottom - bh, bw, bh), bw / 2)) g.FillPath(br, p);
                     }
-                wantTick = 120;
+                wantTick = 150;
                 return;
             }
             var area = Flip(IslandLayout.RestText(size, k), size.Width);
@@ -487,8 +541,10 @@ namespace BetterNotifications
             }
             if (menu == IslandMenu.Sounds) return Lang.T("island.d.sounds");
             if (menu == IslandMenu.Edit) return Lang.T("island.d.pick", IslandLayout.Cells);
-            if (menu == IslandMenu.Windows) return Lang.T("island.d.share");
-            if (ds.Streaming) return Lang.T("island.d.sharing", ds.StreamName);
+            if (menu == IslandMenu.Windows)
+                return confirm >= 0 && confirm < windows.Count ? Lang.T("island.d.many", windows[confirm].Program) : Lang.T("island.d.share");
+            if (ds.Streaming) return ds.StreamPid > 0 ? Lang.T("island.d.sharing", ds.StreamName) : Lang.T("island.d.nostop", ds.StreamName);
+            if (!ds.ShareKnown) return Lang.T("island.d.noscope");
             return ds.InVoice ? Lang.T("island.d.voice", ds.Channel) : Lang.T("island.d.novoice");
         }
 
@@ -512,7 +568,7 @@ namespace BetterNotifications
                 Page = page, Both = cfg.IslandMedia && cfg.IslandDiscord, Rtl = Lang.RightToLeft,
                 HasMedia = m != null, CanPrev = m != null && m.CanPrev, CanNext = m != null && m.CanNext, CanToggle = m != null && m.CanToggle,
                 AppVolume = appOk,
-                Discord = ds.Status, InVoice = ds.InVoice, Streaming = ds.Streaming,
+                Discord = ds.Status, InVoice = ds.InVoice, Streaming = ds.Streaming, ShareOk = ds.ShareKnown, StopKnown = ds.StreamPid > 0,
                 Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, Scroll = scroll,
             };
         }
@@ -628,7 +684,9 @@ namespace BetterNotifications
                             Bitmap ic;
                             if (!windowIcons.TryGetValue(w.Path, out ic)) windowIcons[w.Path] = ic = WindowList.IconOf(w.Path);
                             if (ic != null) g.DrawImage(ic, r.X + S(4), r.Y + (r.Height - S(16)) / 2, S(16), S(16));
-                            Label(g, w.Title, new Rectangle(r.X + S(26), r.Y, r.Width - S(30), r.Height), 12, false, 230, false);
+                            if (confirm == it.Index) Plate(g, r, 40, round);
+                            string name = w.Program.Length > 0 ? w.Program + (w.Count > 1 ? " (" + w.Count + ")" : "") + "  -  " + w.Title : w.Title;
+                            Label(g, name, new Rectangle(r.X + S(26), r.Y, r.Width - S(30), r.Height), 12, false, 230, false);
                         }
                         break;
                     }
@@ -674,7 +732,8 @@ namespace BetterNotifications
             if (page == IslandPage.Media && !m) page = IslandPage.Discord;
             if (page == IslandPage.Discord && !d) page = IslandPage.Media;
             if (page == IslandPage.Media && media.Current == null && d) page = IslandPage.Discord;     // nothing to show there
-            menu = IslandMenu.None; scroll = 0;
+            menu = IslandMenu.None; scroll = 0; confirm = -1;
+            UpdateScreen();
             ds = Discord.State;
             expanded = true; hover = false;
             fadeFrom = expA; fadeStart = DateTime.Now;
@@ -706,9 +765,16 @@ namespace BetterNotifications
             if (page == p) return;
             page = p; menu = IslandMenu.None; scroll = 0;
             memory.Page = p;
-            memory.Save(memoryPath);
+            SaveMemory();
             if (p == IslandPage.Media) { ReadVolumes(); volTimer.Start(); } else volTimer.Stop();
             Rebuild();
+        }
+
+        void SaveMemory()
+        {
+            var copy = new IslandMemory { Page = memory.Page, Sounds = new List<string>(memory.Sounds) };
+            string path = memoryPath;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { lock (typeof(IslandMemory)) copy.Save(path); });
         }
 
         void CloseIcons()
@@ -890,11 +956,13 @@ namespace BetterNotifications
                 case Kind.Sounds:
                     menu = menu == IslandMenu.None || menu == IslandMenu.Windows ? IslandMenu.Sounds : IslandMenu.None;
                     scroll = 0;
-                    if (menu == IslandMenu.Sounds && ds.Sounds.Length == 0) Discord.LoadSounds();
+                    confirm = -1;
+                    if (menu == IslandMenu.Sounds) Discord.LoadSounds();        // the list is read again every time, sounds come and go
                     Rebuild();
                     break;
                 case Kind.Share:
-                    if (ds.Streaming) { Discord.ToggleShare(ds.StreamPid); break; }
+                    if (ds.Streaming) { Discord.StopShare(); break; }
+                    confirm = -1;
                     if (menu == IslandMenu.Windows) menu = IslandMenu.None;
                     else { windows = WindowList.Open(24); menu = IslandMenu.Windows; scroll = 0; }
                     Rebuild();
@@ -903,7 +971,7 @@ namespace BetterNotifications
                 case Kind.EditToggle:
                     menu = menu == IslandMenu.Sounds ? IslandMenu.Edit : IslandMenu.Sounds;
                     scroll = 0;
-                    if (ds.Sounds.Length == 0) Discord.LoadSounds();
+                    Discord.LoadSounds();
                     Rebuild();
                     break;
                 case Kind.Sound:
@@ -915,12 +983,20 @@ namespace BetterNotifications
                     {
                         string key = ds.Sounds[it.Index].Key;
                         if (!memory.Sounds.Remove(key) && memory.Sounds.Count < IslandLayout.Cells) memory.Sounds.Add(key);
-                        memory.Save(memoryPath);
+                        SaveMemory();
                         Rebuild();
                     }
                     break;
                 case Kind.WindowRow:
-                    if (it.Index < windows.Count) { Discord.ToggleShare(windows[it.Index].Pid); menu = IslandMenu.None; Rebuild(); }
+                    if (it.Index >= windows.Count) break;
+                    var pick = windows[it.Index];
+                    // Discord may show any window of the program: with several, the first click only asks
+                    if (pick.Count > 1 && confirm != it.Index) { confirm = it.Index; Rebuild(); break; }
+                    confirm = -1;
+                    if (!WindowList.StillThere(pick)) { windows = WindowList.Open(24); Rebuild(); break; }
+                    Discord.StartShare(pick.Pid);
+                    menu = IslandMenu.None;
+                    Rebuild();
                     break;
             }
         }
@@ -932,6 +1008,9 @@ namespace BetterNotifications
 
         [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
         [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr hwnd);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr hwnd, int index);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
         [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, MouseProc proc, IntPtr module, uint thread);
         [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr hook);
         [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr hook, int code, IntPtr w, IntPtr l);

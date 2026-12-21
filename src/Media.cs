@@ -34,6 +34,7 @@ namespace BetterNotifications
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, SessionsChangedEventArgs> onSessions;
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, CurrentSessionChangedEventArgs> onCurrent;
         bool running, again, disposed, started, faked;
+        int epoch;                          // counts up with every Stop, so a Start that was overtaken does nothing
         string coverKey = "";
 
         public MediaInfo Current { get; private set; }
@@ -52,21 +53,23 @@ namespace BetterNotifications
         {
             if (started || disposed) return;
             started = true;
+            int mine = ++epoch;
             try
             {
                 var m = await Await(GlobalSystemMediaTransportControlsSessionManager.RequestAsync());
-                if (disposed) return;
+                if (disposed || mine != epoch) return;
                 manager = m;
                 manager.SessionsChanged += onSessions;
                 manager.CurrentSessionChanged += onCurrent;
                 Queue();
             }
-            catch (Exception ex) { Log.Write("Media controls are not available: " + ex.GetType().Name); started = false; }
+            catch (Exception ex) { Log.Write("Media controls are not available: " + ex.GetType().Name); if (mine == epoch) started = false; }
         }
 
         /// <summary>Switches off: no handlers stay behind.</summary>
         public void Stop()
         {
+            epoch++;
             if (manager != null)
             {
                 try { manager.SessionsChanged -= onSessions; manager.CurrentSessionChanged -= onCurrent; } catch (Exception) { }

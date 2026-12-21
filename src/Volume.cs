@@ -58,6 +58,8 @@ namespace BetterNotifications
         internal interface IMMDevice
         {
             void Activate([In] ref Guid iid, int context, IntPtr parameters, [MarshalAs(UnmanagedType.IUnknown)] out object result);
+            void OpenPropertyStore(int access, out IntPtr store);
+            void GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
         }
 
         [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -133,6 +135,8 @@ namespace BetterNotifications
 
         const uint QueryLimited = 0x1000;
         Guid none = Guid.Empty;
+        string deviceId = "";
+        bool failing;                   // the last call failed: said once, not at every second
         IAudioEndpointVolume master;
         IAudioSessionManager2 sessions;
 
@@ -143,38 +147,44 @@ namespace BetterNotifications
             public int Count { get { return Sessions.Count; } }
             Guid none = Guid.Empty;
 
+            // A session that ended while we hold it throws; that is not worth more than a zero or a skipped call
             public float Level
             {
                 get
                 {
                     float best = 0;
-                    foreach (var s in Sessions) { float v; s.GetMasterVolume(out v); best = Math.Max(best, v); }
+                    foreach (var s in Sessions) { try { float v; s.GetMasterVolume(out v); best = Math.Max(best, v); } catch (Exception) { } }
                     return best;
                 }
-                set { foreach (var s in Sessions) s.SetMasterVolume(Math.Max(0, Math.Min(1, value)), ref none); }
+                set { foreach (var s in Sessions) { try { s.SetMasterVolume(Math.Max(0, Math.Min(1, value)), ref none); } catch (Exception) { } } }
             }
 
             public bool Muted
             {
                 get
                 {
-                    foreach (var s in Sessions) { bool m; s.GetMute(out m); if (!m) return false; }
-                    return Sessions.Count > 0;
+                    bool any = false;
+                    foreach (var s in Sessions) { try { bool m; s.GetMute(out m); if (!m) return false; any = true; } catch (Exception) { } }
+                    return any;
                 }
-                set { foreach (var s in Sessions) s.SetMute(value, ref none); }
+                set { foreach (var s in Sessions) { try { s.SetMute(value, ref none); } catch (Exception) { } } }
             }
 
-            internal void Release() { foreach (var s in Sessions) Marshal.ReleaseComObject(s); Sessions.Clear(); }
+            internal void Release() { foreach (var s in Sessions) { try { Marshal.ReleaseComObject(s); } catch (Exception) { } } Sessions.Clear(); }
         }
 
         void Connect()
         {
-            if (master != null) return;
             var e = (IMMDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(MMDeviceEnumeratorClass));
             IMMDevice dev = null;
             try
             {
                 e.GetDefaultAudioEndpoint(0, 1, out dev);       // playback, multimedia
+                string name;
+                dev.GetId(out name);
+                if (master != null && name == deviceId) return;
+                if (master != null) Drop();                      // the default device has changed: follow it
+                deviceId = name ?? "";
                 object o;
                 var id = EndpointVolumeId;
                 dev.Activate(ref id, 23, IntPtr.Zero, out o);
@@ -186,11 +196,13 @@ namespace BetterNotifications
             finally { if (dev != null) Marshal.ReleaseComObject(dev); Marshal.ReleaseComObject(e); }
         }
 
+        /// <summary>One line in the log for a run of failures, not one per second.</summary>
+        void Fail(string what) { if (!failing) Log.Write(what); failing = true; }
+
         /// <summary>Starts over with the sound device that is the default now.</summary>
         void Drop()
         {
-            if (master != null) Marshal.ReleaseComObject(master);
-            if (sessions != null) Marshal.ReleaseComObject(sessions);
+            try { if (master != null) Marshal.ReleaseComObject(master); if (sessions != null) Marshal.ReleaseComObject(sessions); } catch (Exception) { }
             master = null; sessions = null;
         }
 
@@ -200,20 +212,20 @@ namespace BetterNotifications
         public bool Read(out float level, out bool muted)
         {
             level = 0; muted = false;
-            try { Connect(); master.GetMasterVolumeLevelScalar(out level); master.GetMute(out muted); return true; }
-            catch (Exception ex) { Drop(); Log.Write("Computer volume could not be read: " + ex.GetType().Name); return false; }
+            try { Connect(); master.GetMasterVolumeLevelScalar(out level); master.GetMute(out muted); failing = false; return true; }
+            catch (Exception ex) { Drop(); Fail("Computer volume could not be read: " + ex.GetType().Name); return false; }
         }
 
         public void SetLevel(float level)
         {
             try { Connect(); master.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(1, level)), ref none); }
-            catch (Exception ex) { Drop(); Log.Write("Computer volume could not be changed: " + ex.GetType().Name); }
+            catch (Exception ex) { Drop(); Fail("Computer volume could not be changed: " + ex.GetType().Name); }
         }
 
         public void SetMuted(bool muted)
         {
             try { Connect(); master.SetMute(muted, ref none); }
-            catch (Exception ex) { Drop(); Log.Write("Computer sound could not be muted: " + ex.GetType().Name); }
+            catch (Exception ex) { Drop(); Fail("Computer sound could not be muted: " + ex.GetType().Name); }
         }
 
         // ------------------------------------------------------------------ one app
@@ -244,7 +256,7 @@ namespace BetterNotifications
                 }
                 Marshal.ReleaseComObject(list);
             }
-            catch (Exception ex) { Drop(); Log.Write("App sessions could not be listed: " + ex.GetType().Name); app.Release(); return null; }
+            catch (Exception ex) { Drop(); Fail("App sessions could not be listed: " + ex.GetType().Name); app.Release(); return null; }
             return app;
         }
 

@@ -44,6 +44,8 @@ namespace BetterNotifications
         public bool HasMedia, CanPrev, CanNext, CanToggle, AppVolume;
         public DiscordStatus Discord;
         public bool InVoice, Streaming;
+        public bool ShareOk;                    // Discord tells us about sharing, so the button can be trusted
+        public bool StopKnown;                  // we know which program is shared, so it can be stopped from here
         public IslandMenu Menu;
         public int FavCount, SoundCount, WindowCount, Scroll;
     }
@@ -106,11 +108,11 @@ namespace BetterNotifications
             items.Add(new Item { Kind = Kind.Title, Rect = R(70, 8, textW, 18, k) });
             items.Add(new Item { Kind = Kind.Artist, Rect = R(70, 26, textW, 16, k) });
             // The keys keep their usual order in every language, but sit under the text, which is on the other side
-            float x = (v.Rtl ? Width - 70 - textW : 70) + (textW - 84) / 2f;
-            items.Add(new Item { Kind = Kind.Prev, Rect = R(x, 44, 24, 22, k), Enabled = v.CanPrev, Mirror = false });
-            items.Add(new Item { Kind = Kind.Play, Rect = R(x + 28, 42, 28, 26, k), Enabled = v.CanToggle, Mirror = false });
-            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 44, 24, 22, k), Enabled = v.CanNext, Mirror = false });            AddVolumes(v, k, items, 70);
-            return 70 + 18 + 4;
+            float x = (Width - 84) / 2f;        // in the middle of the island, with room above and below
+            items.Add(new Item { Kind = Kind.Prev, Rect = R(x, 47, 24, 22, k), Enabled = v.CanPrev, Mirror = false });
+            items.Add(new Item { Kind = Kind.Play, Rect = R(x + 28, 45, 28, 26, k), Enabled = v.CanToggle, Mirror = false });
+            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 47, 24, 22, k), Enabled = v.CanNext, Mirror = false });            AddVolumes(v, k, items, 75);
+            return 75 + 18 + 3;
         }
 
         static void AddVolumes(IslandView v, float k, List<Item> items, int y)
@@ -135,7 +137,7 @@ namespace BetterNotifications
             for (int i = 0; i < 4; i++)
             {
                 var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : Kind.Share;
-                bool on = i < 2 || voice || (kind == Kind.Share && v.Streaming);
+                bool on = i < 2 || (kind == Kind.Sounds && voice) || (kind == Kind.Share && (v.Streaming ? v.StopKnown : voice && v.ShareOk));
                 items.Add(new Item { Kind = kind, Rect = R(10 + i * 54, 10, 46, 34, k), Enabled = on });
             }
             int bottom = 50;
