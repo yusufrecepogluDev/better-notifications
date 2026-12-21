@@ -13,6 +13,7 @@ namespace BetterNotifications
     class LayeredForm : Form
     {
         readonly Timer topmost = new Timer { Interval = 1500 };
+        static readonly System.Collections.Generic.List<LayeredForm> shown = new System.Collections.Generic.List<LayeredForm>();      // UI thread only
         bool captureProtected, clickable;
 
         public bool CaptureProtected { get { return captureProtected; } protected set { captureProtected = value; } }
@@ -51,7 +52,7 @@ namespace BetterNotifications
 
         protected override void Dispose(bool disposing)
         {
-            if (disposing) topmost.Dispose();
+            if (disposing) { topmost.Dispose(); shown.Remove(this); }
             base.Dispose(disposing);
         }
 
@@ -81,17 +82,29 @@ namespace BetterNotifications
         {
             Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
             BringTop();
+            if (!shown.Contains(this)) shown.Add(this);
             topmost.Start();
         }
 
         protected void HideWindow()
         {
             topmost.Stop();
+            shown.Remove(this);
             if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
         }
 
         /// <summary>Runs now and then while the window is on screen.</summary>
         protected virtual void StillShown() { }
+
+        /// <summary>
+        /// Puts every window of ours that is on screen on top, in the order it has now, and returns the lowest of them,
+        /// so that an effect can go right below it. Zero if there is none.
+        /// </summary>
+        public static IntPtr RaiseShown()
+        {
+            foreach (var f in shown) f.BringTop();
+            return shown.Count > 0 ? shown[0].Handle : IntPtr.Zero;
+        }
 
         void BringTop()
         {

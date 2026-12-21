@@ -35,6 +35,14 @@ namespace BetterNotifications
             return s;
         }
 
+        static DiscordState Said(DiscordNotice n)
+        {
+            var s = Voice(false, false, false, true);
+            s.Notice = n;
+            s.Sounds[1].Available = s.Sounds[3].Available = false;       // drawn dim
+            return s;
+        }
+
         static DiscordChannel[] Channels(string guild)
         {
             return new[]
@@ -100,6 +108,8 @@ namespace BetterNotifications
                 new Shot("channels-server", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Channels, playing, Voice(false, false, false, true), false) { Guild = "10" },
                 new Shot("soundboard", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Sounds, playing, Voice(false, false, false, true), false),
                 new Shot("soundboard-edit", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Edit, playing, Voice(false, false, false, true), false),
+                new Shot("discord-share-failed", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Said(DiscordNotice.ShareRefused), false),
+                new Shot("soundboard-elsewhere", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Sounds, playing, Said(DiscordNotice.SoundElsewhere), false),
                 new Shot("stream-list", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Windows, playing, Voice(false, false, false, true), false),
                 new Shot("hub", IslandMode.Compact, true, IslandPage.Hub, IslandMenu.None, playing, none, false),
             };

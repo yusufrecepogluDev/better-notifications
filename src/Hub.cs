@@ -12,8 +12,14 @@ namespace BetterNotifications
     sealed class HubRow
     {
         public IntPtr Handle;
-        public string Title = "", Path = "";
+        public string Title = "", Path = "", AppId = "";
         public bool IsTab;
+        /// <summary>The window belongs to an app of its own that runs inside another program: a site installed as an app, or a Store app.
+        /// The program's icon would be the browser's, or that of the empty frame.</summary>
+        public bool OwnApp
+        {
+            get { return !IsTab && AppId.Length > 0 && (AppFocus.IsWebApp(AppId) || Path.EndsWith("\\ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase)); }
+        }
         internal object Element;
     }
 
@@ -217,7 +223,7 @@ namespace BetterNotifications
                             if (name.Length > 0) tabRows.Add(new HubRow { Handle = w.Handle, Title = name, Path = w.Path ?? "", IsTab = true, Element = t.Element });
                         }
                     if (tabRows.Count == before)
-                        rows.Add(new HubRow { Handle = w.Handle, Title = (w.Title ?? "").Trim(), Path = w.Path ?? "", IsTab = false });
+                        rows.Add(new HubRow { Handle = w.Handle, Title = (w.Title ?? "").Trim(), Path = w.Path ?? "", AppId = w.AppId ?? "", IsTab = false });
                 }
             rows.AddRange(tabRows);
             return rows.ToArray();

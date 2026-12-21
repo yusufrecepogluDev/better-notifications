@@ -59,8 +59,14 @@ namespace BetterNotifications
             before = 0;
             clock.Restart();
             Tick();
-            for (int i = 0; i < 4; i++) edges[i].ShowNoActivate();
+            ShowEdges();
             timer.Start();
+        }
+
+        void ShowEdges()
+        {
+            IntPtr below = LayeredForm.RaiseShown();
+            foreach (var e in edges) e.ShowNoActivate(below);
         }
 
         void SetUp(Rectangle monitor, float dpiScale, int strength)
@@ -115,7 +121,7 @@ namespace BetterNotifications
                 timer.Interval = FrameMs;
                 before += el;
                 clock.Restart();
-                foreach (var e in edges) e.ShowNoActivate();      // on top again, whatever came up meanwhile
+                ShowEdges();      // on top again, whatever came up meanwhile
                 el = 0;
             }
             else if (el >= DurationSec)
@@ -453,12 +459,16 @@ namespace BetterNotifications
             Native.UpdateLayeredWindow(Handle, screenDc, ref pos, ref size, dst.Dc, ref srcPt, 0, ref blend, Native.ULW_ALPHA);
         }
 
-        public void ShowNoActivate()
+        /// <param name="below">the window to go right under, or zero for the very top</param>
+        public void ShowNoActivate(IntPtr below)
         {
             if (dst == null) return;
+            const uint stay = Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE;
+            // On top of everything but our own windows: a card that is still up must not be bent or covered.
+            // The place is taken before the window shows, so not even one frame is drawn over the card.
+            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0, stay);
+            if (below != IntPtr.Zero) Native.SetWindowPos(Handle, below, 0, 0, 0, 0, stay);
             Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);
-            Native.SetWindowPos(Handle, Native.HWND_TOPMOST, 0, 0, 0, 0,
-                Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Native.SWP_SHOWWINDOW);
         }
 
         public void Release()

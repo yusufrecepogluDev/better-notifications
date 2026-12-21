@@ -134,7 +134,7 @@ namespace BetterNotifications
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
             Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
-            Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
+            Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("Discord buttons", DiscordButtons); Step("Hub app icons", HubOwnApps); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
         }
 
         /// <summary>A test that waits for something that never comes must fail, not hang the whole run.</summary>
@@ -430,7 +430,10 @@ namespace BetterNotifications
 
             // the way into the list of channels, and out of a channel
             var inVoice = IslandLayout.Expanded(View(IslandPage.Discord), 1f);
-            Eq(true, inVoice.Find(Kind.Leave) != null && inVoice.Find(Kind.Join) != null && inVoice.Find(Kind.Channels).Enabled, "in a channel: the line opens the list and there is a Leave button");
+            Eq(true, inVoice.Find(Kind.Leave) != null && inVoice.Find(Kind.Join) != null && inVoice.Find(Kind.Channels) == null, "in a channel: the line opens the list");
+            Eq("0 1", string.Join(" ", inVoice.Items.Where(i => i.Kind == Kind.Leave && i.Enabled).Select(i => i.Index.ToString())), "in a channel: the door button leaves too, next to the word");
+            var switching = IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 4), 1f);
+            Eq(true, switching.Find(Kind.Join) != null && switching.Find(Kind.Line) == null, "the line above the list closes it");
             Eq(true, out_.Find(Kind.Leave) == null && out_.Find(Kind.Join) != null && out_.Find(Kind.Channels).Enabled, "not in a channel: the page itself offers the list, and nothing to leave");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.Waiting), 1f).Find(Kind.OpenDiscord) != null, "the Discord button is there even when Discord is not connected");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.OpenDiscord).Enabled, "and when it is not set up");
@@ -1263,8 +1266,8 @@ namespace BetterNotifications
                             string ch = Json.Str(args, "channel_id");
                             if (ch == null) { current = null; server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", null, "guild_id", null)); return null; }
                             if (ch == "999") return new Err { Code = 5001, Message = "timed out" };
-                            if (ch == "998") return new Err { Code = 4005, Message = "invalid permissions" };
-                            if (ch == "997") return new Err { Code = 4004, Message = "invalid channel" };
+                            if (ch == "998") return new Err { Code = 4006, Message = "Not authenticated or invalid scope" };
+                            if (ch == "997") return new Err { Code = 4006, Message = "Connect permission required to join channel" };
                             if (current != null && !Json.Flag(args, false, "force")) return new Err { Code = 5003, Message = "force required" };
                             current = ch; currentGuild = "10";
                             server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", ch, "guild_id", "10"));
@@ -1325,6 +1328,100 @@ namespace BetterNotifications
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
         }
 
+        /// <summary>The buttons of the Discord page, against an app that answers the way Discord does (read from its own code).</summary>
+        static void DiscordButtons()
+        {
+            const string id = "523456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            using (var server = new FakeDiscord(null))
+            try
+            {
+                new DiscordVault { ClientId = id, Access = "tok", Refresh = "r", Expires = DateTime.UtcNow.AddDays(3) }.Save(vault);
+                bool mute = true, deaf = false, nitro = false, stuck = false, may = true, leaves = true;
+                int game = 77;
+                Func<object> voice = () => Dict("mute", mute || deaf, "deaf", deaf);
+                server.Answer = (cmd, args) =>
+                {
+                    switch (cmd)
+                    {
+                        case "GET_VOICE_SETTINGS": return voice();
+                        case "SET_VOICE_SETTINGS":
+                            if (stuck) return voice();
+                            var a = (Dictionary<string, object>)args;
+                            if (a.ContainsKey("deaf")) deaf = Json.Flag(args, false, "deaf");
+                            if (a.ContainsKey("mute") && Json.Flag(args, false, "mute") != (mute || deaf)) { mute = !deaf && !mute; if (!mute) deaf = false; }
+                            return voice();
+                        case "GET_SELECTED_VOICE_CHANNEL": return Dict("id", "101", "name", "Room", "guild_id", "10");
+                        case "SELECT_VOICE_CHANNEL": return leaves ? null : (object)new Err { Code = 4006, Message = "no" };
+                        case "PLAY_SOUNDBOARD_SOUND":
+                            string g = Json.Str(args, "guild_id");
+                            if (g != "0" && g != "10" && !nitro) return new Err { Code = 4018, Message = "Invalid Sound." };
+                            return may ? null : (object)new Err { Code = 4006, Message = "Invalid Permissions." };
+                        case "TOGGLE_SCREENSHARE":
+                            if (Json.Int(args, 0, "pid") == game) server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", true, "pid", game, "application", Dict("name", "Game")));
+                            return null;
+                        default: return null;
+                    }
+                };
+                using (var link = new DiscordLink(a => a(), vault, server.Prefix) { NoticeMs = 1500, ShareWaitMs = 300 })
+                {
+                    link.Configure(true, id);
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready && link.State.InVoice, 8000), "ready, in a channel");
+                    link.SetDeafened(true);
+                    Eq(true, Until(() => link.State.Deafened && link.State.Muted, 4000), "deafened");
+                    link.SetMuted(false);
+                    Eq(true, Until(() => !link.State.Deafened && !link.State.Muted, 4000), "the microphone button from deafened brings back both");
+                    link.SetMuted(true);
+                    Eq(true, Until(() => link.State.Muted && !link.State.Deafened, 4000), "and mutes again");
+                    server.Push("VOICE_SETTINGS_UPDATE", Dict("deaf", false));
+                    Thread.Sleep(150);
+                    Eq(true, link.State.Muted, "news that does not mention the microphone does not change it");
+                    stuck = true;
+                    link.SetMuted(false);
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.Refused, 4000), "a yes that changed nothing is said");
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.None, 4000), "and the line goes away by itself");
+
+                    var home = new DiscordSound { Guild = "10", Id = "1" }; var far = new DiscordSound { Guild = "20", Id = "2" }; var own = new DiscordSound { Guild = "0", Id = "3" };
+                    Eq(true, link.State.CanPlay(home) && link.State.CanPlay(own) && !link.State.CanPlay(far), "this server's sounds and Discord's own work, another server's do not");
+                    Eq(false, link.State.CanPlay(new DiscordSound { Guild = "10", Id = "9", Available = false }), "nor one the server has lost");
+                    link.Play(far);
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.SoundElsewhere, 4000), "a sound of another server without Nitro: the reason is said");
+                    link.Play(home);
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.None, 1000), "the next click takes the line away");
+                    may = false; link.Play(own);
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.SoundNoRight, 4000), "no right to play sounds here");
+                    may = nitro = true; link.Play(far);
+                    Eq(true, Until(() => link.State.CanPlay(far), 4000), "one that works shows that the account may play them anywhere");
+
+                    link.StartShare(5);
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.ShareRefused, 4000), "a program that Discord accepts and then drops: said, not silent");
+                    Eq(false, link.StopShare(), "nothing is left to stop");
+                    link.StartShare(game);
+                    Eq(true, Until(() => link.State.Streaming && link.State.StreamPid == game, 4000), "a game is shared");
+                    Thread.Sleep(500);
+                    Eq(DiscordNotice.None, link.State.Notice, "without a complaint");
+
+                    leaves = false; link.Leave();
+                    Eq(true, Until(() => link.State.Notice == DiscordNotice.Refused, 4000), "leaving that fails is said");
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void HubOwnApps()
+        {
+            var frame = @"C:\Windows\System32\ApplicationFrameHost.exe";
+            var made = Hub.BuildRows(new List<TopWindow>
+            {
+                new TopWindow { Handle = new IntPtr(1), Title = "Song", Path = @"C:\x\chrome.exe", AppId = "Chrome._crx_abc" },
+                new TopWindow { Handle = new IntPtr(2), Title = "Page", Path = @"C:\x\chrome.exe", AppId = "Chrome" },
+                new TopWindow { Handle = new IntPtr(3), Title = "Store app", Path = frame, AppId = "Some.App_x!App" },
+                new TopWindow { Handle = new IntPtr(4), Title = "Store app without a name", Path = frame },
+            }, null);
+            Eq("True False True False", string.Join(" ", made.Select(x => x.OwnApp.ToString())), "a site installed as an app and a Store app have their own icon, the browser keeps its own");
+            Eq(false, new HubRow { AppId = "Chrome._crx_abc", IsTab = true }.OwnApp, "a tab is the browser's");
+        }
+
         static void DiscordChannelStates()
         {
             const string id = "423456789012345678";
@@ -1348,8 +1445,8 @@ namespace BetterNotifications
                         {
                             string ch = Json.Str(args, "channel_id");
                             if (ch == "999") return new Err { Code = 5001, Message = "timed out" };
-                            if (ch == "998") return new Err { Code = 4005, Message = "invalid permissions" };
-                            return new Err { Code = 4004, Message = "invalid channel" };
+                            if (ch == "998") return new Err { Code = 4006, Message = "Not authenticated or invalid scope" };
+                            return new Err { Code = 4006, Message = "Connect permission required to join channel" };
                         }
                         default: return null;
                     }
