@@ -56,6 +56,7 @@ namespace BetterNotifications
         public bool Badge = true;
         public bool ClickOpens = true;   // a click on the card opens the notification
         public bool HideFromCapture = true;
+        public bool HideCallWindow = true;   // while a call rings on our card, WhatsApp's own ring window stays out of sight
         public SoundKind Sound = SoundKind.Bell;
         public int Volume = 70;          // percent
         public string SoundFile = "";
@@ -151,6 +152,7 @@ namespace BetterNotifications
                 case "badge": Badge = Bool(v, Badge); break;
                 case "clickopens": ClickOpens = Bool(v, ClickOpens); break;
                 case "hidefromcapture": HideFromCapture = Bool(v, HideFromCapture); break;
+                case "hidecallwindow": HideCallWindow = Bool(v, HideCallWindow); break;
                 case "sound": Sound = Enum_(v, Sound); break;
                 case "volume": Volume = Int(v, Volume, 0, 100); break;
                 case "soundfile": SoundFile = v; break;
@@ -194,6 +196,7 @@ namespace BetterNotifications
             sb.AppendLine("Badge=" + B(Badge));
             sb.AppendLine("ClickOpens=" + B(ClickOpens));
             sb.AppendLine("HideFromCapture=" + B(HideFromCapture));
+            sb.AppendLine("HideCallWindow=" + B(HideCallWindow));
             sb.AppendLine("Sound=" + Sound);
             sb.AppendLine("Volume=" + Volume);
             sb.AppendLine("SoundFile=" + SoundFile);

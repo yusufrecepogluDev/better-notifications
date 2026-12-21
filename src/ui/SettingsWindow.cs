@@ -637,7 +637,11 @@ namespace BetterNotifications.Ui
                 Group(null);
                 Switch(wa ? "app.people" : "app.dm", () => a.Direct, v => a.Direct = v);
                 Switch(wa ? "app.groups" : "app.servers", () => a.Group, v => a.Group = v);
-                if (AppCatalog.IsWhatsApp(a.Id)) Switch("app.calls", () => a.Calls, v => a.Calls = v);
+                if (AppCatalog.IsWhatsApp(a.Id))
+                {
+                    Switch("app.calls", () => a.Calls, v => a.Calls = v);
+                    Switch("app.ring", () => S.HideCallWindow, v => S.HideCallWindow = v);
+                }
             }
             Group(null);
             Choice("app.alert", Options("app.alert", "full", "sound", "card"), () => (int)a.Alert, n => a.Alert = (AlertLevel)n);
