@@ -324,12 +324,15 @@ namespace BetterNotifications
                 using (random)
                 {
                     if (random.Size == 0 || random.Size > (8 << 20)) return null;
-                    var reader = new Windows.Storage.Streams.DataReader(random.GetInputStreamAt(0));
-                    await Await(reader.LoadAsync((uint)random.Size));
-                    var bytes = new byte[random.Size];
-                    reader.ReadBytes(bytes);
-                    reader.DetachStream();
-                    return bytes;
+                    using (var input = random.GetInputStreamAt(0))
+                    using (var reader = new Windows.Storage.Streams.DataReader(input))
+                    {
+                        await Await(reader.LoadAsync((uint)random.Size));
+                        var bytes = new byte[random.Size];
+                        reader.ReadBytes(bytes);
+                        reader.DetachStream();
+                        return bytes;
+                    }
                 }
             }
             catch (Exception) { return null; }

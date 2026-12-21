@@ -243,6 +243,9 @@ namespace BetterNotifications
             Eq("Title False True False 123456789012345678", back.Island + " " + back.IslandMedia + " " + back.IslandDiscord + " " + back.IslandHub + " " + back.DiscordId, "island settings survive save and load");
             Eq(IslandInGame.Playing, back.IslandGame, "the choice for games survives save and load");
             Eq(IslandInGame.Hide, new Settings().IslandGame, "by default the island hides over games");
+            Eq("910 1210 0 2260 910", string.Join(" ", new[] { IslandForm.PlaceX(0, 2560, 740, 0), IslandForm.PlaceX(0, 2560, 140, 0) + 0 * 1 + 0, IslandForm.PlaceX(0, 2560, 300, -5000), IslandForm.PlaceX(0, 2560, 300, 5000), IslandForm.PlaceX(0, 2560, 740, 0) }.Select(x => x.ToString())), "the island starts in the middle and is never pushed past an edge");
+            Eq(-1920 + 810, IslandForm.PlaceX(-1920, 1920, 300, 0), "the middle of a screen left of the main one");
+            Eq("False True False True", string.Join(" ", new[] { IslandForm.IsMove(100, 103, 1f), IslandForm.IsMove(100, 105, 1f), IslandForm.IsMove(100, 106, 1.5f), IslandForm.IsMove(100, 92, 1.5f) }.Select(b => b.ToString())), "a small slip is still a click; a real move is not");
             Eq("False True False True", string.Join(" ", new[] { IslandForm.ShowOverGame(IslandInGame.Hide, true), IslandForm.ShowOverGame(IslandInGame.Show, false), IslandForm.ShowOverGame(IslandInGame.Playing, false), IslandForm.ShowOverGame(IslandInGame.Playing, true) }.Select(b => b.ToString())), "over a game: hidden, always, or only while something plays");
             Eq(s.Serialize(), back.Serialize(), "island settings round trip");
             Eq("Notch True True True ", new Settings().Island + " " + new Settings().IslandMedia + " " + new Settings().IslandDiscord + " " + new Settings().IslandHub + " " + new Settings().DiscordId, "island defaults: notch, all three pages, no Discord application");
