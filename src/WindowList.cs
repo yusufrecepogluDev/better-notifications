@@ -6,7 +6,7 @@ using System.Text;
 
 namespace BetterNotifications
 {
-    sealed class TopWindow { public IntPtr Handle; public string Title = "", Program = ""; }
+    sealed class TopWindow { public IntPtr Handle; public string Title = "", Program = "", AppId = ""; }
 
     sealed class ShareWindow
     {
@@ -32,6 +32,25 @@ namespace BetterNotifications
         [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool QueryFullProcessImageName(IntPtr process, int flags, StringBuilder name, ref int size);
+        [DllImport("shell32.dll")] static extern int SHGetPropertyStoreForWindow(IntPtr hwnd, [In] ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out IPropertyStore store);
+        [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT pv);
+
+        [StructLayout(LayoutKind.Sequential, Pack = 4)]
+        struct PROPERTYKEY { public Guid Fmtid; public uint Pid; }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct PROPVARIANT { public ushort Vt, R1, R2, R3; public IntPtr Ptr, Ptr2; }
+
+        [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IPropertyStore
+        {
+            [PreserveSig] int GetCount(out uint count);
+            [PreserveSig] int GetAt(uint index, out PROPERTYKEY key);
+            [PreserveSig] int GetValue([In] ref PROPERTYKEY key, out PROPVARIANT value);
+        }
+
+        static readonly Guid PropertyStoreId = new Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99");
+        static readonly PROPERTYKEY AppUserModelId = new PROPERTYKEY { Fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"), Pid = 5 };
 
         static readonly string[] Skip = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "ApplicationFrameWindow", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow", "NotifyIconOverflowWindow" };
 
@@ -80,7 +99,7 @@ namespace BetterNotifications
                 if (GetWindowText(h, title, 256) == 0) return true;
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
-                list.Add(new TopWindow { Handle = h, Title = title.ToString(), Program = System.IO.Path.GetFileNameWithoutExtension(PathOf(pid)).ToLowerInvariant() });
+                list.Add(new TopWindow { Handle = h, Title = title.ToString(), Program = System.IO.Path.GetFileNameWithoutExtension(PathOf(pid)).ToLowerInvariant(), AppId = AppIdOf(h) });
                 return true;
             }, IntPtr.Zero);
             return list;
@@ -97,6 +116,24 @@ namespace BetterNotifications
             if (w.Started == DateTime.MinValue || StartOf(w.Pid) != w.Started) return false;
             foreach (var o in Open(500)) if (o.Pid == w.Pid) return true;
             return false;
+        }
+
+        /// <summary>The window's own AppUserModelID, if it set one (as a browser's web app does), else "".</summary>
+        static string AppIdOf(IntPtr h)
+        {
+            IPropertyStore store = null;
+            try
+            {
+                var iid = PropertyStoreId;
+                if (SHGetPropertyStoreForWindow(h, ref iid, out store) != 0 || store == null) return "";
+                var key = AppUserModelId;
+                PROPVARIANT pv;
+                if (store.GetValue(ref key, out pv) != 0) return "";
+                try { return (pv.Vt == 31 || pv.Vt == 8) && pv.Ptr != IntPtr.Zero ? (Marshal.PtrToStringUni(pv.Ptr) ?? "") : ""; }
+                finally { PropVariantClear(ref pv); }
+            }
+            catch (Exception) { return ""; }
+            finally { if (store != null) try { Marshal.ReleaseComObject(store); } catch (Exception) { } }
         }
 
         static string PathOf(uint pid)

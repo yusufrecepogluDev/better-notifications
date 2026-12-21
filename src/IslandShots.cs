@@ -60,8 +60,8 @@ namespace BetterNotifications
                 new AudioDevice { Id = "2", Name = "Speakers (Built-in)" },
                 new AudioDevice { Id = "3", Name = "Monitor Audio" },
             };
-            var playing = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, Cover = Cover() };
-            var paused = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = false, CanToggle = true, CanNext = true, Cover = playing.Cover };
+            var playing = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), PositionAt = DateTime.UtcNow, Cover = Cover() };
+            var paused = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = false, CanToggle = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), Cover = playing.Cover };
             var longTitle = new MediaInfo { AppId = "Fake.Player", Title = "A very long song title that cannot fit into the small bar at once", Artist = "The Example Band", Playing = true, CanToggle = true, Cover = playing.Cover };
             var none = new DiscordState { Status = DiscordStatus.Ready };
             var setup = new DiscordState { Status = DiscordStatus.NoSetup };
