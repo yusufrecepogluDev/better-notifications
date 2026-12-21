@@ -125,6 +125,10 @@ namespace BetterNotifications
         readonly Dictionary<string, Bitmap> windowIcons = new Dictionary<string, Bitmap>();
         Item hot, pressed;
         Kind dragging = Kind.Empty;         // the slider being dragged
+        TimeSpan seekDrag, seekTarget, seekBasePos;
+        DateTime seekBaseAt, seekSentAt;
+        string seekBaseKey = "", seekDragKey = "";
+        bool seekPending;
         SizeF cur;
         Size from, to;
         DateTime sizeStart = DateTime.MinValue, fadeStart = DateTime.MinValue, marqueeStart = DateTime.Now;
@@ -158,11 +162,21 @@ namespace BetterNotifications
             memory = IslandMemory.Load(memoryPath);
             media = new MediaWatcher(post);
             media.Changed += OnMedia;
+            media.TimelineChanged += OnTimeline;
             Discord = new DiscordLink(post, vaultPath, "discord-ipc-");
             Discord.Changed += OnDiscord;
             anim.Tick += delegate { Frame(); };
             closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty) Collapse(); };
-            volTimer.Tick += delegate { if (dragging != Kind.Empty) return; bool was = appOk; ReadVolumes(); if (was != appOk) Rebuild(); else Draw(); };
+            volTimer.Tick += delegate
+            {
+                if (dragging != Kind.Empty) return;
+                if (seekPending && DateTime.UtcNow - seekSentAt > TimeSpan.FromSeconds(3)) seekPending = false;     // the player ignored it: show where it really is
+                bool was = appOk, wasPcM = pcMuted, wasAppM = appMuted, wasPcK = pcKnown;
+                float wasPcL = pcLevel, wasAppL = appLevel;
+                ReadVolumes();
+                if (was != appOk) Rebuild();
+                else if (wasPcM != pcMuted || wasAppM != appMuted || wasPcK != pcKnown || Math.Abs(wasPcL - pcLevel) > .001f || Math.Abs(wasAppL - appLevel) > .001f || NeedSeekTick()) Draw();
+            };
             moveTimer.Tick += delegate { moveTimer.Stop(); CheckGame(); };
             recheck.Tick += delegate { CheckGame(); if (--recheckLeft <= 0) recheck.Stop(); };
             foregroundProc = OnForeground;
@@ -641,6 +655,7 @@ namespace BetterNotifications
             {
                 Page = page, Both = cfg.IslandMedia && cfg.IslandDiscord, Rtl = Lang.RightToLeft,
                 HasMedia = m != null, CanPrev = m != null && m.CanPrev, CanNext = m != null && m.CanNext, CanToggle = m != null && m.CanToggle,
+                HasSeek = m != null && m.HasTimeline, CanSeek = m != null && m.HasTimeline && m.CanSeek,
                 AppVolume = appOk,
                 Discord = ds.Status, InVoice = ds.InVoice, Streaming = ds.Streaming, ShareOk = ds.ShareKnown, StopKnown = ds.StreamPid > 0,
                 Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, ChannelCount = rows.Count, Scroll = scroll,
@@ -718,6 +733,12 @@ namespace BetterNotifications
                         Plate(g, r, it.Enabled ? (lit ? 70 : 46) : 18, r.Height / 2);
                         IslandIcons.Draw(g, m != null && m.Playing ? Glyph.Pause : Glyph.Play, new RectangleF(r.X + r.Width / 2f - S(8), r.Y + r.Height / 2f - S(8), S(16), S(16)), ink, false, false);
                         break;
+                    case Kind.Seek:
+                    {
+                        float v = m != null && m.HasTimeline ? (float)(DisplayedPosition(m).Ticks / (double)m.Length.Ticks) : 0f;
+                        SeekBar(g, r, v, it.Enabled, lit || dragging == Kind.Seek);
+                        break;
+                    }
                     case Kind.MuteApp:
                     {
                         if (lit) Plate(g, r, 34, round);
@@ -731,8 +752,8 @@ namespace BetterNotifications
                         if (lit) Plate(g, r, 34, round);
                         IslandIcons.Draw(g, Glyph.Monitor, new RectangleF(r.X + r.Width / 2f - S(8), r.Y + r.Height / 2f - S(8), S(16), S(16)), ink, pcMuted, false);
                         break;
-                    case Kind.VolApp: Slider(g, r, appLevel, it.Enabled && !appMuted, lit); break;
-                    case Kind.VolPc: Slider(g, r, pcLevel, pcKnown && !pcMuted, lit); break;
+                    case Kind.VolApp: Slider(g, r, appLevel, it.Enabled && !appMuted, lit || dragging == Kind.VolApp); break;
+                    case Kind.VolPc: Slider(g, r, pcLevel, pcKnown && !pcMuted, lit || dragging == Kind.VolPc); break;
                     case Kind.PageMedia: case Kind.PageDiscord:
                     {
                         bool now = (it.Kind == Kind.PageMedia) == (page == IslandPage.Media);
@@ -819,17 +840,55 @@ namespace BetterNotifications
             var on = Reversed ? new Rectangle(track.Right - fill, track.Y, fill, th) : new Rectangle(track.X, track.Y, fill, th);
             if (fill > 0) using (var p = Round(on, th / 2)) using (var br = new SolidBrush(Color.FromArgb(enabled ? 230 : 70, 255, 255, 255))) g.FillPath(br, p);
             if (!enabled) return;
-            int d = lit || dragging != Kind.Empty ? S(11) : S(9);
+            int d = lit ? S(11) : S(9);
             float kx = Reversed ? on.X : on.Right;
             using (var br = new SolidBrush(Color.White)) g.FillEllipse(br, kx - d / 2f, r.Y + (r.Height - d) / 2f, d, d);
         }
 
-        float SliderAt(Rectangle r, int x)
+        void SeekBar(Graphics g, Rectangle r, float v, bool canSeek, bool active)
         {
-            int pad = S(6);
-            float f = (x - (r.X + pad)) / (float)Math.Max(1, r.Width - pad * 2);
-            f = Math.Max(0, Math.Min(1, f));
-            return Reversed ? 1 - f : f;
+            int th = Math.Max(3, S(3)), pad = S(6);
+            var track = new Rectangle(r.X + pad, r.Y + (r.Height - th) / 2, r.Width - pad * 2, th);
+            int fill = (int)Math.Round(track.Width * Math.Max(0, Math.Min(1, v)));
+            using (var p = Round(track, th / 2)) using (var br = new SolidBrush(Color.FromArgb(canSeek ? 58 : 42, 255, 255, 255))) g.FillPath(br, p);
+            var on = Reversed ? new Rectangle(track.Right - fill, track.Y, fill, th) : new Rectangle(track.X, track.Y, fill, th);
+            if (fill > 0) using (var p = Round(on, th / 2)) using (var br = new SolidBrush(Color.FromArgb(canSeek ? 230 : 165, 255, 255, 255))) g.FillPath(br, p);
+            if (!canSeek || !active) return;
+            int d = dragging == Kind.Seek ? S(10) : S(8);
+            float kx = Reversed ? on.X : on.Right;
+            using (var br = new SolidBrush(Color.White)) g.FillEllipse(br, kx - d / 2f, r.Y + (r.Height - d) / 2f, d, d);
+        }
+
+        float SliderAt(Rectangle r, int x) { return IslandLayout.SliderValue(r, x, k, Reversed); }
+
+        bool NeedSeekTick()
+        {
+            var m = media.Current;
+            return expanded && page == IslandPage.Media && m != null && m.Playing && m.HasTimeline && !seekPending;
+        }
+
+        TimeSpan DisplayedPosition(MediaInfo m)
+        {
+            if (dragging == Kind.Seek) return seekDrag;
+            if (seekPending) return seekTarget;
+            return m.PositionNow(DateTime.UtcNow);
+        }
+
+        void ClearSeekIfUpdated(MediaInfo m)
+        {
+            if (seekPending && (m == null || m.Key != seekBaseKey || m.Position != seekBasePos || m.PositionAt != seekBaseAt)) seekPending = false;
+            if (dragging == Kind.Seek && (m == null || !m.HasTimeline || !m.CanSeek || m.Key != seekDragKey)) { dragging = Kind.Empty; Capture = false; }
+        }
+
+        void CommitSeek(MediaInfo m, TimeSpan target)
+        {
+            seekPending = true;
+            seekTarget = target;
+            seekSentAt = DateTime.UtcNow;
+            seekBaseKey = m.Key;
+            seekBasePos = m.Position;
+            seekBaseAt = m.PositionAt;
+            media.Seek((m.StartTime + target).Ticks);
         }
 
         // ------------------------------------------------------------------ opening and closing
@@ -923,6 +982,7 @@ namespace BetterNotifications
         void OnMedia()
         {
             var m = media.Current;
+            ClearSeekIfUpdated(m);
             string key = m == null ? "" : m.Key + m.Playing;
             if (key != lastKey)
             {
@@ -932,6 +992,13 @@ namespace BetterNotifications
             if (!shown) return;
             if (expanded) { if (page == IslandPage.Media) ReadVolumes(); Rebuild(); }
             else { Retarget(); Kick(); }
+        }
+
+        void OnTimeline()
+        {
+            ClearSeekIfUpdated(media.Current);
+            if (!shown || !expanded || page != IslandPage.Media) return;
+            Rebuild();
         }
 
         void OnDiscord()
@@ -994,9 +1061,10 @@ namespace BetterNotifications
             if (e.Button != MouseButtons.Left || !expanded) return;
             var it = layout.At(ToLayout(e.Location));
             pressed = it;
-            if (it != null && it.Enabled && (it.Kind == Kind.VolApp || it.Kind == Kind.VolPc) && !(it.Kind == Kind.VolApp && !appOk))
+            if (it != null && it.Enabled && (it.Kind == Kind.VolApp || it.Kind == Kind.VolPc || it.Kind == Kind.Seek) && !(it.Kind == Kind.VolApp && !appOk))
             {
                 dragging = it.Kind;
+                if (dragging == Kind.Seek) { var m = media.Current; seekDragKey = m == null ? "" : m.Key; }
                 Capture = true;
                 Drag(e.X);
             }
@@ -1008,8 +1076,20 @@ namespace BetterNotifications
             if (e.Button != MouseButtons.Left) return;
             if (dragging != Kind.Empty)
             {
+                Kind done = dragging;
                 dragging = Kind.Empty;
+                pressed = null;
                 Capture = false;
+                if (done == Kind.Seek)
+                {
+                    var sit = layout.Find(Kind.Seek);
+                    var m = media.Current;
+                    if (sit != null && m != null && m.HasTimeline && m.CanSeek)
+                        CommitSeek(m, IslandLayout.SeekValue(sit.Rect, e.X - (bounds.Width - layout.Size.Width) / 2, m.Length, k, Reversed));
+                }
+                var over = layout.At(ToLayout(e.Location));
+                hot = over != null && over.Enabled ? over : null;
+                Cursor = hot != null ? Cursors.Hand : Cursors.Default;
                 Draw();
                 if (!ClientRectangle.Contains(e.Location)) closeTimer.Start();
                 return;
@@ -1044,7 +1124,15 @@ namespace BetterNotifications
         {
             var it = layout.Find(dragging);
             if (it == null) return;
-            float v = SliderAt(it.Rect, x - (bounds.Width - layout.Size.Width) / 2);
+            int lx = x - (bounds.Width - layout.Size.Width) / 2;
+            if (dragging == Kind.Seek)
+            {
+                var m = media.Current;
+                if (m != null && m.HasTimeline) seekDrag = IslandLayout.SeekValue(it.Rect, lx, m.Length, k, Reversed);
+                Draw();
+                return;
+            }
+            float v = SliderAt(it.Rect, lx);
             try
             {
                 if (dragging == Kind.VolPc && vol != null) { pcLevel = v; vol.SetLevel(v); }
@@ -1180,6 +1268,7 @@ namespace BetterNotifications
         {
             k = scale; page = p; menu = m; expanded = open; ds = state; hover = hovered;
             pcKnown = appOk = true; appLevel = app; pcLevel = pc;
+            seekPending = false; dragging = Kind.Empty;
             media.Fake(info);
             windows = fake ?? new List<ShareWindow>();
             rows = m == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
