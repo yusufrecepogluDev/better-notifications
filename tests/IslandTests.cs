@@ -907,6 +907,8 @@ namespace BetterNotifications
             Eq(true, Until(() => !hub.Busy, 4000), "worker finished after clear");
             Eq(0, hub.Rows.Length, "stale result from cleared reading was dropped");
 
+            Eq("True True True False False", string.Join(" ", new[] { "Tab", "EdgeTab", "TabViewGx", "", null }.Select(c => Hub.IsTabClass(c).ToString())), "tab classes of Chrome, Edge and Opera GX");
+
             // a browser that hangs does not keep the list empty: after a while a new reading takes over
             var stuck = src.TabGate = new ManualResetEventSlim(false);
             src.TabEntered = new ManualResetEventSlim(false);

@@ -60,11 +60,7 @@ namespace BetterNotifications
                     try
                     {
                         var el = found[i];
-                        if (chromium)
-                        {
-                            string cls = el.Current.ClassName ?? "";
-                            if (cls != "Tab" && cls != "EdgeTab") continue;
-                        }
+                        if (chromium && !Hub.IsTabClass(el.Current.ClassName)) continue;
                         if (UnderDocument(el, root)) continue;
                         string title = Hub.CleanTitle(el.Current.Name);
                         if (title.Length == 0) continue;
@@ -159,6 +155,9 @@ namespace BetterNotifications
         {
             return !string.IsNullOrEmpty(program) && Array.IndexOf(ChromiumBrowsers, program.ToLowerInvariant()) >= 0;
         }
+
+        /// <summary>The browser's own tabs: "Tab" in Chrome, "EdgeTab" in Edge, "TabViewGx" in Opera GX.</summary>
+        public static bool IsTabClass(string name) { return name != null && name.IndexOf("Tab", StringComparison.Ordinal) >= 0; }
 
         /// <summary>Browser windows whose tabs should be read; web apps (_crx_) stay plain window rows.</summary>
         public static bool IsTabBrowser(TopWindow w)
