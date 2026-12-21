@@ -18,7 +18,7 @@ namespace BetterNotifications
     {
         enum Mode { Hidden, In, Hold, Out }
         const float InSec = 0.5f, OutSec = 0.65f;
-        const double MaxRing = 60;      // seconds, in case an app leaves its notification behind after a call
+        public const double MaxRing = 60;      // seconds, in case an app leaves its notification behind after a call
 
         Settings cfg, baseCfg;        // cfg differs from baseCfg only while a test card is up
         Mode mode = Mode.Hidden;
@@ -34,10 +34,28 @@ namespace BetterNotifications
         Rectangle cardRect;
         Face face;
         bool armed;            // the cursor has been off the card since it came up, see CanClick
+        int hot;               // the button under the cursor: 0 none, 1 decline, 2 answer
         DateTime shownAt, hoverStart;
 
         /// <summary>The card of a call has left: it ended, was clicked, or rang for too long.</summary>
         public event Action CallOver;
+
+        /// <summary>A button of a call card was pressed (true = answer). The card is about to go away.</summary>
+        public event Action<Toast, bool> Acted;
+
+        /// <summary>The card of a call is gone, however that came about: it ended, was clicked, timed out, was hidden, or another card took its place.</summary>
+        public event Action<Toast> CardGone;
+        Toast goneSent;
+
+        void Gone(Toast t)
+        {
+            if (!t.Ringing || ReferenceEquals(goneSent, t)) return;
+            goneSent = t;
+            var h = CardGone; if (h != null) h(t);
+        }
+
+        /// <summary>The newest card, shown or not.</summary>
+        public Toast Current { get { return toast; } }
 
         /// <summary>A call is ringing and its card is up.</summary>
         public bool Ringing { get { return toast.Ringing && (mode == Mode.In || mode == Mode.Hold); } }
@@ -56,6 +74,7 @@ namespace BetterNotifications
             Clickable = false;
             Begin(Mode.Out);
             var h = CallOver; if (call && h != null) h();
+            if (call) Gone(toast);
         }
 
         /// <summary>The card was clicked. It is already on its way out.</summary>
@@ -126,8 +145,10 @@ namespace BetterNotifications
             if (test != null) { cfg = test; ApplyCaptureProtection(); } else RestoreBase();
 
             bool visible = mode == Mode.In || mode == Mode.Hold;
+            if (visible && !ReferenceEquals(toast, t)) Gone(toast);       // a ringing card that is replaced is gone too
             toast = t;
             armed = false;
+            hot = 0;
             shownAt = DateTime.Now;
             SetHover(false);
             SetAvatar(picture);
@@ -188,6 +209,7 @@ namespace BetterNotifications
 
         void HideCard()
         {
+            bool call = mode != Mode.Hidden;
             mode = Mode.Hidden;
             Clickable = false;
             slide = alpha = 0;
@@ -196,6 +218,7 @@ namespace BetterNotifications
             tint = -1;
             HideWindow();
             RestoreBase();
+            if (call) Gone(toast);
         }
 
         // ------------------------------------------------------------------ window helpers
@@ -280,8 +303,35 @@ namespace BetterNotifications
             Point p;
             bool visible = Native.VisibleCursor(out p), inside = cardRect.Contains(p);
             if (visible && !inside) armed = true;
-            if (Clickable && visible && inside) return;         // a press that began on the card has to end there
-            SetHover(cfg.ClickOpens && toast.AppId.Length > 0 && CanClick(visible, inside, Native.MouseDown, armed, (DateTime.Now - shownAt).TotalSeconds));
+            // A press that began on the card has to end there
+            if (!(Clickable && visible && inside))
+                SetHover((cfg.ClickOpens || toast.Buttons) && toast.AppId.Length > 0 && CanClick(visible, inside, Native.MouseDown, armed, (DateTime.Now - shownAt).TotalSeconds));
+            int over = Clickable && toast.Buttons && visible && inside ? ButtonAt(p) : 0;
+            if (over != hot) { hot = over; RenderCard(1, 1); }
+        }
+
+        /// <summary>The decline and answer buttons of a ringing card, inside its rectangle. Right-to-left languages mirror the order.</summary>
+        /// <returns>[0] decline, [1] answer</returns>
+        public static Rectangle[] ActionRects(Rectangle card, float scale, bool rtl)
+        {
+            int d = (int)Math.Round(40 * scale), gap = (int)Math.Round(22 * scale), y = card.Bottom - (int)Math.Round(20 * scale) - d;
+            int x = card.X + (card.Width - (d * 2 + gap)) / 2;
+            var first = new Rectangle(x, y, d, d);
+            var second = new Rectangle(x + d + gap, y, d, d);
+            return rtl ? new[] { second, first } : new[] { first, second };
+        }
+
+        /// <returns>1 = decline, 2 = answer, 0 = neither</returns>
+        int ButtonAt(Point p)
+        {
+            var r = ActionRects(cardRect, scale, Lang.RightToLeft);
+            for (int i = 0; i < r.Length; i++)
+            {
+                var hit = r[i];
+                hit.Inflate(S(5), S(5));
+                if (hit.Contains(p)) return i + 1;
+            }
+            return 0;
         }
 
         void SetHover(bool on)
@@ -297,6 +347,14 @@ namespace BetterNotifications
             base.OnMouseClick(e);
             if (e.Button != MouseButtons.Left || mode != Mode.Hold || !Clickable || !cardRect.Contains(PointToScreen(e.Location))) return;
             var t = toast;
+            int button = t.Buttons ? ButtonAt(PointToScreen(e.Location)) : 0;
+            if (button != 0)
+            {
+                var act = Acted; if (act != null) act(t, button == 2);
+                GoAway();
+                return;
+            }
+            if (!cfg.ClickOpens) return;
             GoAway();
             var h = Clicked; if (h != null) h(t);
         }
@@ -359,7 +417,7 @@ namespace BetterNotifications
             this.slide = slide; this.alpha = alpha;
             if (screen.Width == 0) PickScreen();
             bool names = NameAllowed(cfg, CaptureProtected);
-            if (face == null || !face.Fits(toast, cfg, avatar, names, Clickable, scale)) { DropFace(); face = Draw(names); lastGlass = DateTime.MinValue; }
+            if (face == null || !face.Fits(toast, cfg, avatar, names, Clickable, scale, hot)) { DropFace(); face = Draw(names); lastGlass = DateTime.MinValue; }
             var f = face;
 
             bool top = cfg.Position <= CardPosition.TopRight;
@@ -387,16 +445,16 @@ namespace BetterNotifications
         /// <summary>Everything of a card that stays the same from frame to frame. It is drawn once; after that a frame only moves it or renews the glass.</summary>
         sealed class Face : IDisposable
         {
-            public Toast Toast; public Settings Cfg; public Bitmap Avatar; public bool Names, Hover; public float Scale;
+            public Toast Toast; public Settings Cfg; public Bitmap Avatar; public bool Names, Hover; public float Scale; public int Hot;
             public float Radius;
             public Rectangle Card;              // inside the picture, which also has room for the shadow
             public Dib Frame, Back;             // what is shown; what is behind the card
             public Bitmap Picture, Behind;      // the same memory, for GDI+
             public Bitmap Under, Over;          // below and above the glass
 
-            public bool Fits(Toast t, Settings s, Bitmap avatar, bool names, bool hover, float scale)
+            public bool Fits(Toast t, Settings s, Bitmap avatar, bool names, bool hover, float scale, int hot)
             {
-                return Toast == t && Cfg == s && Avatar == avatar && Names == names && Hover == hover && Scale == scale;
+                return Toast == t && Cfg == s && Avatar == avatar && Names == names && Hover == hover && Scale == scale && Hot == hot;
             }
 
             public static Bitmap On(Dib d, PixelFormat f) { return new Bitmap(d.W, d.H, d.W * 4, f, d.Bits); }
@@ -420,7 +478,7 @@ namespace BetterNotifications
 
         Face Draw(bool names)
         {
-            var f = new Face { Toast = toast, Cfg = cfg, Avatar = avatar, Names = names, Hover = Clickable, Scale = scale };
+            var f = new Face { Toast = toast, Cfg = cfg, Avatar = avatar, Names = names, Hover = Clickable, Scale = scale, Hot = hot };
             TextRun.Trim();
             string head, line;
             CardText(toast, cfg.Content, names, out head, out line);
@@ -442,7 +500,7 @@ namespace BetterNotifications
                 if (tall)
                 {
                     W = Math.Max(S(176), (int)Math.Max(headRun.Width, lineRun.Width) + pad * 2);
-                    H = S(showSource ? 226 : 202);
+                    H = S(showSource ? 226 : 202) + (toast.Buttons ? S(62) : 0);
                 }
 
                 f.Card = new Rectangle(sh, sh, W, H);
@@ -494,6 +552,7 @@ namespace BetterNotifications
                             var src = TextRun.Make(toast.Source, fSource, 400, Color.FromArgb(215, 255, 255, 255), maxText, 0);
                             src.Draw(g, mid - src.Width / 2, card.Y + S(186));
                         }
+                        if (toast.Buttons) DrawActions(g, f.Card);
                         return f;
                     }
                     float tx = av.Right + gap;
@@ -505,6 +564,28 @@ namespace BetterNotifications
                 }
             }
             return f;
+        }
+
+        /// <summary>Decline (red) and answer (green). Plain marks, so no words are needed and nothing depends on the language.</summary>
+        void DrawActions(Graphics g, Rectangle card)
+        {
+            var r = ActionRects(card, scale, Lang.RightToLeft);
+            Color[] fill = { Color.FromArgb(0xE5, 0x48, 0x4D), Color.FromArgb(0x2F, 0xB3, 0x6B) };
+            for (int i = 0; i < 2; i++)
+            {
+                var c = hot == i + 1 ? ControlPaint.Light(fill[i], .35f) : fill[i];
+                using (var br = new SolidBrush(c)) g.FillEllipse(br, r[i]);
+                float cx = r[i].X + r[i].Width / 2f, cy = r[i].Y + r[i].Height / 2f, u = r[i].Width / 40f;
+                using (var pen = new Pen(Color.White, Math.Max(2f, 2.8f * u)) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                {
+                    if (i == 1) g.DrawLines(pen, new[] { new PointF(cx - 8 * u, cy + 0.5f * u), new PointF(cx - 2.5f * u, cy + 6 * u), new PointF(cx + 8 * u, cy - 6 * u) });
+                    else
+                    {
+                        g.DrawLine(pen, cx - 6 * u, cy - 6 * u, cx + 6 * u, cy + 6 * u);
+                        g.DrawLine(pen, cx + 6 * u, cy - 6 * u, cx - 6 * u, cy + 6 * u);
+                    }
+                }
+            }
         }
 
         void AddGlass(Face f, IntPtr screenDc)
