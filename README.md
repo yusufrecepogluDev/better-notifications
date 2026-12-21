@@ -68,8 +68,8 @@ A small dark bar at the top centre of your main screen, like the camera cutout o
 
 Click it to open it. It closes when the mouse leaves, or when you click somewhere else. It shows one page at a time, and a small switch at the top right changes between them.
 
-- **Media:** the cover, title and artist, previous, play or pause and next, and two volume sliders: one for the app that is playing (for a browser this is the whole browser) and one for the whole computer. Click a speaker to mute it. If the app cannot be told apart from others, its slider stays off, so nothing else gets turned down by mistake.
-- **Discord:** mute, deafen, soundboard and sharing a window, all without opening Discord. The soundboard shows up to 8 favourites that you pick with the pencil. Sharing shows your open windows, and one click starts it. Soundboard and sharing need a voice channel.
+- **Media:** the cover, title and artist, previous, play or pause and next, and two volume sliders: one for the app that is playing (for a browser this is the whole browser) and one for the whole computer. Click a speaker to mute it. Click the cover to bring the app that is playing to the front. If the app cannot be told apart from others, its slider stays off, so nothing else gets turned down by mistake.
+- **Discord:** mute, deafen, soundboard and sharing a window, all without opening Discord. The soundboard shows up to 8 favourites that you pick with the pencil. Sharing shows your open windows, and one click starts it. Soundboard and sharing need a voice channel. You can also join a voice channel from the island: favourites and recent channels first, then your servers, and one click joins (a click while you are in another channel moves you). A small button next to the controls opens Discord itself.
 
 Discord only lets an app control it for the person who made that app, so you make your own, once. It is free and takes about two minutes:
 

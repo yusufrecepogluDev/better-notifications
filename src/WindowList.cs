@@ -6,6 +6,8 @@ using System.Text;
 
 namespace BetterNotifications
 {
+    sealed class TopWindow { public IntPtr Handle; public string Title = "", Program = ""; }
+
     sealed class ShareWindow
     {
         public int Pid;
@@ -61,6 +63,26 @@ namespace BetterNotifications
                 return true;
             }, IntPtr.Zero);
             if (list.Count > max) list.RemoveRange(max, list.Count - max);
+            return list;
+        }
+
+        /// <summary>Every program window, front to back, including minimized ones. For finding the window of an app, never for showing a list.</summary>
+        public static List<TopWindow> Every()
+        {
+            var list = new List<TopWindow>();
+            EnumWindows(delegate(IntPtr h, IntPtr p)
+            {
+                const int GWL_EXSTYLE = -20, WS_EX_TOOLWINDOW = 0x80, GW_OWNER = 4, DWMWA_CLOAKED = 14;
+                if (!IsWindowVisible(h) || GetWindow(h, GW_OWNER) != IntPtr.Zero || (GetWindowLong(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW) != 0) return true;
+                int cloaked;
+                if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0) return true;
+                var title = new StringBuilder(256);
+                if (GetWindowText(h, title, 256) == 0) return true;
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                list.Add(new TopWindow { Handle = h, Title = title.ToString(), Program = System.IO.Path.GetFileNameWithoutExtension(PathOf(pid)).ToLowerInvariant() });
+                return true;
+            }, IntPtr.Zero);
             return list;
         }
 

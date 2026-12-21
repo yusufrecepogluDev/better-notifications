@@ -16,6 +16,42 @@ namespace BetterNotifications
     {
         public IslandPage Page = IslandPage.Media;
         public List<string> Sounds = new List<string>();      // "guild:sound", at most IslandLayout.Cells
+        public List<ChannelRef> Channels = new List<ChannelRef>(), Recent = new List<ChannelRef>();      // favourite and recently joined voice channels
+        public const int MaxChannels = 12, MaxRecent = 5;
+
+        public sealed class ChannelRef { public string Guild = "", Id = "", Name = ""; }
+
+        public bool IsFavourite(string id) { return Channels.Exists(c => c.Id == id); }
+
+        /// <returns>true if it is a favourite now</returns>
+        public bool ToggleChannel(ChannelRef c)
+        {
+            if (Channels.RemoveAll(x => x.Id == c.Id) > 0) return false;
+            if (Channels.Count >= MaxChannels) Channels.RemoveAt(Channels.Count - 1);
+            Channels.Insert(0, c);
+            return true;
+        }
+
+        public void AddRecent(ChannelRef c)
+        {
+            Recent.RemoveAll(x => x.Id == c.Id);
+            Recent.Insert(0, c);
+            if (Recent.Count > MaxRecent) Recent.RemoveRange(MaxRecent, Recent.Count - MaxRecent);
+        }
+
+        // Names are escaped, so that nothing in them can break the line
+        static string Pack(List<ChannelRef> l) { return string.Join(" ", l.Select(c => c.Guild + "|" + c.Id + "|" + Uri.EscapeDataString(c.Name))); }
+
+        static List<ChannelRef> Unpack(string v, int max)
+        {
+            var l = new List<ChannelRef>();
+            foreach (var e in v.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries))
+            {
+                var p = e.Split('|');
+                if (p.Length == 3 && p[1].Length > 0 && l.Count < max) { string n; try { n = Uri.UnescapeDataString(p[2]); } catch (Exception) { n = ""; } l.Add(new ChannelRef { Guild = p[0], Id = p[1], Name = n }); }
+            }
+            return l;
+        }
 
         public static string DefaultPath { get { return Path.Combine(Settings.Dir, "island.ini"); } }
 
@@ -31,6 +67,8 @@ namespace BetterNotifications
                     if (eq <= 0) continue;
                     string k = raw.Substring(0, eq).Trim().ToLowerInvariant(), v = raw.Substring(eq + 1).Trim();
                     if (k == "page") m.Page = v.ToLowerInvariant() == "discord" ? IslandPage.Discord : IslandPage.Media;
+                    else if (k == "channels") m.Channels = Unpack(v, MaxChannels);
+                    else if (k == "recent") m.Recent = Unpack(v, MaxRecent);
                     else if (k == "sounds") m.Sounds = Settings.SplitNames(v.Replace('|', ',')).Take(IslandLayout.Cells).ToList();
                 }
             }
@@ -43,7 +81,7 @@ namespace BetterNotifications
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                File.WriteAllText(path, "Page=" + Page + "\r\nSounds=" + string.Join("|", Sounds) + "\r\n");
+                File.WriteAllText(path, "Page=" + Page + "\r\nSounds=" + string.Join("|", Sounds) + "\r\nChannels=" + Pack(Channels) + "\r\nRecent=" + Pack(Recent) + "\r\n");
             }
             catch (Exception ex) { Log.Write("Island memory could not be saved: " + ex.GetType().Name); }
         }
@@ -97,9 +135,14 @@ namespace BetterNotifications
         readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, moveTimer = new Timer { Interval = 250 }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 };
         IntPtr hookForeground, hookMoved, hookLocation, hookMouse;
         bool idle;                          // the session is locked or the computer sleeps: nothing is shown, nothing runs
+        string guildView = "", lastChannel = "";          // the server whose channels are listed ("": the top of the list); the channel we were last in
+        List<ChanRow> rows = new List<ChanRow>();
         int confirm = -1;                   // the program in the share list that was clicked once, and has several windows
         WinEventProc foregroundProc;
         MouseProc mouseProc;
+
+        /// <summary>One line of the list of voice channels: F favourite, R recent, G server, C channel, B back to the servers.</summary>
+        sealed class ChanRow { public char Kind; public string Text = "", Guild = "", Id = ""; public bool Star; }
 
         /// <summary>The island wants the settings window, on the page of this name.</summary>
         public event Action<string> OpenSettings;
@@ -539,13 +582,21 @@ namespace BetterNotifications
                 case DiscordStatus.Ready: break;
                 default: return Lang.T("island.d.setup");
             }
+            if (menu == IslandMenu.Channels) return Lang.T("island.d.channels");
+            if (menu == IslandMenu.None)
+            {
+                if (ds.Joining.Length > 0) return Lang.T("island.d.joining");
+                if (ds.Join == JoinResult.Failed) return Lang.T("island.d.joinfail");
+                if (ds.Join == JoinResult.Timeout) return Lang.T("island.d.jointimeout");
+                if (ds.Join == JoinResult.NeedScope) return Lang.T("island.d.joinscope");
+            }
             if (menu == IslandMenu.Sounds) return Lang.T("island.d.sounds");
             if (menu == IslandMenu.Edit) return Lang.T("island.d.pick", IslandLayout.Cells);
             if (menu == IslandMenu.Windows)
                 return confirm >= 0 && confirm < windows.Count ? Lang.T("island.d.many", windows[confirm].Program) : Lang.T("island.d.share");
             if (ds.Streaming) return ds.StreamPid > 0 ? Lang.T("island.d.sharing", ds.StreamName) : Lang.T("island.d.nostop", ds.StreamName);
-            if (!ds.ShareKnown) return Lang.T("island.d.noscope");
-            return ds.InVoice ? Lang.T("island.d.voice", ds.Channel) : Lang.T("island.d.novoice");
+            if (!ds.ShareKnown && ds.InVoice) return Lang.T("island.d.noscope");
+            return ds.InVoice ? Lang.T("island.d.voice", ds.Channel) : Lang.T("island.d.join");
         }
 
         /// <summary>The favourite sounds that Discord knows about, in the order they were picked.</summary>
@@ -560,6 +611,29 @@ namespace BetterNotifications
             return list;
         }
 
+        /// <summary>Where the channels of a server come from; a picture for the README puts made-up ones here.</summary>
+        public Func<string, DiscordChannel[]> ChannelSource;
+        DiscordChannel[] ChannelsFor(string guild) { return ChannelSource != null ? ChannelSource(guild) : Discord.ChannelsOf(guild); }
+
+        string GuildName(string id) { var g = ds.Guilds.FirstOrDefault(x => x.Id == id); return g == null ? "" : g.Name; }
+
+        /// <summary>Favourites first, then the ones joined lately, then the servers; or the voice channels of one server.</summary>
+        List<ChanRow> ChannelRows()
+        {
+            var r = new List<ChanRow>();
+            if (guildView.Length == 0)
+            {
+                foreach (var c in memory.Channels) r.Add(new ChanRow { Kind = 'F', Text = c.Name, Guild = c.Guild, Id = c.Id, Star = true });
+                foreach (var c in memory.Recent) if (!memory.IsFavourite(c.Id)) r.Add(new ChanRow { Kind = 'R', Text = c.Name, Guild = c.Guild, Id = c.Id });
+                foreach (var g in ds.Guilds) r.Add(new ChanRow { Kind = 'G', Text = g.Name, Guild = g.Id });
+                return r;
+            }
+            r.Add(new ChanRow { Kind = 'B', Text = GuildName(guildView) });
+            var list = ChannelsFor(guildView);
+            if (list != null) foreach (var c in list) r.Add(new ChanRow { Kind = 'C', Text = c.Name, Guild = c.Guild, Id = c.Id, Star = memory.IsFavourite(c.Id) });
+            return r;
+        }
+
         IslandView View()
         {
             var m = media.Current;
@@ -569,13 +643,15 @@ namespace BetterNotifications
                 HasMedia = m != null, CanPrev = m != null && m.CanPrev, CanNext = m != null && m.CanNext, CanToggle = m != null && m.CanToggle,
                 AppVolume = appOk,
                 Discord = ds.Status, InVoice = ds.InVoice, Streaming = ds.Streaming, ShareOk = ds.ShareKnown, StopKnown = ds.StreamPid > 0,
-                Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, Scroll = scroll,
+                Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, ChannelCount = rows.Count, Scroll = scroll,
+                CanOpenApp = m != null && AppFocus.Known(m.AppId),
             };
         }
 
         /// <summary>Works out the opened island again and moves to its size.</summary>
         void Rebuild()
         {
+            rows = menu == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
             layout = IslandLayout.Expanded(View(), k);
             hot = null;
             if (expanded) { Retarget(); Kick(); }
@@ -594,9 +670,45 @@ namespace BetterNotifications
                 var icon = new RectangleF(r.X + r.Width / 2f - S(8), r.Y + r.Height / 2f - S(8), S(16), S(16));
                 switch (it.Kind)
                 {
-                    case Kind.Cover: DrawCover(g, r, S(9)); break;
-                    case Kind.Title: Label(g, m == null ? "" : (m.Title.Length > 0 ? m.Title : m.Artist), r, 14, true, 245, false); break;
-                    case Kind.Artist: Label(g, m == null || m.Title.Length == 0 ? "" : m.Artist, r, 12, false, 165, false); break;
+                    case Kind.Cover: DrawCover(g, r, S(9)); if (lit) Plate(g, r, 40, S(9)); break;
+                    case Kind.Title: Label(g, m == null ? "" : (m.Title.Length > 0 ? m.Title : m.Artist), r, 14, true, lit ? 255 : 245, false); break;
+                    case Kind.Artist: Label(g, m == null || m.Title.Length == 0 ? "" : m.Artist, r, 12, false, lit ? 230 : 165, false); break;
+                    case Kind.Join:
+                        if (lit) Plate(g, r, 24, round);
+                        Label(g, DiscordLine(), new Rectangle(r.X + S(4), r.Y, r.Width - S(26), r.Height), 12.5f, false, 200, false);
+                        IslandIcons.Draw(g, Glyph.Chevron, new RectangleF(Lang.RightToLeft ? r.X + S(8) : r.Right - S(18), r.Y + (r.Height - S(10)) / 2f, S(10), S(10)), Faint, false, false);
+                        break;
+                    case Kind.Leave:
+                        Plate(g, r, lit ? 60 : 30, round);
+                        Label(g, Lang.T("island.d.leave"), r, 12, false, 235, true);
+                        break;
+                    case Kind.Channels:
+                        Plate(g, r, menu == IslandMenu.Channels ? 52 : (lit ? 36 : 20), S(9));
+                        IslandIcons.Draw(g, Glyph.Enter, new RectangleF(r.X + r.Width / 2f - S(10), r.Y + r.Height / 2f - S(10), S(20), S(20)), ink, false, false);
+                        break;
+                    case Kind.OpenDiscord:
+                        if (lit) Plate(g, r, 34, round);
+                        IslandIcons.Draw(g, Glyph.Open, new RectangleF(r.X + r.Width / 2f - S(7), r.Y + r.Height / 2f - S(7), S(14), S(14)), Color.FromArgb(lit ? 230 : 130, 255, 255, 255), false, false);
+                        break;
+                    case Kind.ChannelStar:
+                    {
+                        if (it.Index >= rows.Count) break;
+                        var cr = rows[it.Index];
+                        if (cr.Kind == 'F' || cr.Kind == 'R' || cr.Kind == 'C')
+                            IslandIcons.Draw(g, Glyph.Star, new RectangleF(r.X + S(4), r.Y + (r.Height - S(14)) / 2f, S(14), S(14)), cr.Star ? Gold : (lit ? Ink : Faint), false, cr.Star);
+                        else if (cr.Kind == 'B') IslandIcons.Draw(g, Glyph.Prev, new RectangleF(r.X + S(5), r.Y + (r.Height - S(12)) / 2f, S(12), S(12)), Faint, false, false);
+                        break;
+                    }
+                    case Kind.ChannelRow:
+                    {
+                        if (it.Index >= rows.Count) break;
+                        var cr = rows[it.Index];
+                        bool here = cr.Id.Length > 0 && cr.Id == ds.ChannelId;
+                        if (lit) Plate(g, r, 28, round); else if (here) Plate(g, r, 18, round);
+                        Label(g, cr.Text, new Rectangle(r.X + S(2), r.Y, r.Width - (cr.Kind == 'G' ? S(24) : S(6)), r.Height), 12, cr.Kind == 'B', cr.Id.Length > 0 && cr.Id == ds.Joining ? 120 : 230, false);
+                        if (cr.Kind == 'G') IslandIcons.Draw(g, Glyph.Chevron, new RectangleF(Lang.RightToLeft ? r.X + S(8) : r.Right - S(18), r.Y + (r.Height - S(10)) / 2f, S(10), S(10)), Faint, false, false);
+                        break;
+                    }
                     case Kind.Line: Label(g, page == IslandPage.Media ? Lang.T("island.nomedia") : DiscordLine(), r, 12.5f, false, 190, false); break;
                     case Kind.Prev: case Kind.Next:
                         if (lit) Plate(g, r, 34, round);
@@ -690,7 +802,7 @@ namespace BetterNotifications
                         }
                         break;
                     }
-                    case Kind.Empty: Label(g, menu == IslandMenu.Windows ? Lang.T("island.d.nowindows") : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs") : Lang.T("island.d.nosounds"), r, 12, false, 150, false); break;
+                    case Kind.Empty: Label(g, menu == IslandMenu.Channels ? Lang.T(guildView.Length > 0 && ChannelsFor(guildView) == null ? "island.d.loading" : "island.d.nochannels") : menu == IslandMenu.Windows ? Lang.T("island.d.nowindows") : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs") : Lang.T("island.d.nosounds"), r, 12, false, 150, false); break;
                 }
             }
         }
@@ -732,7 +844,7 @@ namespace BetterNotifications
             if (page == IslandPage.Media && !m) page = IslandPage.Discord;
             if (page == IslandPage.Discord && !d) page = IslandPage.Media;
             if (page == IslandPage.Media && media.Current == null && d) page = IslandPage.Discord;     // nothing to show there
-            menu = IslandMenu.None; scroll = 0; confirm = -1;
+            menu = IslandMenu.None; scroll = 0; confirm = -1; guildView = "";
             UpdateScreen();
             ds = Discord.State;
             expanded = true; hover = false;
@@ -772,7 +884,7 @@ namespace BetterNotifications
 
         void SaveMemory()
         {
-            var copy = new IslandMemory { Page = memory.Page, Sounds = new List<string>(memory.Sounds) };
+            var copy = new IslandMemory { Page = memory.Page, Sounds = new List<string>(memory.Sounds), Channels = new List<IslandMemory.ChannelRef>(memory.Channels), Recent = new List<IslandMemory.ChannelRef>(memory.Recent) };
             string path = memoryPath;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate { lock (typeof(IslandMemory)) copy.Save(path); });
         }
@@ -825,8 +937,16 @@ namespace BetterNotifications
         void OnDiscord()
         {
             ds = Discord.State;
+            // What Discord says about the channel we are in is what is remembered as recent; nothing is ever joined from here by itself
+            if (ds.ChannelId.Length > 0 && ds.ChannelId != lastChannel && ds.GuildId.Length > 0)
+            {
+                memory.AddRecent(new IslandMemory.ChannelRef { Guild = ds.GuildId, Id = ds.ChannelId, Name = ds.Channel });
+                SaveMemory();
+            }
+            lastChannel = ds.ChannelId;
             if (!shown || !expanded) return;
-            if (menu != IslandMenu.None && !ds.InVoice && !ds.Streaming) menu = IslandMenu.None;
+            if (menu != IslandMenu.None && menu != IslandMenu.Channels && !ds.InVoice && !ds.Streaming) menu = IslandMenu.None;
+            if (ds.Status != DiscordStatus.Ready) menu = IslandMenu.None;
             if (page == IslandPage.Discord) Rebuild();
         }
 
@@ -914,7 +1034,7 @@ namespace BetterNotifications
                 Draw();
                 return;
             }
-            int count = menu == IslandMenu.Edit ? ds.Sounds.Length : menu == IslandMenu.Windows ? windows.Count : 0;
+            int count = menu == IslandMenu.Edit ? ds.Sounds.Length : menu == IslandMenu.Windows ? windows.Count : menu == IslandMenu.Channels ? rows.Count : 0;
             if (count <= IslandLayout.Rows) return;
             scroll = Math.Max(0, Math.Min(count - IslandLayout.Rows, scroll + (e.Delta > 0 ? -1 : 1)));
             Rebuild();
@@ -967,6 +1087,27 @@ namespace BetterNotifications
                     else { windows = WindowList.Open(24); menu = IslandMenu.Windows; scroll = 0; }
                     Rebuild();
                     break;
+                case Kind.Cover: case Kind.Title: case Kind.Artist:
+                    if (media.Current != null) { AppFocus.Bring(media.Current.AppId, media.Current.Title); Collapse(); }
+                    break;
+                case Kind.OpenDiscord: AppFocus.BringDiscord(); Collapse(); break;
+                case Kind.Leave: Discord.Leave(); break;
+                case Kind.Channels: case Kind.Join:
+                    if (menu == IslandMenu.Channels) menu = IslandMenu.None;
+                    else { menu = IslandMenu.Channels; guildView = ""; scroll = 0; Discord.LoadGuilds(); }       // read again every time it is opened
+                    confirm = -1;
+                    Rebuild();
+                    break;
+                case Kind.ChannelRow: case Kind.ChannelStar:
+                {
+                    if (it.Index >= rows.Count) break;
+                    var cr = rows[it.Index];
+                    if (cr.Kind == 'G') { guildView = cr.Guild; scroll = 0; Discord.LoadChannels(cr.Guild); Rebuild(); }
+                    else if (cr.Kind == 'B') { guildView = ""; scroll = 0; Rebuild(); }
+                    else if (it.Kind == Kind.ChannelStar) { memory.ToggleChannel(new IslandMemory.ChannelRef { Guild = cr.Guild, Id = cr.Id, Name = cr.Text }); SaveMemory(); Rebuild(); }
+                    else { Discord.Join(cr.Id); menu = IslandMenu.None; Rebuild(); }       // only a click joins; if we are elsewhere, the click moves us
+                    break;
+                }
                 case Kind.Setup: if (OpenSettings != null) OpenSettings("island"); Collapse(); break;
                 case Kind.EditToggle:
                     menu = menu == IslandMenu.Sounds ? IslandMenu.Edit : IslandMenu.Sounds;
@@ -1041,11 +1182,15 @@ namespace BetterNotifications
             pcKnown = appOk = true; appLevel = app; pcLevel = pc;
             media.Fake(info);
             windows = fake ?? new List<ShareWindow>();
+            rows = m == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
             layout = IslandLayout.Expanded(View(), k);
             cur = open ? layout.Size : IslandLayout.RestSize(cfg.Island, Playing, k, hovered);
             expA = open ? 1 : 0;
             return Compose((int)cur.Width, (int)cur.Height);
         }
+
+        /// <summary>Developer tool: lists the channels of this server (or the top of the list).</summary>
+        public void ShowServer(string guild) { guildView = guild ?? ""; }
 
         /// <summary>The place of every item on the opened island, for tests.</summary>
         public Layout CurrentLayout { get { return layout; } }

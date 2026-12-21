@@ -5,11 +5,12 @@ using System.Drawing;
 namespace BetterNotifications
 {
     enum IslandPage { Media, Discord }
-    enum IslandMenu { None, Sounds, Edit, Windows }
+    enum IslandMenu { None, Sounds, Edit, Windows, Channels }
     enum Kind
     {
         Cover, Title, Artist, Line, Prev, Play, Next, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord,
         Mic, Deaf, Sounds, Share, Setup, EditToggle, Sound, SoundRow, WindowRow, Empty,
+        Channels, Join, Leave, ChannelRow, ChannelStar, OpenDiscord,
     }
 
     sealed class Item
@@ -28,7 +29,7 @@ namespace BetterNotifications
 
         public Item At(Point p)
         {
-            for (int i = Items.Count - 1; i >= 0; i--) if (Items[i].Rect.Contains(p) && Items[i].Kind != Kind.Title && Items[i].Kind != Kind.Artist && Items[i].Kind != Kind.Line && Items[i].Kind != Kind.Cover && Items[i].Kind != Kind.Empty) return Items[i];
+            for (int i = Items.Count - 1; i >= 0; i--) if (Items[i].Rect.Contains(p) && Items[i].Kind != Kind.Line && Items[i].Kind != Kind.Empty && ((Items[i].Kind != Kind.Title && Items[i].Kind != Kind.Artist && Items[i].Kind != Kind.Cover) || Items[i].Enabled)) return Items[i];
             return null;
         }
 
@@ -47,7 +48,8 @@ namespace BetterNotifications
         public bool ShareOk;                    // Discord tells us about sharing, so the button can be trusted
         public bool StopKnown;                  // we know which program is shared, so it can be stopped from here
         public IslandMenu Menu;
-        public int FavCount, SoundCount, WindowCount, Scroll;
+        public int FavCount, SoundCount, WindowCount, ChannelCount, Scroll;
+        public bool CanOpenApp;                 // the app that plays is known, so its cover and title can bring it to the front
     }
 
     /// <summary>Sizes and places of everything on the island, in pixels. No drawing here, so it can be tested.</summary>
@@ -104,9 +106,9 @@ namespace BetterNotifications
                 return 40 + 18 + 8;
             }
             int textW = v.Both ? 170 : 220;
-            items.Add(new Item { Kind = Kind.Cover, Rect = R(10, 10, 52, 52, k) });
-            items.Add(new Item { Kind = Kind.Title, Rect = R(70, 8, textW, 18, k) });
-            items.Add(new Item { Kind = Kind.Artist, Rect = R(70, 26, textW, 16, k) });
+            items.Add(new Item { Kind = Kind.Cover, Rect = R(10, 10, 52, 52, k), Enabled = v.CanOpenApp });
+            items.Add(new Item { Kind = Kind.Title, Rect = R(70, 8, textW, 18, k), Enabled = v.CanOpenApp });
+            items.Add(new Item { Kind = Kind.Artist, Rect = R(70, 26, textW, 16, k), Enabled = v.CanOpenApp });
             // The keys keep their usual order in every language, but sit under the text, which is on the other side
             float x = (Width - 84) / 2f;        // in the middle of the island, with room above and below
             items.Add(new Item { Kind = Kind.Prev, Rect = R(x, 47, 24, 22, k), Enabled = v.CanPrev, Mirror = false });
@@ -125,25 +127,29 @@ namespace BetterNotifications
 
         static int DiscordItems(IslandView v, float k, List<Item> items)
         {
+            // A small quiet button to Discord itself, on every state of the page
+            items.Add(new Item { Kind = Kind.OpenDiscord, Rect = R(262, 30, 28, 20, k) });
             if (v.Discord != DiscordStatus.Ready)
             {
-                int w = v.Both ? 220 : 280;
+                int w = v.Both ? 220 : 240;
                 items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, w, 18, k) });
                 bool setup = v.Discord == DiscordStatus.NoSetup || v.Discord == DiscordStatus.SignIn || v.Discord == DiscordStatus.Denied;
                 if (setup) items.Add(new Item { Kind = Kind.Setup, Rect = R(10, 38, 140, 26, k) });
-                return setup ? 74 : 42;
+                return setup ? 74 : 56;
             }
             bool voice = v.InVoice;
-            for (int i = 0; i < 4; i++)
+            for (int i = 0; i < 5; i++)
             {
-                var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : Kind.Share;
-                bool on = i < 2 || (kind == Kind.Sounds && voice) || (kind == Kind.Share && (v.Streaming ? v.StopKnown : voice && v.ShareOk));
-                items.Add(new Item { Kind = kind, Rect = R(10 + i * 54, 10, 46, 34, k), Enabled = on });
+                var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : i == 3 ? Kind.Share : Kind.Channels;
+                bool on = i < 2 || i == 4 || (kind == Kind.Sounds && voice) || (kind == Kind.Share && (v.Streaming ? v.StopKnown : voice && v.ShareOk));
+                items.Add(new Item { Kind = kind, Rect = R(10 + i * 46, 10, 40, 34, k), Enabled = on });
             }
             int bottom = 50;
             if (v.Menu == IslandMenu.None)
             {
-                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 52, 280, 17, k) });
+                // The line is the way into the list of channels; in a channel there is also a way out
+                items.Add(new Item { Kind = Kind.Join, Rect = R(10, 52, voice ? 218 : 280, 17, k) });
+                if (voice) items.Add(new Item { Kind = Kind.Leave, Rect = R(236, 50, 54, 20, k) });
                 return 76;
             }
             items.Add(new Item { Kind = Kind.Line, Rect = R(10, 52, 240, 17, k) });
@@ -157,15 +163,22 @@ namespace BetterNotifications
                     items.Add(new Item { Kind = Kind.Sound, Index = i, Rect = R(10 + (i % Columns) * 70, bottom + (i / Columns) * 32, 66, 28, k) });
                 return bottom + rows * 32 + 8;
             }
-            int count = v.Menu == IslandMenu.Edit ? v.SoundCount : v.WindowCount, shown = Math.Max(1, Math.Min(Rows, count));
+            int count = v.Menu == IslandMenu.Edit ? v.SoundCount : v.Menu == IslandMenu.Channels ? v.ChannelCount : v.WindowCount, shown = Math.Max(1, Math.Min(Rows, count));
             if (count == 0) items.Add(new Item { Kind = Kind.Empty, Rect = R(10, bottom, 280, 28, k) });
             int first = Math.Max(0, Math.Min(v.Scroll, count - Rows));
             for (int i = 0; i < Math.Min(Rows, count); i++)
-                items.Add(new Item { Kind = v.Menu == IslandMenu.Edit ? Kind.SoundRow : Kind.WindowRow, Index = first + i, Rect = R(10, bottom + i * RowHeight, 280, RowHeight, k) });
+            {
+                int y = bottom + i * RowHeight;
+                if (v.Menu == IslandMenu.Channels)
+                {
+                    items.Add(new Item { Kind = Kind.ChannelStar, Index = first + i, Rect = R(10, y, 24, RowHeight, k) });
+                    items.Add(new Item { Kind = Kind.ChannelRow, Index = first + i, Rect = R(34, y, 256, RowHeight, k) });
+                }
+                else items.Add(new Item { Kind = v.Menu == IslandMenu.Edit ? Kind.SoundRow : Kind.WindowRow, Index = first + i, Rect = R(10, y, 280, RowHeight, k) });
+            }
             return bottom + (count == 0 ? 28 : shown * RowHeight) + 8;
         }
     }
-
     /// <summary>Slides a long title past, with a pause between passes. Pure, so the timing can be tested.</summary>
     static class Marquee
     {

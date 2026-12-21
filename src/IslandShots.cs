@@ -23,21 +23,32 @@ namespace BetterNotifications
 
         static DiscordState Voice(bool muted, bool deaf, bool streaming, bool inVoice)
         {
-            var s = new DiscordState { Status = DiscordStatus.Ready, InVoice = inVoice, Muted = muted, Deafened = deaf, Streaming = streaming, Channel = inVoice ? "Squad" : "", StreamName = streaming ? "Racing game" : "" };
+            var s = new DiscordState { Status = DiscordStatus.Ready, ShareKnown = true, InVoice = inVoice, Muted = muted, Deafened = deaf, Streaming = streaming, Channel = inVoice ? "Squad" : "", StreamName = streaming ? "Racing game" : "" };
             s.Sounds = new[]
             {
                 new DiscordSound { Id = "1", Name = "Airhorn" }, new DiscordSound { Id = "2", Name = "Quack" }, new DiscordSound { Id = "3", Name = "Cricket" },
                 new DiscordSound { Id = "4", Name = "Clap" }, new DiscordSound { Id = "5", Name = "Drum roll" }, new DiscordSound { Id = "6", Name = "Sad trombone" },
                 new DiscordSound { Id = "7", Name = "Rimshot" },
             };
+            s.Guilds = new[] { new DiscordGuild { Id = "10", Name = "Squad" }, new DiscordGuild { Id = "20", Name = "Study group" }, new DiscordGuild { Id = "30", Name = "Board games" } };
+            if (inVoice) { s.ChannelId = "101"; s.GuildId = "10"; }
             return s;
+        }
+
+        static DiscordChannel[] Channels(string guild)
+        {
+            return new[]
+            {
+                new DiscordChannel { Guild = guild, Id = "101", Name = "General", Type = 2 }, new DiscordChannel { Guild = guild, Id = "102", Name = "Raid night", Type = 2 },
+                new DiscordChannel { Guild = guild, Id = "103", Name = "Quiet corner", Type = 2 }, new DiscordChannel { Guild = guild, Id = "104", Name = "Stage", Type = 13 },
+            };
         }
 
         public static void Make(string dir, string scene)
         {
             Directory.CreateDirectory(dir);
             string memory = Path.Combine(dir, "island-memory.tmp");
-            File.WriteAllText(memory, "Page=Media\r\nSounds=0:1|0:2|0:4|0:6\r\n");
+            File.WriteAllText(memory, "Page=Media\r\nSounds=0:1|0:2|0:4|0:6\r\nChannels=10|101|General 20|201|Homework%20room\r\nRecent=10|102|Raid%20night 30|301|Chess\r\n");
             var fake = new List<ShareWindow>
             {
                 new ShareWindow { Pid = 1, Title = "Racing game" }, new ShareWindow { Pid = 2, Title = "Notes" },
@@ -64,6 +75,10 @@ namespace BetterNotifications
                 new Shot("discord-muted-streaming", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(true, false, true, true), false),
                 new Shot("discord-not-in-voice", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(false, false, false, false), false),
                 new Shot("discord-setup", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, setup, false),
+                new Shot("discord-join", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(false, false, false, false), false),
+                new Shot("discord-voice", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(false, false, false, true), false),
+                new Shot("channels", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Channels, playing, Voice(false, false, false, true), false),
+                new Shot("channels-server", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Channels, playing, Voice(false, false, false, true), false) { Guild = "10" },
                 new Shot("soundboard", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Sounds, playing, Voice(false, false, false, true), false),
                 new Shot("soundboard-edit", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Edit, playing, Voice(false, false, false, true), false),
                 new Shot("stream-list", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Windows, playing, Voice(false, false, false, true), false),
@@ -75,6 +90,8 @@ namespace BetterNotifications
                         var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = true };
                         using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")))
                         {
+                            f.ChannelSource = Channels;
+                            f.ShowServer(s.Guild);
                             using (var bmp = f.Preview(s.Open, s.Page, s.Menu, s.State, s.Media, fake, 1.5f, .72f, .5f, s.Hover))
                             using (var canvas = new Bitmap(520, Math.Max(150, bmp.Height + 40)))
                             using (var g = Graphics.FromImage(canvas))
@@ -92,7 +109,7 @@ namespace BetterNotifications
 
         sealed class Shot
         {
-            public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
+            public string Guild = ""; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
             public Shot(string name, IslandMode mode, bool open, IslandPage page, IslandMenu menu, MediaInfo media, DiscordState state, bool hover)
             { Name = name; Mode = mode; Open = open; Page = page; Menu = menu; Media = media; State = state; Hover = hover; }
         }

@@ -20,6 +20,47 @@ namespace BetterNotifications
     }
 
     /// <summary>
+    /// Decides which picture belongs to the song that is shown. Windows reports a new title first and the new picture a
+    /// little later, so a picture that has not changed along with the title is only kept for now and read again.
+    /// Pure, so it can be tested with made-up pictures (hashes).
+    /// </summary>
+    sealed class CoverTracker
+    {
+        public enum Outcome { Stale, Same, Replaced }
+        public const int Retries = 2;
+        public static readonly int[] RetryMs = { 700, 2500 };
+
+        int seq, tries;
+        bool provisional;
+        public string Key = "", Hash;           // of the shown song and its picture (null: none, the placeholder is drawn)
+
+        /// <summary>Call before reading the picture; only the newest reading may change anything.</summary>
+        public int Begin() { return ++seq; }
+
+        public Outcome Apply(int ticket, string key, string hash)
+        {
+            if (ticket != seq) return Outcome.Stale;
+            if (key != Key)
+            {
+                string before = Hash;
+                Key = key; Hash = hash; tries = 0;
+                provisional = hash == null || (before != null && before == hash);       // the same picture as the song before, or none: it may not have arrived yet
+                return before != null && before == hash ? Outcome.Same : Outcome.Replaced;
+            }
+            if (hash == Hash) return Outcome.Same;
+            Hash = hash;
+            provisional = hash == null;
+            return Outcome.Replaced;
+        }
+
+        /// <summary>The picture is read again a moment later, twice at most; the same album really does share one picture.</summary>
+        public bool WantRetry { get { return provisional && tries < Retries; } }
+        public int RetryDelay { get { return RetryMs[Math.Min(tries, RetryMs.Length - 1)]; } }
+        public void Retried() { tries++; if (tries >= Retries) provisional = false; }
+        public void Reset() { seq++; Key = ""; Hash = null; provisional = false; tries = 0; }
+    }
+
+    /// <summary>
     /// The media Windows knows about (music, videos, browser tabs), through the system media controls. It works on
     /// events: nothing runs between them. Everything it raises and every call to it is on the UI thread.
     /// </summary>
@@ -35,7 +76,8 @@ namespace BetterNotifications
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, CurrentSessionChangedEventArgs> onCurrent;
         bool running, again, disposed, started, faked;
         int epoch;                          // counts up with every Stop, so a Start that was overtaken does nothing
-        string coverKey = "";
+        readonly CoverTracker covers = new CoverTracker();
+        bool retrying;
 
         public MediaInfo Current { get; private set; }
         public event Action Changed;
@@ -81,7 +123,7 @@ namespace BetterNotifications
             var old = Current;
             Current = null;
             if (old != null && old.Cover != null && !faked) old.Cover.Dispose();
-            coverKey = "";
+            covers.Reset();
         }
 
         public void Dispose() { disposed = true; Stop(); }
@@ -156,16 +198,17 @@ namespace BetterNotifications
             info.Title = p.Title ?? "";
             info.Artist = !string.IsNullOrEmpty(p.Artist) ? p.Artist : (p.AlbumArtist ?? "");
             if (info.Title.Length == 0 && info.Artist.Length == 0) { Set(null); return; }
-            // The picture is only fetched again when the song changes
+            // The picture is read on every change and compared with the one shown: Windows may deliver it after the title
+            int ticket = covers.Begin();
+            byte[] bytes = await LoadBytes(p);
+            if (disposed || manager == null) return;
+            var outcome = covers.Apply(ticket, info.Key, bytes == null ? null : Hash(bytes));
+            if (outcome == CoverTracker.Outcome.Stale) return;
             var old = Current;
-            if (old != null && old.Cover != null && coverKey == info.Key) info.Cover = old.Cover;
-            else
-            {
-                info.Cover = await LoadCover(p);
-                coverKey = info.Key;
-            }
-            if (disposed || manager == null) { if (info.Cover != null && (old == null || old.Cover != info.Cover)) info.Cover.Dispose(); return; }
+            if (outcome == CoverTracker.Outcome.Same && old != null && old.Cover != null) info.Cover = old.Cover;
+            else info.Cover = bytes == null ? null : Picture(bytes);
             Set(info);
+            if (covers.WantRetry && !retrying) Retry();
         }
 
         /// <summary>The one that is playing; if several are, the one Windows calls current; if none, the current one.</summary>
@@ -181,7 +224,23 @@ namespace BetterNotifications
             return all.Count > 0 ? all[0] : null;
         }
 
-        static async Task<Bitmap> LoadCover(GlobalSystemMediaTransportControlsSessionMediaProperties p)
+        void Retry()
+        {
+            retrying = true;
+            int ms = covers.RetryDelay;
+            covers.Retried();
+            Task.Delay(ms).ContinueWith(t => post(delegate { retrying = false; if (!disposed && manager != null) Queue(); }));
+        }
+
+        static string Hash(byte[] b) { using (var sha = System.Security.Cryptography.SHA1.Create()) return Convert.ToBase64String(sha.ComputeHash(b)); }
+
+        static Bitmap Picture(byte[] bytes)
+        {
+            try { using (var stream = new MemoryStream(bytes)) using (var img = Image.FromStream(stream)) return Square(img, 96); }
+            catch (Exception) { return null; }
+        }
+
+        static async Task<byte[]> LoadBytes(GlobalSystemMediaTransportControlsSessionMediaProperties p)
         {
             try
             {
@@ -195,8 +254,7 @@ namespace BetterNotifications
                     var bytes = new byte[random.Size];
                     reader.ReadBytes(bytes);
                     reader.DetachStream();
-                    using (var stream = new MemoryStream(bytes))
-                    using (var img = Image.FromStream(stream)) return Square(img, 96);
+                    return bytes;
                 }
             }
             catch (Exception) { return null; }

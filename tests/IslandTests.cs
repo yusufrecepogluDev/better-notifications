@@ -98,7 +98,7 @@ namespace BetterNotifications
                         else Send(Ipc.Frame, Dict("cmd", cmd, "data", data, "evt", null, "nonce", nonce));
                     }
                 }
-                catch (Exception) { }
+                catch (Exception ex) { Console.WriteLine("fake Discord stopped: " + ex); }
                 ClientGone = true;
             }
 
@@ -126,8 +126,8 @@ namespace BetterNotifications
         static void Island()
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
-            Step("places", IslandPlaces); Step("title scroll", TitleScroll); Step("pictures", IslandPictures);
-            Step("fake Discord", DiscordWithFakeApp); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
+            Step("places", IslandPlaces); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
+            Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
         }
 
         /// <summary>A test that waits for something that never comes must fail, not hang the whole run.</summary>
@@ -276,9 +276,9 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ places on the island
 
-        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false)
+        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false)
         {
-            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
         }
 
         static void IslandPlaces()
@@ -312,6 +312,11 @@ namespace BetterNotifications
                     kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Edit, sounds: 30, scroll: 7));
                     kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Edit, sounds: 0));
                     kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Windows, windows: 2));
+                    kinds.Add(View(IslandPage.Media, both, rtl, openApp: true));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, voice: false));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Channels, channels: 0));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Channels, channels: 3));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Channels, channels: 40, scroll: 9));
                     kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Windows, windows: 24, scroll: 99));
                 }
             foreach (float k in new[] { 1f, 1.25f, 2f })
@@ -379,6 +384,23 @@ namespace BetterNotifications
             Eq("25 26 27 28 29", string.Join(" ", IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Windows, windows: 30, scroll: 500), 1f).Items.Where(i => i.Kind == Kind.WindowRow).Select(i => i.Index.ToString())), "scrolling stops at the end of the list");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Windows, windows: 2), 1f).Size.Height < IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Windows, windows: 20), 1f).Size.Height, "a short list is a short island");
             Eq(true, grid.Find(Kind.EditToggle) != null && edit.Find(Kind.EditToggle) != null, "edit button on both sound pages");
+
+            // the cover and the text open the app that plays, when it is known
+            var known = IslandLayout.Expanded(View(IslandPage.Media, openApp: true), 1f);
+            Eq("Cover Title Artist", string.Join(" ", new[] { Kind.Cover, Kind.Title, Kind.Artist }.Select(x => known.At(new Point(known.Find(x).Rect.X + 3, known.Find(x).Rect.Y + 3)).Kind.ToString())), "cover, title and artist can be clicked");
+            Eq(null, m.At(new Point(m.Find(Kind.Cover).Rect.X + 3, m.Find(Kind.Cover).Rect.Y + 3)), "an app that is not known: the cover is no button");
+
+            // the way into the list of channels, and out of a channel
+            var inVoice = IslandLayout.Expanded(View(IslandPage.Discord), 1f);
+            Eq(true, inVoice.Find(Kind.Leave) != null && inVoice.Find(Kind.Join) != null && inVoice.Find(Kind.Channels).Enabled, "in a channel: the line opens the list and there is a Leave button");
+            Eq(true, out_.Find(Kind.Leave) == null && out_.Find(Kind.Join) != null && out_.Find(Kind.Channels).Enabled, "not in a channel: the page itself offers the list, and nothing to leave");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.Waiting), 1f).Find(Kind.OpenDiscord) != null, "the Discord button is there even when Discord is not connected");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.OpenDiscord).Enabled, "and when it is not set up");
+            var chans = IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 40, scroll: 9), 1f);
+            Eq("9 10 11 12 13", string.Join(" ", chans.Items.Where(i => i.Kind == Kind.ChannelRow).Select(i => i.Index.ToString())), "five channels at a time, scrolled");
+            Eq(true, chans.Size.Width == 300 && chans.Size.Height <= 200, "the list keeps the width of the island");
+            Eq(Kind.ChannelStar, chans.At(new Point(chans.Find(Kind.ChannelStar).Rect.X + 2, chans.Find(Kind.ChannelStar).Rect.Y + 2)).Kind, "the star is its own button, left of the name");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 0), 1f).Find(Kind.Empty) != null, "nothing to list: a line says so");
         }
 
         static void TitleScroll()
@@ -583,6 +605,195 @@ namespace BetterNotifications
             }
         }
 
+        // ------------------------------------------------------------------ the picture of the song
+
+        static void CoverTracking()
+        {
+            var c = new CoverTracker();
+            Eq(CoverTracker.Outcome.Replaced, c.Apply(c.Begin(), "A", "picA"), "first song, first picture");
+
+            // The title changes first, the picture comes later
+            int t = c.Begin();
+            Eq(CoverTracker.Outcome.Same, c.Apply(t, "B", "picA"), "new title, still the old picture: nothing is replaced yet");
+            Eq(true, c.WantRetry, "but the picture is read again soon");
+            Eq(700, c.RetryDelay, "after 0.7 s");
+            c.Retried();
+            Eq(CoverTracker.Outcome.Replaced, c.Apply(c.Begin(), "B", "picB"), "the new picture arrives and replaces it");
+            Eq(false, c.WantRetry, "and then it is left alone");
+            Eq("B picB", c.Key + " " + c.Hash, "state after it");
+
+            // The same album: the same picture is right, and the rereading stops by itself
+            Eq(CoverTracker.Outcome.Same, c.Apply(c.Begin(), "C", "picB"), "next song of the same album");
+            Eq(true, c.WantRetry, "is checked");
+            c.Retried(); Eq(CoverTracker.Outcome.Same, c.Apply(c.Begin(), "C", "picB"), "still the same");
+            Eq(true, c.WantRetry, "once more");
+            Eq(2500, c.RetryDelay, "after 2.5 s");
+            c.Retried(); Eq(CoverTracker.Outcome.Same, c.Apply(c.Begin(), "C", "picB"), "same again");
+            Eq(false, c.WantRetry, "then it stops: twice at most");
+
+            // No picture: the placeholder, never the old cover
+            Eq(CoverTracker.Outcome.Replaced, c.Apply(c.Begin(), "D", null), "a song without a picture");
+            Eq(null, c.Hash, "shows the placeholder");
+            Eq(true, c.WantRetry, "but may still get one");
+            c.Retried();
+            Eq(CoverTracker.Outcome.Replaced, c.Apply(c.Begin(), "D", "picD"), "a picture that comes late");
+            Eq("picD", c.Hash, "is taken");
+            Eq(CoverTracker.Outcome.Replaced, c.Apply(c.Begin(), "D", null), "a picture that goes away is dropped, not kept");
+            Eq(null, c.Hash, "placeholder again");
+
+            // A slow reading for an older song must not overwrite a newer one
+            int slow = c.Begin();
+            int fast = c.Begin();
+            Eq(CoverTracker.Outcome.Replaced, c.Apply(fast, "F", "picF"), "the newest reading is used");
+            Eq(CoverTracker.Outcome.Stale, c.Apply(slow, "E", "picE"), "an older one that comes later is ignored");
+            Eq("F picF", c.Key + " " + c.Hash, "nothing was overwritten");
+
+            // Two quick skips
+            var q = new CoverTracker();
+            q.Apply(q.Begin(), "1", "p1");
+            int a = q.Begin(); int b = q.Begin();
+            Eq(CoverTracker.Outcome.Replaced, q.Apply(b, "3", "p3"), "the third song is read first");
+            Eq(CoverTracker.Outcome.Stale, q.Apply(a, "2", "p2"), "the second song's picture arrives late and is dropped");
+            Eq("3 p3", q.Key + " " + q.Hash, "the third song keeps its own picture");
+            q.Reset();
+            Eq(CoverTracker.Outcome.Stale, q.Apply(b, "3", "p3"), "after a reset nothing old is accepted");
+        }
+
+        static void AppWindows()
+        {
+            var w = new List<TopWindow>
+            {
+                new TopWindow { Handle = new IntPtr(1), Program = "chrome", Title = "Mail" },
+                new TopWindow { Handle = new IntPtr(2), Program = "opera", Title = "News" },
+                new TopWindow { Handle = new IntPtr(3), Program = "chrome", Title = "Night Drive - Music" },
+                new TopWindow { Handle = new IntPtr(4), Program = "chrome", Title = "Notes" },
+            };
+            Eq(new IntPtr(3), AppFocus.Choose(w, new[] { "chrome" }, "night drive", false), "the window that shows the song, whatever its case");
+            Eq(new IntPtr(1), AppFocus.Choose(w, new[] { "chrome" }, "Other song", false), "no title match: the one that was in front last");
+            Eq(new IntPtr(1), AppFocus.Choose(w, new[] { "chrome" }, "", false), "no title at all: the same");
+            Eq(IntPtr.Zero, AppFocus.Choose(w, new[] { "chrome" }, "Other song", true), "a web app is never guessed from the browser's windows");
+            Eq(new IntPtr(3), AppFocus.Choose(w, new[] { "chrome" }, "Night Drive", true), "unless its own window shows the title");
+            Eq(IntPtr.Zero, AppFocus.Choose(w, new[] { "firefox" }, "Mail", false), "another program's windows are never taken");
+            Eq(new IntPtr(2), AppFocus.Choose(w, new[] { "opera" }, null, false), "one window of the program");
+            Eq(IntPtr.Zero, AppFocus.Choose(new List<TopWindow>(), new[] { "opera" }, "x", false), "no window: nothing chosen, the app is started instead");
+            Eq(true, AppFocus.Known("OperaSoftware.OperaGXWebBrowser.1") && AppFocus.Known("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic") && !AppFocus.Known("SomeVendor.SomeApp") && !AppFocus.Known(""), "only apps that can be told for sure are opened");
+            Eq(true, AppFocus.IsWebApp("Chrome._crx_abc") && !AppFocus.IsWebApp("Chrome"), "web apps are told from the browser");
+        }
+
+        static void ChannelMemory()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), path = Path.Combine(dir, "i.ini");
+            try
+            {
+                string longName = new string('x', 300), rtl = "قناة الصوت | שרת";
+                var m = new IslandMemory();
+                foreach (var n in new[] { "Game night", "a|b|c", "100% fun \U0001F3AE", rtl, longName }) m.Channels.Add(new IslandMemory.ChannelRef { Guild = "10", Id = "id" + m.Channels.Count, Name = n });
+                m.AddRecent(new IslandMemory.ChannelRef { Guild = "10", Id = "r1", Name = "Lounge" });
+                m.Save(path);
+                var b = IslandMemory.Load(path);
+                Eq(string.Join("\n", m.Channels.Select(c => c.Id + c.Name)), string.Join("\n", b.Channels.Select(c => c.Id + c.Name)), "favourite channels survive with any name");
+                Eq("Lounge", b.Recent.Single().Name, "recent channel survives");
+                Eq(false, File.ReadAllText(path).Contains("a|b|c"), "a name cannot break the line");
+                var r = new IslandMemory();
+                for (int i = 0; i < 9; i++) r.AddRecent(new IslandMemory.ChannelRef { Id = "c" + i });
+                r.AddRecent(new IslandMemory.ChannelRef { Id = "c7" });
+                Eq("c7 c8 c6 c5 c4", string.Join(" ", r.Recent.Select(c => c.Id)), "five recent, newest first, no repeats");
+                for (int i = 0; i < 15; i++) r.ToggleChannel(new IslandMemory.ChannelRef { Id = "f" + i });
+                Eq(12, r.Channels.Count, "at most twelve favourites");
+                Eq(false, r.ToggleChannel(new IslandMemory.ChannelRef { Id = "f14" }), "the star toggles off");
+                Eq(true, r.ToggleChannel(new IslandMemory.ChannelRef { Id = "f14" }), "and on");
+                File.WriteAllText(path, "Channels=bad|| 10|ok|%ZZ x\r\nRecent=");
+                Eq("ok", IslandMemory.Load(path).Channels.Single(c => c.Id == "ok").Id, "a damaged line is read as far as it goes");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void DiscordChannelsWithFakeApp()
+        {
+            const string id = "323456789012345678", secretName = "ZzSecretServerName";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            using (var server = new FakeDiscord(null))
+            try
+            {
+                new DiscordVault { ClientId = id, Access = "tok", Refresh = "r", Expires = DateTime.UtcNow.AddDays(3) }.Save(vault);
+                string current = null, currentGuild = null;
+                string longName = new string('n', 300);
+                server.Answer = (cmd, args) =>
+                {
+                    switch (cmd)
+                    {
+                        case "GET_VOICE_SETTINGS": return Dict("mute", false, "deaf", false);
+                        case "GET_SELECTED_VOICE_CHANNEL": return current == null ? null : Dict("id", current, "name", "Room " + current, "guild_id", currentGuild);
+                        case "GET_GUILDS": return Dict("guilds", new object[] { Dict("id", "10", "name", secretName), Dict("id", "20", "name", "שרת") });
+                        case "GET_CHANNELS":
+                            return Dict("channels", new object[] { Dict("id", "101", "name", "General", "type", 2), Dict("id", "102", "name", "text", "type", 0), Dict("id", "103", "name", "Stage", "type", 13), Dict("id", "104", "name", longName, "type", 2), Dict("id", "105", "name", "Category", "type", 4) });
+                        case "SELECT_VOICE_CHANNEL":
+                        {
+                            string ch = Json.Str(args, "channel_id");
+                            if (ch == null) { current = null; server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", null, "guild_id", null)); return null; }
+                            if (ch == "999") return new Err { Code = 5001, Message = "timed out" };
+                            if (ch == "998") return new Err { Code = 4005, Message = "invalid permissions" };
+                            if (ch == "997") return new Err { Code = 4004, Message = "invalid channel" };
+                            if (current != null && !Json.Flag(args, false, "force")) return new Err { Code = 5003, Message = "force required" };
+                            current = ch; currentGuild = "10";
+                            server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", ch, "guild_id", "10"));
+                            return Dict("id", ch, "name", "Room " + ch, "guild_id", "10");
+                        }
+                        default: return null;
+                    }
+                };
+                using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                {
+                    link.Configure(true, id);
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready, 8000), "ready");
+                    Thread.Sleep(200);
+                    Eq(false, server.Saw("SELECT_VOICE_CHANNEL"), "nothing is ever joined by itself");
+                    Eq(false, server.Saw("GET_GUILDS") || server.Saw("GET_CHANNELS"), "and nothing is listed before the list is opened");
+
+                    link.LoadGuilds();
+                    Eq(true, Until(() => link.State.Guilds.Length == 2, 4000), "servers are listed");
+                    Eq(secretName + "|שרת", string.Join("|", link.State.Guilds.Select(g => g.Name)), "with their names, right-to-left too");
+                    Eq(null, link.ChannelsOf("10"), "channels are not asked for until a server is opened");
+                    Eq(false, server.Saw("GET_CHANNELS"), "not one request per server");
+                    link.LoadChannels("10");
+                    Eq(true, Until(() => link.ChannelsOf("10") != null, 4000), "a server's channels are listed");
+                    Eq("101 103 104", string.Join(" ", link.ChannelsOf("10").Select(c => c.Id)), "voice and stage channels only");
+                    Eq(300, link.ChannelsOf("10").Single(c => c.Id == "104").Name.Length, "a long name arrives whole");
+                    Eq("10", Json.Str(server.ArgsOf("GET_CHANNELS"), "guild_id"), "asked for that server");
+
+                    link.Join("101");
+                    Eq(true, Until(() => link.State.InVoice && link.State.ChannelId == "101" && link.State.Joining == "", 4000), "joining: the state comes from what Discord says");
+                    Eq("Room 101 10", link.State.Channel + " " + link.State.GuildId, "name and server of the channel we are in");
+                    var args = server.ArgsOf("SELECT_VOICE_CHANNEL");
+                    Eq("101 15", Json.Str(args, "channel_id") + " " + Json.Str(args, "timeout"), "with a timeout");
+                    Eq(null, Json.Str(args, "force"), "without force when we were not in a channel");
+
+                    link.Join("103");
+                    Eq(true, Until(() => link.State.ChannelId == "103", 4000), "an explicit click moves us from one channel to another");
+                    lock (server.Commands) { int last = server.Commands.LastIndexOf("SELECT_VOICE_CHANNEL"); Eq(true, Json.Flag(server.Args[last], false, "force"), "forced, as the docs require when we are somewhere else"); }
+
+                    link.Join("999");
+                    Eq(true, Until(() => link.State.Join == JoinResult.Timeout && link.State.Joining == "", 4000), "a timeout is shown");
+                    Eq("103", link.State.ChannelId, "and we are where we were");
+                    link.Join("998");
+                    Eq(true, Until(() => link.State.Join == JoinResult.NeedScope, 4000), "a missing scope asks to press Connect again");
+                    link.Join("997");
+                    Eq(true, Until(() => link.State.Join == JoinResult.Failed, 4000), "any other failure is a short line");
+                    link.Join("101");
+                    Eq(true, Until(() => link.State.ChannelId == "101" && link.State.Join == JoinResult.None, 4000), "a join that works clears it");
+
+                    link.Leave();
+                    Eq(true, Until(() => !link.State.InVoice && link.State.ChannelId == "", 4000), "leaving");
+                    current = "104"; currentGuild = "10";
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", "104", "guild_id", "10"));
+                    Eq(true, Until(() => link.State.ChannelId == "104", 4000), "a channel joined in Discord itself shows up");
+                }
+                string log = File.Exists(Log.FilePath) ? File.ReadAllText(Log.FilePath) : "";
+                Eq(false, log.Contains(secretName) || log.Contains(longName), "server and channel names never go to the log");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
         static void DiscordNotThere()
         {
             string prefix = "bn-test-none-" + Guid.NewGuid().ToString("N").Substring(0, 8) + "-";
@@ -595,7 +806,7 @@ namespace BetterNotifications
                 Eq(true, Until(() => link.State.Status == DiscordStatus.Waiting, 4000), "Discord not running: waiting, quietly");
                 link.Configure(false, "123456789012345678");
                 Eq(DiscordStatus.Off, link.State.Status, "switched off");
-                link.SetMuted(true); link.Play(new DiscordSound { Id = "1" }); link.StartShare(1); link.StopShare(); link.LoadSounds();
+                link.SetMuted(true); link.Play(new DiscordSound { Id = "1" }); link.StartShare(1); link.StopShare(); link.LoadSounds(); link.Join("1"); link.Leave(); link.LoadGuilds(); link.LoadChannels("1");
                 Eq(DiscordStatus.Off, link.State.Status, "commands without a connection do nothing");
                 link.SignIn();
                 Eq(DiscordStatus.Off, link.State.Status, "Connect while switched off does nothing");

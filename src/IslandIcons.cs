@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 
 namespace BetterNotifications
 {
-    enum Glyph { Note, Headset, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause }
+    enum Glyph { Chevron, Enter, Open, Note, Headset, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause }
 
     /// <summary>The small pictures on the island, drawn as lines so they stay sharp at any scale and need no font.</summary>
     static class IslandIcons
@@ -23,6 +23,19 @@ namespace BetterNotifications
                 Func<float, float, float, float, RectangleF> box = (x, y, bw, bh) => new RectangleF(r.X + r.Width * x, r.Y + r.Height * y, r.Width * bw, r.Height * bh);
                 switch (glyph)
                 {
+                    case Glyph.Chevron: g.DrawLines(pen, Lang.RightToLeft ? new[] { p(.64f, .14f), p(.3f, .5f), p(.64f, .86f) } : new[] { p(.36f, .14f), p(.7f, .5f), p(.36f, .86f) }); break;
+                    case Glyph.Enter:
+                        // an arrow going into a doorway: join a channel
+                        g.DrawLines(pen, new[] { p(.45f, .16f), p(.82f, .16f), p(.82f, .84f), p(.45f, .84f) });
+                        g.DrawLine(pen, p(.14f, .5f), p(.62f, .5f));
+                        g.DrawLines(pen, new[] { p(.44f, .3f), p(.64f, .5f), p(.44f, .7f) });
+                        break;
+                    case Glyph.Open:
+                        // a window with an arrow leaving it: go to the app
+                        g.DrawLines(pen, new[] { p(.44f, .18f), p(.16f, .18f), p(.16f, .84f), p(.82f, .84f), p(.82f, .56f) });
+                        g.DrawLine(pen, p(.4f, .6f), p(.84f, .16f));
+                        g.DrawLines(pen, new[] { p(.58f, .16f), p(.84f, .16f), p(.84f, .42f) });
+                        break;
                     case Glyph.Prev:
                         g.FillPolygon(br, new[] { p(.82f, .2f), p(.82f, .8f), p(.34f, .5f) });
                         g.FillRectangle(br, box(.2f, .2f, .12f, .6f));
