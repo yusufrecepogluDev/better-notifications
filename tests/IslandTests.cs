@@ -133,7 +133,7 @@ namespace BetterNotifications
         static void Island()
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
-            Step("places", IslandPlaces); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
+            Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
             Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
         }
 
@@ -283,9 +283,9 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ places on the island
 
-        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false)
+        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false, bool seek = false, bool canSeek = true)
         {
-            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
         }
 
         static void IslandPlaces()
@@ -309,6 +309,8 @@ namespace BetterNotifications
                 foreach (var both in new[] { false, true })
                 {
                     kinds.Add(View(IslandPage.Media, both, rtl));
+                    kinds.Add(View(IslandPage.Media, both, rtl, seek: true, canSeek: true));
+                    kinds.Add(View(IslandPage.Media, both, rtl, seek: true, canSeek: false));
                     kinds.Add(View(IslandPage.Media, both, rtl, media: false));
                     kinds.Add(View(IslandPage.Discord, both, rtl));
                     kinds.Add(View(IslandPage.Discord, both, rtl, voice: false));
@@ -410,6 +412,64 @@ namespace BetterNotifications
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 0), 1f).Find(Kind.Empty) != null, "nothing to list: a line says so");
         }
 
+        static void SeekBar()
+        {
+            var t0 = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+            var len = TimeSpan.FromSeconds(120);
+
+            // Position now: playing, playback rate, paused, clamped, past the end
+            Eq(TimeSpan.FromSeconds(25), MediaInfo.PositionNow(TimeSpan.FromSeconds(10), len, t0, true, 1, t0.AddSeconds(15)), "playing advances from PositionAt");
+            Eq(TimeSpan.FromSeconds(40), MediaInfo.PositionNow(TimeSpan.FromSeconds(10), len, t0, true, 2, t0.AddSeconds(15)), "playing takes the playback rate into account");
+            Eq(TimeSpan.FromSeconds(25), MediaInfo.PositionNow(TimeSpan.FromSeconds(10), len, t0, true, 0, t0.AddSeconds(15)), "unknown playback rate falls back to normal speed");
+            Eq(TimeSpan.FromSeconds(10), MediaInfo.PositionNow(TimeSpan.FromSeconds(10), len, t0, false, 1, t0.AddSeconds(50)), "paused stays where it was");
+            Eq(TimeSpan.Zero, MediaInfo.PositionNow(TimeSpan.FromSeconds(-5), len, t0, false, 1, t0), "negative position clamps to zero");
+            Eq(TimeSpan.FromSeconds(10), MediaInfo.PositionNow(TimeSpan.FromSeconds(10), len, t0, true, 1, t0.AddSeconds(-5)), "a clock slightly behind PositionAt does not step backwards");
+            Eq(len, MediaInfo.PositionNow(TimeSpan.FromSeconds(100), len, t0, true, 1, t0.AddSeconds(50)), "playing past the end clamps to the length");
+            Eq(len, MediaInfo.PositionNow(TimeSpan.FromSeconds(150), len, t0, false, 1, t0), "paused past the end clamps to the length");
+            Eq(TimeSpan.Zero, MediaInfo.PositionNow(TimeSpan.FromSeconds(10), TimeSpan.Zero, t0, true, 1, t0.AddSeconds(5)), "unknown length stays at zero");
+            Eq(false, new MediaInfo { Length = TimeSpan.Zero }.HasTimeline, "unknown length hides the seek bar");
+            Eq(false, new MediaInfo { Length = TimeSpan.FromMilliseconds(999) }.HasTimeline, "under one second hides the seek bar");
+            Eq(true, new MediaInfo { Length = TimeSpan.FromSeconds(1) }.HasTimeline, "one second or more shows the seek bar");
+            var sample = new MediaInfo { Position = TimeSpan.FromSeconds(20), Length = len, PositionAt = t0, Playing = true, PlaybackRate = 1.5 };
+            Eq(TimeSpan.FromSeconds(35), sample.PositionNow(t0.AddSeconds(10)), "MediaInfo helper uses its own fields");
+
+            // Layout with and without the seek bar, hit testing and right-to-left
+            var plain = IslandLayout.Expanded(View(IslandPage.Media, seek: false), 1f);
+            var withSeek = IslandLayout.Expanded(View(IslandPage.Media, seek: true, canSeek: true), 1f);
+            var readOnly = IslandLayout.Expanded(View(IslandPage.Media, seek: true, canSeek: false), 1f);
+            Eq(null, plain.Find(Kind.Seek), "no seek bar without a length");
+            Eq(true, withSeek.Size.Height > plain.Size.Height && withSeek.Size.Height - plain.Size.Height <= 12, "seek bar grows the media page by at most 12 px");
+            var bar = withSeek.Find(Kind.Seek);
+            Eq(true, bar != null && bar.Rect.Height >= 10, "seek bar has a bigger hit area than its thin line");
+            Eq(true, bar.Rect.Top >= withSeek.Find(Kind.Play).Rect.Bottom && bar.Rect.Bottom <= withSeek.Find(Kind.VolApp).Rect.Top, "seek bar sits between the keys and the volume row");
+            Eq(false, bar.Rect.IntersectsWith(withSeek.Find(Kind.Cover).Rect), "seek bar does not touch the cover");
+            Eq(true, new Rectangle(Point.Empty, withSeek.Size).Contains(bar.Rect), "seek bar sits inside the page");
+            Eq(Kind.Seek, withSeek.At(new Point(bar.Rect.X + bar.Rect.Width / 2, bar.Rect.Y + 1)).Kind, "hit test finds the seek bar near its top edge");
+            Eq(Kind.Seek, withSeek.At(new Point(bar.Rect.X + bar.Rect.Width / 2, bar.Rect.Bottom - 1)).Kind, "and near its bottom edge");
+            var roBar = readOnly.Find(Kind.Seek);
+            Eq(true, roBar != null && !roBar.Enabled, "display-only seek bar is present but disabled");
+            Eq(null, readOnly.At(new Point(roBar.Rect.X + roBar.Rect.Width / 2, roBar.Rect.Y + roBar.Rect.Height / 2)), "display-only seek bar is not clickable");
+
+            // Right-to-left layout and seek value from a mouse x
+            var rtl = IslandLayout.Expanded(View(IslandPage.Media, rtl: true, seek: true, canSeek: true), 1f);
+            var rtlBar = rtl.Find(Kind.Seek);
+            Eq(true, rtlBar != null && new Rectangle(Point.Empty, rtl.Size).Contains(rtlBar.Rect), "right-to-left seek bar stays inside the page");
+            Eq(bar.Rect, rtlBar.Rect, "symmetric seek bar stays centered when mirrored");
+
+            var trackLen = TimeSpan.FromSeconds(200);
+            int leftEdge = bar.Rect.X + 6, rightEdge = bar.Rect.Right - 6, mid = (leftEdge + rightEdge) / 2;
+            Eq(TimeSpan.Zero, IslandLayout.SeekValue(bar.Rect, leftEdge, trackLen, 1f, false), "left end is zero");
+            Eq(TimeSpan.Zero, IslandLayout.SeekValue(bar.Rect, bar.Rect.X - 40, trackLen, 1f, false), "past the left clamps to zero");
+            Eq(TimeSpan.FromSeconds(100), IslandLayout.SeekValue(bar.Rect, mid, trackLen, 1f, false), "middle is half the length");
+            Eq(trackLen, IslandLayout.SeekValue(bar.Rect, rightEdge, trackLen, 1f, false), "right end is the full length");
+            Eq(trackLen, IslandLayout.SeekValue(bar.Rect, bar.Rect.Right + 40, trackLen, 1f, false), "past the right clamps to the length");
+            Eq(TimeSpan.Zero, IslandLayout.SeekValue(rtlBar.Rect, rightEdge, trackLen, 1f, true), "right-to-left starts at the right end");
+            Eq(TimeSpan.FromSeconds(100), IslandLayout.SeekValue(rtlBar.Rect, mid, trackLen, 1f, true), "right-to-left middle is still half");
+            Eq(trackLen, IslandLayout.SeekValue(rtlBar.Rect, leftEdge, trackLen, 1f, true), "right-to-left ends at the left end");
+            Eq(trackLen, IslandLayout.SeekValue(bar.Rect, leftEdge + 67, trackLen, 1f, false) + IslandLayout.SeekValue(rtlBar.Rect, leftEdge + 67, trackLen, 1f, true), "right-to-left mirrors every point along the bar");
+            Eq(TimeSpan.Zero, IslandLayout.SeekValue(bar.Rect, mid, TimeSpan.Zero, 1f, false), "zero length always maps to zero");
+        }
+
         static void TitleScroll()
         {
             bool moving; double wait;
@@ -457,8 +517,10 @@ namespace BetterNotifications
                         using (var b = f.Preview(true, IslandPage.Discord, menu, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 300, "Discord page " + menu + " draws");
                     using (var b = f.Preview(true, IslandPage.Discord, IslandMenu.None, new DiscordState { Status = DiscordStatus.NoSetup }, info, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "not set up draws");
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, null, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "nothing playing draws");
+                    var seekInfo = new MediaInfo { AppId = "Fake.Player", Title = "Song", Artist = "Band", Playing = true, CanToggle = true, CanSeek = true, Position = TimeSpan.FromSeconds(40), Length = TimeSpan.FromSeconds(120), PositionAt = DateTime.UtcNow, Cover = info.Cover };
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .5f, .5f, false)) Eq(f.CurrentLayout.Size, b.Size, "media page with seek bar draws");
                     Lang.Use("ar");
-                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
                     using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 120, "compact bar right to left draws");
                     Lang.Use("en");
 

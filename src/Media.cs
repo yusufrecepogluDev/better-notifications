@@ -13,10 +13,31 @@ namespace BetterNotifications
     sealed class MediaInfo
     {
         public string AppId = "", Title = "", Artist = "";
-        public bool Playing, CanToggle, CanPrev, CanNext;
+        public bool Playing, CanToggle, CanPrev, CanNext, CanSeek;
+        public TimeSpan Position, Length, StartTime;
+        public DateTime PositionAt;
+        public double PlaybackRate = 1;
         public Bitmap Cover;        // 96 px square; owned by the watcher, which may dispose it when the next one comes
 
         public string Key { get { return AppId + "\u0001" + Title + "\u0001" + Artist; } }
+        public bool HasTimeline { get { return Length >= TimeSpan.FromSeconds(1); } }
+        public TimeSpan PositionNow(DateTime utcNow) { return PositionNow(Position, Length, PositionAt, Playing, PlaybackRate, utcNow); }
+
+        /// <summary>Where the track is now: while playing it moves forward from PositionAt at the playback rate, kept within 0..Length.</summary>
+        public static TimeSpan PositionNow(TimeSpan position, TimeSpan length, DateTime positionAt, bool playing, double rate, DateTime utcNow)
+        {
+            if (length <= TimeSpan.Zero) return TimeSpan.Zero;
+            double ticks = position.Ticks;
+            if (playing && positionAt != DateTime.MinValue)
+            {
+                double speed = rate > 0 && !double.IsInfinity(rate) ? rate : 1;
+                double elapsed = (utcNow - positionAt).Ticks;
+                if (elapsed > 0) ticks += elapsed * speed;
+            }
+            if (ticks <= 0) return TimeSpan.Zero;
+            if (ticks >= length.Ticks) return length;
+            return TimeSpan.FromTicks((long)Math.Round(ticks));
+        }
     }
 
     /// <summary>
@@ -72,6 +93,7 @@ namespace BetterNotifications
         GlobalSystemMediaTransportControlsSession picked;
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSession, MediaPropertiesChangedEventArgs> onProps;
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSession, PlaybackInfoChangedEventArgs> onPlayback;
+        readonly TypedEventHandler<GlobalSystemMediaTransportControlsSession, TimelinePropertiesChangedEventArgs> onTimeline;
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, SessionsChangedEventArgs> onSessions;
         readonly TypedEventHandler<GlobalSystemMediaTransportControlsSessionManager, CurrentSessionChangedEventArgs> onCurrent;
         bool running, again, disposed, started, faked;
@@ -81,12 +103,14 @@ namespace BetterNotifications
 
         public MediaInfo Current { get; private set; }
         public event Action Changed;
+        public event Action TimelineChanged;
 
         public MediaWatcher(Action<Action> post)
         {
             this.post = post;
             onProps = (s, e) => Queue();
             onPlayback = (s, e) => Queue();
+            onTimeline = (s, e) => post(delegate { if (s == picked) RefreshTimeline(); });
             onSessions = (s, e) => Queue();
             onCurrent = (s, e) => Queue();
         }
@@ -134,7 +158,7 @@ namespace BetterNotifications
         void Unhook()
         {
             foreach (var s in hooked)
-                try { s.MediaPropertiesChanged -= onProps; s.PlaybackInfoChanged -= onPlayback; } catch (Exception) { }
+                try { s.MediaPropertiesChanged -= onProps; s.PlaybackInfoChanged -= onPlayback; s.TimelinePropertiesChanged -= onTimeline; } catch (Exception) { }
             hooked.Clear();
         }
 
@@ -178,9 +202,9 @@ namespace BetterNotifications
             // New sessions are listened to; the ones that are gone are let go
             var now = new List<GlobalSystemMediaTransportControlsSession>(all);
             foreach (var s in hooked.ToArray())
-                if (!now.Contains(s)) { try { s.MediaPropertiesChanged -= onProps; s.PlaybackInfoChanged -= onPlayback; } catch (Exception) { } hooked.Remove(s); }
+                if (!now.Contains(s)) { try { s.MediaPropertiesChanged -= onProps; s.PlaybackInfoChanged -= onPlayback; s.TimelinePropertiesChanged -= onTimeline; } catch (Exception) { } hooked.Remove(s); }
             foreach (var s in now)
-                if (!hooked.Contains(s)) { s.MediaPropertiesChanged += onProps; s.PlaybackInfoChanged += onPlayback; hooked.Add(s); }
+                if (!hooked.Contains(s)) { s.MediaPropertiesChanged += onProps; s.PlaybackInfoChanged += onPlayback; s.TimelinePropertiesChanged += onTimeline; hooked.Add(s); }
 
             var cur = m.GetCurrentSession();
             picked = Pick(now, cur);
@@ -193,6 +217,8 @@ namespace BetterNotifications
             info.CanToggle = c.IsPlayPauseToggleEnabled || (info.Playing ? c.IsPauseEnabled : c.IsPlayEnabled);
             info.CanPrev = c.IsPreviousEnabled;
             info.CanNext = c.IsNextEnabled;
+            info.CanSeek = c.IsPlaybackPositionEnabled;
+            info.PlaybackRate = pb.PlaybackRate.HasValue && pb.PlaybackRate.Value > 0 ? pb.PlaybackRate.Value : 1;
             var p = await Await(picked.TryGetMediaPropertiesAsync());
             if (disposed || manager == null) return;
             info.Title = p.Title ?? "";
@@ -207,8 +233,57 @@ namespace BetterNotifications
             var old = Current;
             if (outcome == CoverTracker.Outcome.Same && old != null && old.Cover != null) info.Cover = old.Cover;
             else info.Cover = bytes == null ? null : Picture(bytes);
+            ReadTimeline(picked, info, old, false);
             Set(info);
             if (covers.WantRetry && !retrying) Retry();
+        }
+
+        /// <summary>Updates position and length alone when Windows reports a timeline change, without reading the cover again.</summary>
+        void RefreshTimeline()
+        {
+            if (disposed || manager == null || picked == null) return;
+            var old = Current;
+            if (old == null) return;
+            var info = new MediaInfo
+            {
+                AppId = old.AppId, Title = old.Title, Artist = old.Artist,
+                Playing = old.Playing, CanToggle = old.CanToggle, CanPrev = old.CanPrev, CanNext = old.CanNext,
+                CanSeek = old.CanSeek, PlaybackRate = old.PlaybackRate,
+                Cover = old.Cover,
+            };
+            try
+            {
+                var pb = picked.GetPlaybackInfo();
+                if (pb != null)
+                {
+                    if (pb.Controls != null) info.CanSeek = pb.Controls.IsPlaybackPositionEnabled;
+                    info.PlaybackRate = pb.PlaybackRate.HasValue && pb.PlaybackRate.Value > 0 ? pb.PlaybackRate.Value : 1;
+                }
+                if (!ReadTimeline(picked, info, old, true)) return;
+            }
+            catch (Exception) { return; }
+            Set(info, true);
+        }
+
+        static bool ReadTimeline(GlobalSystemMediaTransportControlsSession s, MediaInfo info, MediaInfo old, bool fromEvent)
+        {
+            GlobalSystemMediaTransportControlsSessionTimelineProperties tl;
+            try { tl = s.GetTimelineProperties(); } catch (Exception) { return false; }
+            if (tl == null) return false;
+            TimeSpan start = tl.StartTime, len = tl.EndTime - start;
+            if (len <= TimeSpan.Zero) return true;
+            TimeSpan pos = tl.Position - start;
+            if (pos < TimeSpan.Zero) pos = TimeSpan.Zero;
+            if (pos > len) pos = len;
+            info.StartTime = start;
+            info.Length = len;
+            info.Position = pos;
+            DateTime at = tl.LastUpdatedTime.UtcDateTime;
+            // Players that leave LastUpdatedTime unset produce year 1601 (or 0001); keep the previous clock mark while nothing moved
+            if (at.Year >= 2000) info.PositionAt = at;
+            else if (!fromEvent && old != null && old.Key == info.Key && old.Position == pos && old.Playing == info.Playing && old.PositionAt != DateTime.MinValue) info.PositionAt = old.PositionAt;
+            else info.PositionAt = DateTime.UtcNow;
+            return true;
         }
 
         /// <summary>The one that is playing; if several are, the one Windows calls current; if none, the current one.</summary>
@@ -274,12 +349,12 @@ namespace BetterNotifications
             return b;
         }
 
-        void Set(MediaInfo info)
+        void Set(MediaInfo info, bool timelineOnly = false)
         {
             var old = Current;
             Current = info;
             if (old != null && old.Cover != null && (info == null || info.Cover != old.Cover)) old.Cover.Dispose();
-            var h = Changed; if (h != null) h();
+            var h = timelineOnly ? TimelineChanged : Changed; if (h != null) h();
         }
 
         // ------------------------------------------------------------------ keys
@@ -287,6 +362,7 @@ namespace BetterNotifications
         public void Toggle() { Run(s => s.TryTogglePlayPauseAsync()); }
         public void Next() { Run(s => s.TrySkipNextAsync()); }
         public void Previous() { Run(s => s.TrySkipPreviousAsync()); }
+        public void Seek(long ticks) { Run(s => s.TryChangePlaybackPositionAsync(ticks)); }
 
         void Run(Func<GlobalSystemMediaTransportControlsSession, IAsyncOperation<bool>> what)
         {

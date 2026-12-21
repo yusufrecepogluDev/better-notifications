@@ -8,7 +8,7 @@ namespace BetterNotifications
     enum IslandMenu { None, Sounds, Edit, Windows, Channels }
     enum Kind
     {
-        Cover, Title, Artist, Line, Prev, Play, Next, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord,
+        Cover, Title, Artist, Line, Prev, Play, Next, Seek, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord,
         Mic, Deaf, Sounds, Share, Setup, EditToggle, Sound, SoundRow, WindowRow, Empty,
         Channels, Join, Leave, ChannelRow, ChannelStar, OpenDiscord,
     }
@@ -29,7 +29,7 @@ namespace BetterNotifications
 
         public Item At(Point p)
         {
-            for (int i = Items.Count - 1; i >= 0; i--) if (Items[i].Rect.Contains(p) && Items[i].Kind != Kind.Line && Items[i].Kind != Kind.Empty && ((Items[i].Kind != Kind.Title && Items[i].Kind != Kind.Artist && Items[i].Kind != Kind.Cover) || Items[i].Enabled)) return Items[i];
+            for (int i = Items.Count - 1; i >= 0; i--) if (Items[i].Rect.Contains(p) && Items[i].Kind != Kind.Line && Items[i].Kind != Kind.Empty && ((Items[i].Kind != Kind.Title && Items[i].Kind != Kind.Artist && Items[i].Kind != Kind.Cover && Items[i].Kind != Kind.Seek) || Items[i].Enabled)) return Items[i];
             return null;
         }
 
@@ -42,7 +42,7 @@ namespace BetterNotifications
         public IslandPage Page;
         public bool Both;                       // two pages: the switch is shown
         public bool Rtl;
-        public bool HasMedia, CanPrev, CanNext, CanToggle, AppVolume;
+        public bool HasMedia, CanPrev, CanNext, CanToggle, HasSeek, CanSeek, AppVolume;
         public DiscordStatus Discord;
         public bool InVoice, Streaming;
         public bool ShareOk;                    // Discord tells us about sharing, so the button can be trusted
@@ -77,6 +77,22 @@ namespace BetterNotifications
         public static Rectangle RestCover(Size s, float k) { int c = s.Height - S(8, k); return new Rectangle(S(5, k), (s.Height - c) / 2, c, c); }
         public static Rectangle RestBars(Size s, float k) { return new Rectangle(s.Width - S(5 + 14, k), S(7, k), S(14, k), s.Height - S(14, k)); }
         public static Rectangle RestText(Size s, float k) { int x = S(5, k) + s.Height - S(8, k) + S(7, k); return new Rectangle(x, 0, s.Width - x - S(12, k), s.Height); }
+
+        /// <summary>Fraction (0..1) along a slider or seek bar for a mouse x, mirrored in right-to-left languages.</summary>
+        public static float SliderValue(Rectangle r, int x, float k, bool rtl)
+        {
+            int pad = S(6, k);
+            float f = (x - (r.X + pad)) / (float)Math.Max(1, r.Width - pad * 2);
+            f = Math.Max(0, Math.Min(1, f));
+            return rtl ? 1 - f : f;
+        }
+
+        /// <summary>Position along the track that a mouse x on the seek bar asks for.</summary>
+        public static TimeSpan SeekValue(Rectangle r, int x, TimeSpan length, float k, bool rtl)
+        {
+            if (length <= TimeSpan.Zero) return TimeSpan.Zero;
+            return TimeSpan.FromTicks((long)Math.Round(length.Ticks * (double)SliderValue(r, x, k, rtl)));
+        }
 
         public static Layout Expanded(IslandView v, float k)
         {
@@ -113,8 +129,15 @@ namespace BetterNotifications
             float x = (Width - 84) / 2f;        // in the middle of the island, with room above and below
             items.Add(new Item { Kind = Kind.Prev, Rect = R(x, 47, 24, 22, k), Enabled = v.CanPrev, Mirror = false });
             items.Add(new Item { Kind = Kind.Play, Rect = R(x + 28, 45, 28, 26, k), Enabled = v.CanToggle, Mirror = false });
-            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 47, 24, 22, k), Enabled = v.CanNext, Mirror = false });            AddVolumes(v, k, items, 75);
-            return 75 + 18 + 3;
+            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 47, 24, 22, k), Enabled = v.CanNext, Mirror = false });
+            int volY = 75;
+            if (v.HasSeek)
+            {
+                items.Add(new Item { Kind = Kind.Seek, Rect = R(10, 73, 280, 12, k), Enabled = v.CanSeek });
+                volY = 86;
+            }
+            AddVolumes(v, k, items, volY);
+            return volY + 18 + 3;
         }
 
         static void AddVolumes(IslandView v, float k, List<Item> items, int y)
