@@ -244,6 +244,10 @@ namespace BetterNotifications
         static void BadgePlace()
         {
             Eq(24, OverlayForm.BadgeTop(24, false, 500, 10), "badge stays in its corner");
+            Eq(true, BadgeForm.TakesClicks(true, false, false), "badge: on the desktop it takes clicks");
+            Eq(true, BadgeForm.TakesClicks(true, true, true), "badge: over a game with a visible cursor too");
+            Eq(false, BadgeForm.TakesClicks(true, true, false), "badge: a game that hides the cursor gets its clicks");
+            Eq(false, BadgeForm.TakesClicks(false, false, true), "badge: clicks switched off");
             Eq(112, OverlayForm.BadgeTop(24, true, 102, 10), "badge sits under a card in the same corner");
             Eq(24, OverlayForm.BadgeTop(24, true, -60, 10), "badge waits in the corner until the card reaches it");
         }

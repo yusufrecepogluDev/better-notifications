@@ -65,6 +65,7 @@ namespace BetterNotifications
                 if (t.FromWindow) calls.Reveal(t.Id);       // there is nothing to open: the call is in WhatsApp's own window
                 else Opener.Open(t, ok => { if (ok && t.Id != 0) watcher.Remove(t.Id); });
             };
+            overlay.BadgeClicked += OpenCenter;
             overlay.Acted += (t, answer) => { if (t.FromWindow) calls.Act(t.Id, answer, ok => { }); };
             overlay.CardGone += t => { if (t.FromWindow) calls.Release(t.Id); ringWatch.Stop(); };
             ringWatch.Tick += delegate { RingWatch(); };
@@ -85,7 +86,7 @@ namespace BetterNotifications
             watcher.StateChanged += s => OnUi(OnState);
             watcher.SourceSeen += (id, name, host) => OnUi(() => Learn(id, name, host));
             // With "only in fullscreen" the badge has to come and go with the game
-            badgeTimer.Tick += delegate { if (Settings.OnlyInGame) UpdateBadge(); };
+            badgeTimer.Tick += delegate { if (Settings.OnlyInGame && pending > 0) UpdateBadge(); };
             badgeTimer.Start();
             Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             watcher.Start();
@@ -353,7 +354,10 @@ namespace BetterNotifications
         {
             tray.ContextMenuStrip.RightToLeft = Lang.RightToLeft ? RightToLeft.Yes : RightToLeft.No;
             var m = tray.ContextMenuStrip.Items;
+            var old = new ToolStripItem[m.Count];
+            m.CopyTo(old, 0);
             m.Clear();
+            foreach (var i in old) i.Dispose();       // Clear alone leaves them to the garbage collector
             if (watcher != null) m.Add(new ToolStripMenuItem(StatusText(paused, watcher.State, pending)) { Enabled = false });
             m.Add(new ToolStripSeparator());
             m.Add(Lang.T("tray.settings"), null, delegate { OpenSettings(); });
@@ -367,11 +371,18 @@ namespace BetterNotifications
             foreach (ToolStripItem i in m) i.ForeColor = tray.ContextMenuStrip.ForeColor;
         }
 
+        /// <summary>Windows' own notification center, the one behind the bell on the taskbar.</summary>
+        public static void OpenCenter()
+        {
+            Native.AllowSetForegroundWindow(-1);       // the click was ours, so the shell may take the focus
+            Open("ms-actioncenter:");
+        }
+
         public static void OpenPermission() { Open("ms-settings:privacy-notifications"); }
 
         public static void Open(string target)
         {
-            try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); }
+            try { using (Process.Start(new ProcessStartInfo(target) { UseShellExecute = true })) { } }
             catch (Exception ex) { Log.Write("Could not open a link: " + ex.GetType().Name); }
         }
 

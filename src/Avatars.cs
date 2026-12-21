@@ -61,7 +61,12 @@ namespace BetterNotifications
                     Remember(t, b);
                     done(b);
                 }
-                catch (Exception ex) { Log.Write("Picture could not be downloaded: " + ex.GetType().Name + (ex is WebException ? " " + ((WebException)ex).Status : "")); }
+                catch (Exception ex)
+                {
+                    var web = ex as WebException;
+                    Log.Write("Picture could not be downloaded: " + ex.GetType().Name + (web != null ? " " + web.Status : ""));
+                    if (web != null && web.Response != null) web.Response.Dispose();       // or its connection stays taken
+                }
             });
         }
 
