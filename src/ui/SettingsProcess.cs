@@ -15,6 +15,7 @@ namespace BetterNotifications.Ui
         SettingsWindow window;
         bool paused;
         int pending;
+        DateTime pauseEnd = DateTime.MaxValue;
 
         public Settings Settings { get; private set; }
         public WatcherState State { get; private set; }
@@ -63,7 +64,7 @@ namespace BetterNotifications.Ui
                     break;
                 case Note.Status:
                     var p = text.Split(' ');
-                    paused = p[0] == "1"; State = (WatcherState)int.Parse(p[1]); pending = int.Parse(p[2]);
+                    paused = p[0] == "1"; State = (WatcherState)int.Parse(p[1]); pending = int.Parse(p[2]); pauseEnd = new DateTime(long.Parse(p[3]));
                     Later(() => StatusChanged);
                     break;
                 case Note.SoundFailed: Later(() => SoundFailed); break;
@@ -104,11 +105,11 @@ namespace BetterNotifications.Ui
 
         void Tell(Note m, string text) { Link.Send(tray, m, text); }
 
-        public string StatusText() { return TrayApp.StatusText(paused, State, pending); }
+        public string StatusText() { return TrayApp.StatusText(Settings, paused, pauseEnd, State, pending, DateTime.Now); }
         public void Apply() { Tell(Note.Change, Settings.Serialize()); }
         public void Test() { Tell(Note.Test, ""); }
-        public void TestSound() { Tell(Note.TestSound, ""); }
-        public void TogglePause() { paused = !paused; Tell(Note.Pause, paused ? "1" : "0"); }
+        public void TestSound(string appId) { Tell(Note.TestSound, appId); }
+        public void TogglePause() { paused = !paused; pauseEnd = DateTime.MaxValue; Tell(Note.Pause, paused ? "1" : "0"); }
         public void DiscordConnect(string secret) { Tell(Note.DiscordConnect, secret ?? ""); }
         public void DiscordDisconnect() { Tell(Note.DiscordDisconnect, ""); }
 

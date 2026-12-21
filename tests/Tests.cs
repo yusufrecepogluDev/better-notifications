@@ -33,7 +33,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); Island();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); MoreSettings(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); Island();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -184,6 +184,53 @@ namespace BetterNotifications
             Eq(3, old.Edge, "old effect strength");
             Eq(CardPosition.TopRight, old.Position, "old position");
             Eq(0, Settings.FromOld("Kisiler=\nSadeceKisiler=1").Apps.Count, "old empty list does not hide everyone");
+        }
+
+        static void MoreSettings()
+        {
+            var s = new Settings();
+            Eq("False 1380 480 Active False", s.Quiet + " " + s.QuietFrom + " " + s.QuietTo + " " + s.Screen + " " + s.IslandHover, "the newer settings change nothing until chosen");
+            var day = new DateTime(2026, 3, 5);
+            Eq(false, s.IsQuiet(day.AddHours(2)), "quiet hours are off by default");
+            s.Quiet = true;
+            Eq("False True True True False False", s.IsQuiet(day.AddMinutes(22 * 60 + 59)) + " " + s.IsQuiet(day.AddHours(23)) + " " + s.IsQuiet(day) + " " + s.IsQuiet(day.AddMinutes(7 * 60 + 59)) + " " + s.IsQuiet(day.AddHours(8)) + " " + s.IsQuiet(day.AddHours(12)), "quiet hours past midnight");
+            s.QuietFrom = 13 * 60 + 15; s.QuietTo = 14 * 60;
+            Eq("False True False", s.IsQuiet(day.AddHours(13)) + " " + s.IsQuiet(day.AddMinutes(13 * 60 + 15)) + " " + s.IsQuiet(day.AddHours(14)), "quiet hours within a day");
+            s.Screen = CardScreen.Main; s.IslandHover = true;
+            var wa = Settings.DefaultRule(AppCatalog.WhatsAppId, "WhatsApp"); wa.Sound = SoundKind.Knock; s.Apps[wa.Id] = wa;
+            var dc = Settings.DefaultRule("com.squirrel.Discord.Discord", "Discord"); s.Apps[dc.Id] = dc;
+            var back = Settings.Parse(s.Serialize());
+            Eq("True 795 840 Main True", back.Quiet + " " + back.QuietFrom + " " + back.QuietTo + " " + back.Screen + " " + back.IslandHover, "the newer settings survive save and load");
+            Eq("Knock Bell Bell", back.SoundFor(wa.Id) + " " + back.SoundFor(dc.Id) + " " + back.SoundFor(""), "an app's own sound, else the general one");
+            Eq(false, back.Apps[dc.Id].Sound.HasValue, "no own sound stays that way");
+            back.Sound = SoundKind.Off;
+            Eq("Knock Off", back.SoundFor(wa.Id) + " " + back.SoundFor(dc.Id), "an app can ring while the rest is silent");
+            var odd = Settings.Parse("Quiet=1\nQuietFrom=25:90\nQuietTo=\nScreen=5\n[app x]\nSound=nonsense\n");
+            Eq("1380 480 Active", odd.QuietFrom + " " + odd.QuietTo + " " + odd.Screen, "broken values keep the default");
+            Eq(false, odd.Apps["x"].Sound.HasValue, "an unknown sound is no own sound");
+            odd.QuietTo = odd.QuietFrom;
+            Eq(false, odd.IsQuiet(day.AddMinutes(odd.QuietFrom)), "the same start and end is never quiet");
+
+            var v = new Settings(); v.Vip.Add("Deniz");
+            var t = TrayApp.SampleToast(); t.Title = "Deniz";
+            Filter.Check(v, t);
+            Eq(true, t.Important, "an important person is known as one");
+            t = TrayApp.SampleToast(); t.Title = "Can";
+            Filter.Check(v, t);
+            Eq(false, t.Important, "others are not");
+
+            Eq(day.AddHours(8), TrayApp.NextMorning(day.AddHours(1)), "after midnight: this morning");
+            Eq(day.AddHours(32), TrayApp.NextMorning(day.AddHours(8)), "at eight: tomorrow");
+            Eq(day.AddHours(32), TrayApp.NextMorning(day.AddHours(22)), "in the evening: tomorrow");
+
+            Lang.Use("en");
+            var q = new Settings { Quiet = true };
+            string end = day.AddHours(8).ToShortTimeString();
+            Eq("Quiet hours until " + end, TrayApp.StatusText(q, false, DateTime.MaxValue, WatcherState.Listening, 3, day.AddHours(23)), "quiet hours are named");
+            Eq("3 unread", TrayApp.StatusText(q, false, DateTime.MaxValue, WatcherState.Listening, 3, day.AddHours(12)), "outside them the count is back");
+            Eq("Paused until " + end, TrayApp.StatusText(q, true, day.AddHours(8), WatcherState.Listening, 0, day), "a pause with an end says when");
+            Eq("Paused", TrayApp.StatusText(q, true, DateTime.MaxValue, WatcherState.Listening, 0, day), "a pause without one does not");
+            Eq(Lang.T("status.permission"), TrayApp.StatusText(q, false, DateTime.MaxValue, WatcherState.NoPermission, 0, day), "a problem is not hidden by quiet hours");
         }
 
         static void Languages(string dir)

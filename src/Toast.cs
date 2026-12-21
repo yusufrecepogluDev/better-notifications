@@ -30,6 +30,7 @@ namespace BetterNotifications
         public double AgeSeconds;
         public int Count = 1;           // unread from the same source
         public AlertLevel Alert = AlertLevel.Full;
+        public bool Important;          // from someone on the list of important people
 
         /// <summary>The name shown to the user as the source: "WhatsApp", "youtube.com".</summary>
         public string Source
@@ -191,7 +192,8 @@ namespace BetterNotifications
             if (MatchAny(t, r.Hide)) return "on the hide list";
             if (r.Only.Count > 0 && !MatchAny(t, r.Only)) return "not on the only-show list";
 
-            t.Alert = MatchAny(t, s.Vip) ? AlertLevel.Full : r.Alert;
+            t.Important = MatchAny(t, s.Vip);
+            t.Alert = t.Important ? AlertLevel.Full : r.Alert;
             return null;
         }
 

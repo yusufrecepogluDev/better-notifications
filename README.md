@@ -25,6 +25,7 @@ Windows hides your notifications while you play a game. Better Notifications sho
 - **Calls stand out.** The card turns slim and tall, and the edges of the screen keep pulsing until the call stops ringing.
 - **Your viewers do not see it.** The card is left out of streams and recordings. You can change that.
 - **You choose who gets through.** Every app, website, person and group can be switched on or off.
+- **Quiet when you want it.** Set quiet hours, or right-click the bell and pause for an hour, for three, or until the morning. People on your *Important people* list still get through quiet hours.
 - **It works with your apps.** WhatsApp, Discord, Telegram, browsers and anything else that sends Windows notifications.
 - **It is light.** It uses about 30 MB of memory in the background and almost no processor time.
 - **A small island at the top** shows what is playing and has Discord controls, if you want it. See *The island*.
@@ -66,7 +67,7 @@ The app keeps running next to the clock, under the bell icon. Click the bell to 
 
 A small dark bar at the top centre of your main screen, like the camera cutout of a phone. It never takes focus, it hides while a game or video fills the screen (unless you choose *Show* or *Only while something plays* under *Over games and videos*), and clicks outside its small shape go to the window below. Pick how it looks under *Island* in the settings: *Notch only*, *Compact* (cover and small sound bars while something plays) or *With song title* (the title slides by when it is too long).
 
-Click it to open it. It closes when the mouse leaves, or when you click somewhere else. It shows one page at a time, and a small switch at the top right changes between them.
+Click it to open it, or turn on *Open on hover* and just rest the mouse on it. It closes when the mouse leaves, or when you click somewhere else. It shows one page at a time, and a small switch at the top right changes between them.
 
 | Media | Discord |
 |---|---|

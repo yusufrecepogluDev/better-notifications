@@ -138,7 +138,7 @@ namespace BetterNotifications
             public bool Paused { get { return false; } }
             public WatcherState State { get { return WatcherState.Listening; } }
             public string StatusText() { return Lang.T("status.listening"); }
-            public void Apply() { } public void Test() { } public void TestSound() { } public void TogglePause() { } public void ResetSettings() { }
+            public void Apply() { } public void Test() { } public void TestSound(string appId) { } public void TogglePause() { } public void ResetSettings() { }
             public event Action StatusChanged { add { } remove { } }
             public event Action AppsChanged { add { } remove { } }
             public event Action SoundFailed { add { } remove { } }

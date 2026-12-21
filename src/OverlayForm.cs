@@ -230,10 +230,8 @@ namespace BetterNotifications
 
         void PickScreen()
         {
-            // The monitor the game is on
-            IntPtr fg = Native.GetForegroundWindow();
-            screen = (fg != IntPtr.Zero ? Screen.FromHandle(fg) : Screen.PrimaryScreen).Bounds;
-            dpi = Math.Max(1f, Native.DpiScaleForWindow(fg != IntPtr.Zero ? fg : Handle));
+            screen = Native.CardScreen(cfg.Screen, out dpi);       // normally the monitor the game is on
+            dpi = Math.Max(1f, dpi);
             scale = dpi * SizeFactor(cfg.Size);
         }
 

@@ -32,16 +32,19 @@ namespace BetterNotifications
         public static event Action FileFailed;
 
         /// <param name="twice">play it twice, for games where nothing can be drawn on top (built-in sounds only)</param>
-        public static void Play(Settings s, bool twice)
+        public static void Play(Settings s, bool twice) { Play(s, s.Sound, twice); }
+
+        /// <param name="sound">the one to play: an app can have its own</param>
+        public static void Play(Settings s, SoundKind sound, bool twice)
         {
-            if (s.Sound == SoundKind.Off || s.Volume <= 0) return;
+            if (sound == SoundKind.Off || s.Volume <= 0) return;
             try
             {
                 int me = Interlocked.Increment(ref turn);
                 double volume = s.Volume / 100.0;
                 string file = s.SoundFile;
-                if (s.Sound == SoundKind.Custom && file.Length > 0) ThreadPool.QueueUserWorkItem(delegate { PlayFile(file, volume, twice, me); });
-                else Start(ToWav(Make(s.Sound), volume, twice), me);
+                if (sound == SoundKind.Custom && file.Length > 0) ThreadPool.QueueUserWorkItem(delegate { PlayFile(file, volume, twice, me); });
+                else Start(ToWav(Make(sound), volume, twice), me);
             }
             catch (Exception ex) { Log.Write("Sound could not be played: " + ex.GetType().Name); }
         }
