@@ -29,6 +29,7 @@ namespace BetterNotifications
         string lastKey = "";
         DateTime lastTime;
         Toast waiting;         // the newest message that came while a call was ringing
+        readonly Timer ringWatch = new Timer { Interval = 500 };      // while WhatsApp's window is hidden: can the user still press our buttons?
         readonly Timer testCall = new Timer { Interval = 8000 }, afterCall = new Timer { Interval = 800 };
 
         public TrayApp(bool firstRun)
@@ -61,7 +62,8 @@ namespace BetterNotifications
                 else Opener.Open(t, ok => { if (ok && t.Id != 0) watcher.Remove(t.Id); });
             };
             overlay.Acted += (t, answer) => { if (t.FromWindow) calls.Act(t.Id, answer, ok => { }); };
-            overlay.CardGone += calls.Release;
+            overlay.CardGone += t => { if (t.FromWindow) calls.Release(t.Id); ringWatch.Stop(); };
+            ringWatch.Tick += delegate { RingWatch(); };
             calls.HideRing = Settings.HideCallWindow;
             calls.Rang += r => OnUi(() => RingFromWindow(r));
             calls.Over += id => OnUi(() => overlay.EndCall(id));
@@ -108,10 +110,14 @@ namespace BetterNotifications
             if (Settings.OnlyInGame && !Native.IsFullscreenForeground()) return false;
             // One call, one card, whether it came as a notification or as WhatsApp's own ring window
             if (overlay.Ringing && SameCall(overlay.Current, t)) return false;
-            // Windows sometimes publishes the same notification twice
-            string key = t.CountKey + "\u0001" + t.Body;
-            if (key == lastKey && (DateTime.Now - lastTime).TotalSeconds < 3) return false;
-            lastKey = key; lastTime = DateTime.Now;
+            // Windows sometimes publishes the same notification twice. A ring window is seen once, so a quick redial is a new call.
+            if (!t.FromWindow)
+            {
+                string key = t.CountKey + "\u0001" + t.Body;
+                if (key == lastKey && (DateTime.Now - lastTime).TotalSeconds < 3) return false;
+                lastKey = key; lastTime = DateTime.Now;
+            }
+            if (t.Ringing && overlay.Ringing && overlay.Current.Id == 0) testCall.Stop();       // a real call takes the place of "Show a test call"
             // A message does not push a ringing call aside, it follows when the call is over
             if (overlay.Ringing && !t.Ringing) { waiting = t; return false; }
             Alert(t, null);
@@ -121,7 +127,7 @@ namespace BetterNotifications
         /// <summary>Both are ringing calls of the same app.</summary>
         public static bool SameCall(Toast up, Toast t)
         {
-            return up != null && t != null && up.Kind == ToastKind.Call && t.Kind == ToastKind.Call && up.Ringing && t.Ringing
+            return up != null && t != null && up.Id != 0 && up.Kind == ToastKind.Call && t.Kind == ToastKind.Call && up.Ringing && t.Ringing
                 && string.Equals(up.AppId, t.AppId, StringComparison.OrdinalIgnoreCase);
         }
 
@@ -141,13 +147,28 @@ namespace BetterNotifications
             string why = Filter.Check(Settings, t);
             Log.Write("Call window: " + (why == null ? "shown" : "hidden, " + why) + (t.Buttons ? ", with buttons" : ", without buttons"));
             if (why != null || !Show(t)) return;
-            // Only now, with our card up, may WhatsApp's window go. In old exclusive fullscreen the card may not be visible, so it stays.
-            if (overlay.Ringing && overlay.Current == t && !Native.IsExclusiveFullscreen()) calls.Hide(t.Id);
+            // Only now, with our card up and its buttons within the user's reach, may WhatsApp's window go
+            Point at;
+            if (overlay.Ringing && overlay.Current == t && MayHideRing(t.Buttons, Native.VisibleCursor(out at), Native.IsExclusiveFullscreen()) && calls.Hide(t.Id)) ringWatch.Start();
+        }
+
+        /// <summary>
+        /// WhatsApp's window may be hidden only if the card has both buttons and the user can click them now. With the cursor hidden
+        /// (a game) or in old exclusive fullscreen they cannot, and the window is the only way to answer.
+        /// </summary>
+        public static bool MayHideRing(bool buttons, bool cursorVisible, bool exclusiveFullscreen) { return buttons && cursorVisible && !exclusiveFullscreen; }
+
+        /// <summary>If the user can no longer reach our buttons (a game took the cursor), the window comes back.</summary>
+        void RingWatch()
+        {
+            var t = overlay.Current;
+            Point at;
+            if (!overlay.Ringing || !t.FromWindow) { ringWatch.Stop(); return; }
+            if (!MayHideRing(t.Buttons, Native.VisibleCursor(out at), Native.IsExclusiveFullscreen())) { Log.Write("Cursor is out of reach; the call window comes back."); calls.Release(t.Id); ringWatch.Stop(); }
         }
 
         void CallOver()
         {
-            calls.Release();
             testCall.Stop();
             haze.Finish();
             if (waiting != null) afterCall.Start();
@@ -206,7 +227,7 @@ namespace BetterNotifications
             var c = Settings.Clone();
             overlay.Update(c);
             calls.HideRing = c.HideCallWindow;
-            if (!c.HideCallWindow) calls.Release();
+            if (!c.HideCallWindow) calls.Release();       // whatever is hidden
             UpdateBadge();
             watcher.Update(c);
             saveTimer.Stop(); saveTimer.Start();
@@ -340,6 +361,7 @@ namespace BetterNotifications
             Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
             badgeTimer.Stop();
             testCall.Dispose();
+            ringWatch.Dispose();
             afterCall.Dispose();
             watcher.Stop();
             calls.Dispose();        // puts WhatsApp's window back if it is hidden

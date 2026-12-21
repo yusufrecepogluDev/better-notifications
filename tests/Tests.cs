@@ -359,13 +359,41 @@ namespace BetterNotifications
             Eq("app off", Filter.Check(s, named), "app off");
 
             // One call, one card
-            var toast = new Toast { AppId = WA, Kind = ToastKind.Call, Ringing = true };
+            var toast = new Toast { AppId = WA, Kind = ToastKind.Call, Ringing = true, Id = 7 };
             Eq(true, TrayApp.SameCall(toast, named), "notification and window of one call");
             Eq(true, TrayApp.SameCall(toast, ring), "and without a name");
             Eq(false, TrayApp.SameCall(null, named), "no card up");
             Eq(false, TrayApp.SameCall(new Toast { AppId = WA, Kind = ToastKind.Call, Ringing = false }, named), "a missed call does not hold the next one back");
             Eq(false, TrayApp.SameCall(new Toast { AppId = DC, Kind = ToastKind.Call, Ringing = true }, named), "another app's call is another call");
             Eq(false, TrayApp.SameCall(new Toast { AppId = WA, Kind = ToastKind.Direct, Ringing = false }, named), "a message is not a call");
+
+            // The card of "Show a test call" (no id) must never stand in for a real ring
+            Eq(false, TrayApp.SameCall(new Toast { AppId = WA, Kind = ToastKind.Call, Ringing = true, Id = 0 }, named), "a test call does not swallow a real one");
+
+            // The window may only be hidden when the user can really press our buttons now
+            Eq(true, TrayApp.MayHideRing(true, true, false), "buttons and a visible cursor: hide");
+            Eq(false, TrayApp.MayHideRing(false, true, false), "no buttons: the pop-out is the only way to answer");
+            Eq(false, TrayApp.MayHideRing(true, false, false), "game hides the cursor: nothing can be clicked");
+            Eq(false, TrayApp.MayHideRing(true, true, true), "exclusive fullscreen: the card may not be seen");
+
+            // Answer with video / decline and message must not be mistaken for the plain buttons
+            bool exact;
+            Eq("accept", RingRules.Role("", "Answer", out exact), "plain answer"); Eq(true, exact, "plain answer is exact");
+            Eq("accept", RingRules.Role("", "Answer with video", out exact), "answer with video is still an answer"); Eq(false, exact, "but not exact");
+            Eq("decline", RingRules.Role("", "Decline and message", out exact), "decline and message"); Eq(false, exact, "not exact either");
+            Eq(1, RingRules.Choose(new[] { false, true, false }), "one exact candidate wins");
+            Eq(-1, RingRules.Choose(new[] { true, true }), "two exact candidates: no buttons");
+            Eq(0, RingRules.Choose(new[] { false }), "a single candidate is taken");
+            Eq(-1, RingRules.Choose(new[] { false, false }), "two loose candidates: no buttons");
+            Eq(-1, RingRules.Choose(new bool[0]), "no candidates");
+
+            // A change of screen scale changes pixels, not the window
+            Eq(false, RingRules.SizeChanged(336, 240, 336.5, 240), "same logical size");
+            Eq(true, RingRules.SizeChanged(336, 240, 900, 700), "a call in progress is much bigger");
+            Eq(false, RingRules.SizeChanged(420 / 1.25, 300 / 1.25, 630 / 1.75, 450 / 1.75), "moved to a screen with other scaling");
+            Eq("100,50", HiddenRecord.Clamp(100, 50, 300, 200, new Rectangle(0, 0, 1920, 1040)).X + "," + HiddenRecord.Clamp(100, 50, 300, 200, new Rectangle(0, 0, 1920, 1040)).Y, "a window on a screen stays");
+            var c = HiddenRecord.Clamp(4000, -900, 300, 200, new Rectangle(0, 0, 1920, 1040));
+            Eq("1620,0", c.X + "," + c.Y, "a window left on a screen that is gone is pulled back");
 
             Eq(true, new Settings().HideCallWindow, "hiding the ring window is on by default");
             Eq(false, Settings.Parse(new Settings { HideCallWindow = false }.Serialize()).HideCallWindow, "the choice survives saving");

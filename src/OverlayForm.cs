@@ -43,8 +43,16 @@ namespace BetterNotifications
         /// <summary>A button of a call card was pressed (true = answer). The card is about to go away.</summary>
         public event Action<Toast, bool> Acted;
 
-        /// <summary>A card of a call is off the screen, however that came about.</summary>
-        public event Action CardGone;
+        /// <summary>The card of a call is gone, however that came about: it ended, was clicked, timed out, was hidden, or another card took its place.</summary>
+        public event Action<Toast> CardGone;
+        Toast goneSent;
+
+        void Gone(Toast t)
+        {
+            if (!t.Ringing || ReferenceEquals(goneSent, t)) return;
+            goneSent = t;
+            var h = CardGone; if (h != null) h(t);
+        }
 
         /// <summary>The newest card, shown or not.</summary>
         public Toast Current { get { return toast; } }
@@ -66,6 +74,7 @@ namespace BetterNotifications
             Clickable = false;
             Begin(Mode.Out);
             var h = CallOver; if (call && h != null) h();
+            if (call) Gone(toast);
         }
 
         /// <summary>The card was clicked. It is already on its way out.</summary>
@@ -136,6 +145,7 @@ namespace BetterNotifications
             if (test != null) { cfg = test; ApplyCaptureProtection(); } else RestoreBase();
 
             bool visible = mode == Mode.In || mode == Mode.Hold;
+            if (visible && !ReferenceEquals(toast, t)) Gone(toast);       // a ringing card that is replaced is gone too
             toast = t;
             armed = false;
             hot = 0;
@@ -199,7 +209,7 @@ namespace BetterNotifications
 
         void HideCard()
         {
-            bool call = mode != Mode.Hidden && toast.Ringing;
+            bool call = mode != Mode.Hidden;
             mode = Mode.Hidden;
             Clickable = false;
             slide = alpha = 0;
@@ -208,7 +218,7 @@ namespace BetterNotifications
             tint = -1;
             HideWindow();
             RestoreBase();
-            var gone = CardGone; if (call && gone != null) gone();
+            if (call) Gone(toast);
         }
 
         // ------------------------------------------------------------------ window helpers

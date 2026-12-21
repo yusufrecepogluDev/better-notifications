@@ -89,16 +89,44 @@ namespace BetterNotifications
             "拒否", "거절", "끊기", "tolak", "từ chối", "अस्वीकार", "رفض"
         };
 
+        static readonly string[] AcceptIds = { "accept", "answer", "acceptbutton", "answerbutton", "acceptcall", "answercall", "accept_button", "answer_button" };
+        static readonly string[] DeclineIds = { "decline", "reject", "hangup", "hang_up", "declinebutton", "rejectbutton", "declinecall", "rejectcall", "decline_button", "reject_button" };
+
+        /// <param name="exact">the id or the whole label is one of the known words; "Answer with video" is an answer, but not exactly</param>
         /// <returns>"accept", "decline", or "" if the element is neither</returns>
-        public static string RoleOf(string id, string name)
+        public static string Role(string id, string name, out bool exact)
         {
-            string i = (id ?? "").ToLowerInvariant(), n = (name ?? "").ToLowerInvariant();
-            if (ContainsAny(i, "accept", "answer")) return "accept";
-            if (ContainsAny(i, "decline", "reject", "hangup", "hang_up", "hang-up")) return "decline";
+            string i = (id ?? "").Trim().ToLowerInvariant(), n = (name ?? "").Trim().TrimEnd('.', '!').ToLowerInvariant();
+            exact = true;
+            if (Array.IndexOf(DeclineIds, i) >= 0) return "decline";
+            if (Array.IndexOf(AcceptIds, i) >= 0) return "accept";
             // Decline first: in Hindi "decline" contains the word for "accept"
+            if (Array.IndexOf(DeclineWords, n) >= 0 || n == "decline call" || n == "reject call") return "decline";
+            if (Array.IndexOf(AcceptWords, n) >= 0 || n == "answer call" || n == "accept call") return "accept";
+            exact = false;
+            if (ContainsAny(i, "decline", "reject", "hangup", "hang_up", "hang-up")) return "decline";
+            if (ContainsAny(i, "accept", "answer")) return "accept";
             if (ContainsAny(n, DeclineWords)) return "decline";
             if (ContainsAny(n, AcceptWords)) return "accept";
             return "";
+        }
+
+        public static string RoleOf(string id, string name) { bool exact; return Role(id, name, out exact); }
+
+        /// <summary>Which of several elements with the same role to press: the only exact one, else the only one. -1 if it is not clear, then no button is offered.</summary>
+        public static int Choose(IList<bool> exact)
+        {
+            int found = -1, exactCount = 0;
+            for (int k = 0; k < exact.Count; k++) if (exact[k]) { exactCount++; found = k; }
+            if (exactCount == 1) return found;
+            if (exactCount == 0 && exact.Count == 1) return 0;
+            return -1;
+        }
+
+        /// <summary>Sizes in logical units, so moving to a screen with other scaling does not count as a change.</summary>
+        public static bool SizeChanged(double w0, double h0, double w, double h)
+        {
+            return Math.Abs(w - w0) > w0 / 4 + 8 || Math.Abs(h - h0) > h0 / 4 + 8;
         }
 
         static bool ContainsAny(string s, params string[] words)
@@ -147,6 +175,12 @@ namespace BetterNotifications
 
         /// <summary>The window is still the one we moved, and still where we put it. Anything else is not ours to touch.</summary>
         public bool StillThere(string cls, int x, int y) { return cls == Class && x == NewX && y == NewY; }
+
+        /// <summary>Keeps a window of this size inside the area (a screen that was unplugged while it was hidden must not take it along).</summary>
+        public static System.Drawing.Point Clamp(int x, int y, int w, int h, System.Drawing.Rectangle area)
+        {
+            return new System.Drawing.Point(Math.Max(area.Left, Math.Min(x, area.Right - w)), Math.Max(area.Top, Math.Min(y, area.Bottom - h)));
+        }
     }
 
     enum AfterAct { Reveal, RevealAndShow, WaitForClose }
@@ -170,7 +204,7 @@ namespace BetterNotifications
 
         class Ring
         {
-            public IntPtr Hwnd; public uint Id; public int W, H;
+            public IntPtr Hwnd; public uint Id; public double W, H;      // size in logical units
             public object Accept, Decline;
             public bool Hidden, Released, Acting;
             public DateTime HiddenSince, ActedAt;
@@ -187,7 +221,8 @@ namespace BetterNotifications
         DateTime lastFind = DateTime.MinValue;
         Thread thread;
         uint threadId;
-        volatile bool stop;
+        volatile bool stop, checking, quick;
+        uint lostId;
         Win.TimerProc timerProc;
         Win.EventProc eventProc;
 
@@ -225,7 +260,7 @@ namespace BetterNotifications
             timerProc = delegate { Tick(); };
             eventProc = delegate(IntPtr h, uint e, IntPtr hwnd, int idObject, int idChild, uint t, uint time)
             {
-                if (idObject == 0 && idChild == 0 && hwnd != IntPtr.Zero) Every(40);       // let the burst of events pass, then look once
+                if (idObject == 0 && idChild == 0 && hwnd != IntPtr.Zero && !quick) { quick = true; Every(40); }       // let the burst of events pass, then look once; more events must not push the look back
             };
             Every(100);
             Win.MSG m;
@@ -248,17 +283,15 @@ namespace BetterNotifications
 
         void Tick()
         {
-            try
-            {
-                if (hooks.Count == 0 || (DateTime.UtcNow - lastFind).TotalSeconds >= 3) Follow(FindProcesses());
-                if (hooks.Count != 0) { Scan(); CheckRing(); }
-                Every(ring != null ? 250u : hooks.Count != 0 ? 4000u : 5000u);
-            }
-            catch (Exception ex)
-            {
-                Log.Write("Call window watch: " + ex.GetType().Name);
-                Every(5000);
-            }
+            quick = false;
+            // Each part on its own: a failure in one must never stop the check that gives a hidden window back
+            try { if (hooks.Count == 0 || (DateTime.UtcNow - lastFind).TotalSeconds >= 3) Follow(FindProcesses()); }
+            catch (Exception ex) { Log.Write("Call window watch: " + ex.GetType().Name); }
+            try { if (hooks.Count != 0) Scan(); }
+            catch (Exception ex) { Log.Write("Call window scan: " + ex.GetType().Name); }
+            try { CheckRing(); }
+            catch (Exception ex) { Log.Write("Call window check: " + ex.GetType().Name); }
+            Every(ring != null ? 250u : hooks.Count != 0 ? 4000u : 5000u);
         }
 
         static List<uint> FindProcesses()
@@ -348,9 +381,9 @@ namespace BetterNotifications
                     Thread.Sleep(wait);
                     var w = Describe(h);
                     if (stop || !Win.IsWindow(h) || !w.Visible || !RingRules.LooksSmall(w)) return;
-                    lock (gate) if (ring != null) return;
-                    ProbeResult p = RingProbe.Read(h);
-                    w.Buttons = p.Buttons; w.Accept = p.Accept != null; w.Decline = p.Decline != null; w.RingAddress = p.Address;
+                    lock (gate) if (ring != null) { seen.Remove(h); return; }       // looked at again once that call is over
+                    ProbeResult p = RingProbe.Read(h, false);
+                    w.Buttons = p.Buttons; w.Accept = p.AcceptSeen; w.Decline = p.DeclineSeen; w.RingAddress = p.Address;
                     last = wait == 5000;
                     if (RingRules.IsRing(w, out why))
                     {
@@ -371,7 +404,7 @@ namespace BetterNotifications
             lock (gate)
             {
                 if (ring != null) return;
-                ring = new Ring { Hwnd = h, Id = 0x80000000u + (++seq), W = w.Width, H = w.Height, Accept = p.Accept, Decline = p.Decline };
+                ring = new Ring { Hwnd = h, Id = 0x80000000u + (++seq), W = w.Width / (double)(w.Scale > 0 ? w.Scale : 1), H = w.Height / (double)(w.Scale > 0 ? w.Scale : 1), Accept = p.Accept, Decline = p.Decline };
                 info = new RingInfo { Id = ring.Id, Caller = p.Name, CanAct = p.Accept != null && p.Decline != null };
             }
             Win.PostThreadMessage(threadId, WM_APP, UIntPtr.Zero, IntPtr.Zero);     // from now on look every quarter second
@@ -391,24 +424,50 @@ namespace BetterNotifications
             if (!Win.IsWindow(r.Hwnd) || !Win.IsWindowVisible(r.Hwnd) || Win.IsIconic(r.Hwnd) || !Win.GetWindowRect(r.Hwnd, out rc)) end = "window closed";
             else
             {
-                int w = rc.Right - rc.Left, h = rc.Bottom - rc.Top;
-                if (Math.Abs(w - r.W) > r.W / 4 + 8 || Math.Abs(h - r.H) > r.H / 4 + 8) end = "window changed size";      // a call in progress is bigger
+                float sc = Win.Scale(r.Hwnd);
+                if (RingRules.SizeChanged(r.W, r.H, (rc.Right - rc.Left) / sc, (rc.Bottom - rc.Top) / sc)) end = "window changed size";      // a call in progress is bigger
                 lock (gate)
-                    if (r.Hidden && (rc.Left != r.Record.NewX || rc.Top != r.Record.NewY))
+                    // The move is posted, not waited for, so give it a moment before judging where the window is
+                    if (r.Hidden && (DateTime.UtcNow - r.HiddenSince).TotalSeconds > 1.5 && (rc.Left != r.Record.NewX || rc.Top != r.Record.NewY))
                     {
-                        // WhatsApp put it back itself: leave it alone
+                        // It did not move, or WhatsApp put it back itself: leave it alone
                         r.Hidden = false;
                         BringBack(r.Record);
-                        Log.Write("WhatsApp moved its window back by itself.");
+                        Log.Write("The call window is not where we put it; leaving it alone.");
                     }
             }
-            if (end == null && (r.Accept != null || r.Decline != null) && !Lives(r.Accept ?? r.Decline)) end = "buttons gone";
+            if (end == null && lostId == r.Id) end = "buttons gone";
+            if (end == null && (r.Accept != null || r.Decline != null)) CheckButtons(r);
             if (end != null) { EndRing(end); return; }
             lock (gate)
             {
                 if (r.Hidden && (DateTime.UtcNow - r.HiddenSince).TotalSeconds > HoldMax) { Log.Write("A hidden window was held too long; showing it."); Unhide(r); }
                 if (r.Acting && r.Hidden && (DateTime.UtcNow - r.ActedAt).TotalSeconds > 3) { r.Acting = false; Unhide(r); }    // declined, but the window stayed
             }
+        }
+
+        /// <summary>
+        /// A page can replace its elements without the call being over, so a dead handle alone proves nothing: look again, and only
+        /// if the buttons are really gone is the ring over. One look at a time, and never on this thread's time.
+        /// </summary>
+        void CheckButtons(Ring r)
+        {
+            if (checking) return;
+            checking = true;
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    if (RingProbe.Alive(r.Accept ?? r.Decline)) return;
+                    var p = RingProbe.Read(r.Hwnd, true);
+                    if ((p.AcceptSeen && p.DeclineSeen) || p.Address) lock (gate) { r.Accept = p.Accept; r.Decline = p.Decline; }
+                    else lostId = r.Id;
+                }
+                catch (Exception) { }       // no answer is not an answer
+                finally { checking = false; }
+            }) { IsBackground = true, Name = "CallWindowCheck" };
+            t.SetApartmentState(ApartmentState.MTA);
+            t.Start();
         }
 
         void EndRing(string why)
@@ -419,19 +478,11 @@ namespace BetterNotifications
                 r = ring;
                 ring = null;
                 if (r != null && r.Hidden) Unhide(r);
+                seen.Clear();       // windows that came up during the ring are looked at now
             }
             if (r == null) return;
             Log.Write("Call window over: " + why);
             var h = Over; if (h != null) h(r.Id);
-        }
-
-        static bool Lives(object element)
-        {
-            bool alive = true;
-            var t = new Thread(() => { try { alive = RingProbe.Alive(element); } catch (Exception) { alive = true; } }) { IsBackground = true };
-            t.SetApartmentState(ApartmentState.MTA);
-            t.Start();
-            return !t.Join(500) || alive;       // no answer is not an answer
         }
 
         // ------------------------------------------------------------------ what the app asks for, from its own thread
@@ -451,12 +502,15 @@ namespace BetterNotifications
         }
 
         /// <summary>The card is gone: whatever the reason, the pop-out comes back. Harmless if nothing is hidden.</summary>
-        public void Release()
+        public void Release() { Release(0); }
+
+        /// <param name="id">the ring whose card is gone, or 0 for whatever is hidden</param>
+        public void Release(uint id)
         {
             lock (gate)
             {
                 var r = ring;
-                if (r == null) return;
+                if (r == null || (id != 0 && r.Id != id)) return;
                 r.Released = true;
                 if (!r.Acting) Unhide(r);
             }
@@ -487,10 +541,10 @@ namespace BetterNotifications
                 if (r == null || r.Id != id || r.Accept == null || r.Decline == null) { done(false); return; }
                 r.Acting = true; r.ActedAt = DateTime.UtcNow;
             }
-            object button = answer ? r.Accept : r.Decline;
             ThreadPool.QueueUserWorkItem(delegate
             {
-                bool ok = RunTimed(() => RingProbe.Invoke(button), 2500);
+                // The button is looked up again now: the page may have replaced it since the ring was found
+                bool ok = RunTimed(() => RingProbe.Press(r.Hwnd, answer), 4000);
                 Log.Write("Call button pressed: " + (ok ? "worked" : "did not work"));
                 var next = Outcome(answer, ok);
                 IntPtr h = IntPtr.Zero;
@@ -519,11 +573,16 @@ namespace BetterNotifications
             return t.Join(ms) && ok;
         }
 
+        /// <summary>On a thread of its own: if WhatsApp hangs, so does this call, and it must not be ours.</summary>
         static void Activate(IntPtr h)
         {
-            if (h == IntPtr.Zero || !Win.IsWindow(h)) return;
-            if (Win.IsIconic(h)) Win.ShowWindow(h, 9);       // SW_RESTORE
-            Win.SetForegroundWindow(h);
+            if (h == IntPtr.Zero) return;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                if (!Win.IsWindow(h)) return;
+                if (Win.IsIconic(h)) Win.ShowWindow(h, 9);       // SW_RESTORE
+                Win.SetForegroundWindow(h);
+            });
         }
 
         void Unhide(Ring r)
@@ -540,7 +599,18 @@ namespace BetterNotifications
 
         static string HeldFile { get { return Path.Combine(Settings.Dir, "held-window.txt"); } }
 
-        /// <returns>how to undo it, or null if the window did not move (then nothing is changed)</returns>
+        /// <summary>
+        /// Moves a window of another process by posting the move: a window that does not answer must not make us wait, and we never
+        /// wait for it inside a lock. Whether it worked is looked at later (CheckRing). A window of our own thread is moved at once.
+        /// </summary>
+        static void Place(IntPtr h, int x, int y)
+        {
+            uint pid, tid = Win.GetWindowThreadProcessId(h, out pid);
+            uint flags = Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Win.SWP_NOZORDER | (tid == Win.GetCurrentThreadId() ? 0 : Win.SWP_ASYNCWINDOWPOS);
+            Native.SetWindowPos(h, IntPtr.Zero, x, y, 0, 0, flags);
+        }
+
+        /// <returns>how to undo it, or null if the window is gone or (when it is ours to check) did not move</returns>
         public static HiddenRecord MoveAway(IntPtr h)
         {
             Win.RECT rc;
@@ -552,38 +622,60 @@ namespace BetterNotifications
                 held = rec;
                 try { Directory.CreateDirectory(Settings.Dir); File.WriteAllText(HeldFile, rec.Format()); } catch (Exception) { }    // before the move, so a crash in between finds it
             }
-            Native.SetWindowPos(h, IntPtr.Zero, rec.NewX, rec.NewY, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Win.SWP_NOZORDER);
-            Win.RECT now;
-            if (Win.GetWindowRect(h, out now) && now.Left == rec.NewX && now.Top == rec.NewY) return rec;
-            BringBack(rec);
-            return null;
+            Place(h, rec.NewX, rec.NewY);
+            uint pid;
+            if (Win.GetWindowThreadProcessId(h, out pid) == Win.GetCurrentThreadId())
+            {
+                Win.RECT now;
+                if (!(Win.GetWindowRect(h, out now) && now.Left == rec.NewX && now.Top == rec.NewY)) { BringBack(rec); return null; }
+            }
+            return rec;
         }
 
         /// <returns>true if the window was moved back; false if it was gone or somebody else had moved it</returns>
         public static bool BringBack(HiddenRecord rec)
         {
-            bool moved = false;
+            bool posted = false;
+            int tx = rec.OldX, ty = rec.OldY;
             try
             {
                 var h = (IntPtr)rec.Hwnd;
                 Win.RECT rc;
                 if (Win.IsWindow(h) && Win.GetWindowRect(h, out rc) && rec.StillThere(Win.ClassOf(h), rc.Left, rc.Top))
                 {
-                    Native.SetWindowPos(h, IntPtr.Zero, rec.OldX, rec.OldY, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE | Win.SWP_NOZORDER);
-                    moved = true;
+                    var spot = Win.Visible(rec.OldX, rec.OldY, rc.Right - rc.Left, rc.Bottom - rc.Top);
+                    tx = spot.X; ty = spot.Y;
+                    Place(h, tx, ty);
+                    posted = true;
                 }
             }
             catch (Exception) { }
-            finally
+            if (!posted) { Forget(rec); return false; }
+            // The record stays until the window is seen back in place; if that never happens (it hangs, or we exit first) the next start finishes the job
+            if (!Verify(rec, tx, ty))
             {
-                lock (HeldGate)
-                    if (held != null && held.Hwnd == rec.Hwnd)
-                    {
-                        held = null;
-                        try { File.Delete(HeldFile); } catch (Exception) { }
-                    }
+                var wait = new Thread(() => { for (int i = 0; i < 20 && !Verify(rec, tx, ty); i++) Thread.Sleep(150); }) { IsBackground = true, Name = "CallWindowBack" };
+                wait.Start();
             }
-            return moved;
+            return true;
+        }
+
+        static bool Verify(HiddenRecord rec, int x, int y)
+        {
+            Win.RECT rc;
+            if (Win.IsWindow((IntPtr)rec.Hwnd) && !(Win.GetWindowRect((IntPtr)rec.Hwnd, out rc) && rc.Left == x && rc.Top == y)) return false;
+            Forget(rec);
+            return true;
+        }
+
+        static void Forget(HiddenRecord rec)
+        {
+            lock (HeldGate)
+                if (held != null && held.Hwnd == rec.Hwnd)
+                {
+                    held = null;
+                    try { File.Delete(HeldFile); } catch (Exception) { }
+                }
         }
 
         /// <summary>On exit and on a crash.</summary>
@@ -615,7 +707,8 @@ namespace BetterNotifications
     class ProbeResult
     {
         public int Buttons;
-        public object Accept, Decline;      // UI Automation elements; kept as object so this file loads UI Automation only when it is needed
+        public bool AcceptSeen, DeclineSeen;    // a button with that role is there, even if it is not clear which
+        public object Accept, Decline;          // UI Automation elements, only when exactly one fits; object so this file loads UI Automation only when needed
         public string Name = "";
         public bool Address;
     }
@@ -623,27 +716,35 @@ namespace BetterNotifications
     /// <summary>Reads a window of WhatsApp through UI Automation. Only used on small new windows, a handful of times each.</summary>
     static class RingProbe
     {
-        public static ProbeResult Read(IntPtr hwnd)
+        /// <param name="offscreen">also count elements that are out of sight: the window is hidden by us</param>
+        public static ProbeResult Read(IntPtr hwnd, bool offscreen)
         {
             var res = new ProbeResult();
             var root = AutomationElement.FromHandle(hwnd);
             var labels = new List<string>();
+            var accept = new List<AutomationElement>(); var decline = new List<AutomationElement>();
+            var acceptExact = new List<bool>(); var declineExact = new List<bool>();
             foreach (AutomationElement e in root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.IsInvokePatternAvailableProperty, true)))
             {
                 string id, name;
                 try
                 {
-                    if (e.Current.IsOffscreen) continue;
+                    if (!offscreen && e.Current.IsOffscreen) continue;
                     id = e.Current.AutomationId ?? ""; name = e.Current.Name ?? "";
                 }
                 catch (ElementNotAvailableException) { continue; }
                 if (RingRules.IsTitleBarPart(id)) continue;
                 res.Buttons++;
                 labels.Add(name);
-                string role = RingRules.RoleOf(id, name);
-                if (role == "accept" && res.Accept == null) res.Accept = e;
-                else if (role == "decline" && res.Decline == null) res.Decline = e;
+                bool exact;
+                string role = RingRules.Role(id, name, out exact);
+                if (role == "accept") { accept.Add(e); acceptExact.Add(exact); }
+                else if (role == "decline") { decline.Add(e); declineExact.Add(exact); }
             }
+            res.AcceptSeen = accept.Count > 0; res.DeclineSeen = decline.Count > 0;
+            int a = RingRules.Choose(acceptExact), d = RingRules.Choose(declineExact);
+            if (a >= 0) res.Accept = accept[a];
+            if (d >= 0) res.Decline = decline[d];
             var texts = new List<string>();
             foreach (AutomationElement e in root.FindAll(TreeScope.Descendants, new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Text)))
             {
@@ -662,6 +763,15 @@ namespace BetterNotifications
             return res;
         }
 
+        /// <summary>Looks the button up now and presses it. Throws if it is not clearly there.</summary>
+        public static void Press(IntPtr hwnd, bool answer)
+        {
+            var p = Read(hwnd, true);
+            var el = answer ? p.Accept : p.Decline;
+            if (el == null) throw new InvalidOperationException("button not found");
+            Invoke(el);
+        }
+
         public static void Invoke(object element)
         {
             ((InvokePattern)((AutomationElement)element).GetCurrentPattern(InvokePattern.Pattern)).Invoke();
@@ -678,7 +788,7 @@ namespace BetterNotifications
     /// <summary>Windows calls used only here.</summary>
     static class Win
     {
-        public const uint SWP_NOZORDER = 0x0004;
+        public const uint SWP_NOZORDER = 0x0004, SWP_ASYNCWINDOWPOS = 0x4000;
 
         public delegate bool EnumProc(IntPtr h, IntPtr l);
         public delegate void EventProc(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
@@ -710,6 +820,26 @@ namespace BetterNotifications
         [DllImport("user32.dll")] public static extern IntPtr DispatchMessage(ref MSG m);
         [DllImport("user32.dll")] public static extern bool PostThreadMessage(uint thread, uint msg, UIntPtr w, IntPtr l);
         [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromRect(ref RECT r, uint flags);
+        [StructLayout(LayoutKind.Sequential)] struct MONITORINFO { public int Size; public RECT Monitor, Work; public int Flags; }
+        [DllImport("user32.dll")] static extern bool GetMonitorInfo(IntPtr m, ref MONITORINFO info);
+
+        /// <summary>Where a window of this size and place can be seen: as it was if any screen shows it, else pulled into the nearest one.</summary>
+        public static System.Drawing.Point Visible(int x, int y, int w, int h)
+        {
+            var r = new RECT { Left = x, Top = y, Right = x + w, Bottom = y + h };
+            try
+            {
+                if (MonitorFromRect(ref r, 0) != IntPtr.Zero) return new System.Drawing.Point(x, y);          // MONITOR_DEFAULTTONULL
+                var mon = MonitorFromRect(ref r, 2);                                                           // nearest
+                var info = new MONITORINFO { Size = Marshal.SizeOf(typeof(MONITORINFO)) };
+                if (mon != IntPtr.Zero && GetMonitorInfo(mon, ref info))
+                    return HiddenRecord.Clamp(x, y, w, h, System.Drawing.Rectangle.FromLTRB(info.Work.Left, info.Work.Top, info.Work.Right, info.Work.Bottom));
+            }
+            catch (Exception) { }
+            return new System.Drawing.Point(x, y);
+        }
 
         public static string ClassOf(IntPtr h)
         {
