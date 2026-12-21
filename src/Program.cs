@@ -22,7 +22,7 @@ namespace BetterNotifications
         [STAThread]
         static void Main(string[] args)
         {
-            AppDomain.CurrentDomain.UnhandledException += (s, e) => Log.Write("Crash: " + e.ExceptionObject);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) => { CallWindow.RestoreHeld(); Log.Write("Crash: " + e.ExceptionObject); };
             if (args.Length >= 2 && args[0].StartsWith("--make-", StringComparison.Ordinal)) { DevTools.Run(args); return; }
             if (Ui.SettingsProcess.IsFor(args)) { Ui.SettingsProcess.Run(args); return; }
 
@@ -34,7 +34,7 @@ namespace BetterNotifications
                 GameFirst();
                 System.Windows.Forms.Application.EnableVisualStyles();
                 System.Windows.Forms.Application.SetCompatibleTextRenderingDefault(false);
-                System.Windows.Forms.Application.ThreadException += (s, e) => Log.Write("UI error: " + e.Exception);
+                System.Windows.Forms.Application.ThreadException += (s, e) => { CallWindow.RestoreHeld(); Log.Write("UI error: " + e.Exception); };
                 bool first = !File.Exists(Settings.FilePath) || Array.IndexOf(args, "--settings") >= 0;
                 var app = new TrayApp(first);
                 if (first) app.Apply();

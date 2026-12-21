@@ -25,6 +25,8 @@ namespace BetterNotifications
         public string Tag = "", Group = "";
         public bool Ringing;            // a call that has not been answered yet
         public bool Skip;               // not worth an alert (e.g. "call answered on another device")
+        public bool FromWindow;         // a call that was found in WhatsApp's own ring window, see CallWindow
+        public bool Buttons;            // the card can answer and decline it
         public double AgeSeconds;
         public int Count = 1;           // unread from the same source
         public AlertLevel Alert = AlertLevel.Full;
