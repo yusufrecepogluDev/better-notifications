@@ -200,11 +200,28 @@ namespace BetterNotifications
             return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
         }
 
-        public static float DpiScaleForWindow(IntPtr hwnd)
+        /// <summary>The screen for the card and the edge effect: the one with the window in use, or the main one.</summary>
+        public static System.Drawing.Rectangle CardScreen(CardScreen choice, out float dpi)
+        {
+            IntPtr fg = GetForegroundWindow();
+            if (choice == BetterNotifications.CardScreen.Main || fg == IntPtr.Zero)
+            {
+                var main = System.Windows.Forms.Screen.PrimaryScreen.Bounds;
+                dpi = DpiScale(MonitorFromPoint(new POINT(main.Left + 1, main.Top + 1), MONITOR_DEFAULTTONEAREST));
+                return main;
+            }
+            dpi = DpiScaleForWindow(fg);
+            return System.Windows.Forms.Screen.FromHandle(fg).Bounds;
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+
+        public static float DpiScaleForWindow(IntPtr hwnd) { return DpiScale(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST)); }
+
+        static float DpiScale(IntPtr mon)
         {
             try
             {
-                IntPtr mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
                 uint dx, dy;
                 if (GetDpiForMonitor(mon, 0, out dx, out dy) == 0 && dx > 0)
                     return dx / 96f;

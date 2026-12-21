@@ -147,7 +147,7 @@ namespace BetterNotifications
         int wantTick, recheckLeft;
         string lastKey = "";
 
-        readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, moveTimer = new Timer { Interval = 250 }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 };
+        readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, moveTimer = new Timer { Interval = 250 }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 }, hoverTimer = new Timer { Interval = HoverMs };
         IntPtr hookForeground, hookMoved, hookLocation, hookMouse;
         bool idle;                          // the session is locked or the computer sleeps: nothing is shown, nothing runs
         string guildView = "", lastChannel = "";          // the server whose channels are listed ("": the top of the list); the channel we were last in
@@ -181,6 +181,7 @@ namespace BetterNotifications
             Discord = new DiscordLink(post, vaultPath, "discord-ipc-");
             Discord.Changed += OnDiscord;
             anim.Tick += delegate { Frame(); };
+            hoverTimer.Tick += delegate { hoverTimer.Stop(); HoverOpen(); };
             closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty && !moving) Collapse(); };
             volTimer.Tick += delegate
             {
@@ -209,7 +210,7 @@ namespace BetterNotifications
             if (disposing)
             {
                 Disable();
-                anim.Dispose(); closeTimer.Dispose(); moveTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
+                anim.Dispose(); closeTimer.Dispose(); hoverTimer.Dispose(); moveTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
                 media.Dispose(); Discord.Dispose();
                 hub.Clear();
                 DropVolumes();
@@ -315,7 +316,7 @@ namespace BetterNotifications
             if (expanded) Collapse();
             moving = moved = false;
             shown = false;
-            anim.Stop(); closeTimer.Stop(); volTimer.Stop();
+            anim.Stop(); closeTimer.Stop(); hoverTimer.Stop(); volTimer.Stop();
             reservedBottom = 0;
             HideWindow();
         }
@@ -1049,7 +1050,7 @@ namespace BetterNotifications
         internal void Collapse()
         {
             if (!expanded) return;
-            expanded = false; hover = false;
+            expanded = false; hover = false; hoverOpened = 0;
             menu = IslandMenu.None;
             outputs.ClearError();
             hub.Clear();
@@ -1175,11 +1176,24 @@ namespace BetterNotifications
             base.OnMouseEnter(e);
             closeTimer.Stop();
             if (!expanded && shown && !hover) { hover = true; Retarget(); Kick(); }
+            if (!expanded && cfg.IslandHover) { hoverTimer.Stop(); hoverTimer.Start(); }
+        }
+
+        const int HoverMs = 300, HoverGuardMs = 400;
+        int hoverOpened;      // when the mouse alone opened it, or 0
+
+        void HoverOpen()
+        {
+            Point at;
+            if (expanded || moving || !cfg.IslandHover || !Native.VisibleCursor(out at) || !bounds.Contains(at)) return;      // in a game the hidden cursor may be anywhere
+            Expand();
+            if (expanded) hoverOpened = Environment.TickCount | 1;
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
+            hoverTimer.Stop();
             if (dragging != Kind.Empty || moving) return;
             SetHot(null);
             if (expanded) closeTimer.Start();
@@ -1223,7 +1237,11 @@ namespace BetterNotifications
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
-            var it = expanded ? layout.At(ToLayout(e.Location)) : null;
+            hoverTimer.Stop();
+            // Right after the mouse alone opened it, a click was meant to open it: it must not press what has just appeared there. It can still become a move.
+            bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;
+            hoverOpened = 0;
+            var it = expanded && !early ? layout.At(ToLayout(e.Location)) : null;
             if (!expanded || it == null)
             {
                 // On the island itself rather than a button: this may become a move

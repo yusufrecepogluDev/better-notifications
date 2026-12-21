@@ -22,7 +22,7 @@ namespace BetterNotifications.Ui
         string StatusText();
         void Apply();
         void Test();
-        void TestSound();
+        void TestSound(string appId);      // "": the sound for everything
         void TogglePause();
         void ResetSettings();
         event Action StatusChanged;
@@ -645,6 +645,10 @@ namespace BetterNotifications.Ui
             }
             Group(null);
             Choice("app.alert", Options("app.alert", "full", "sound", "card"), () => (int)a.Alert, n => a.Alert = (AlertLevel)n);
+            // Without the user's own file: only one is kept decoded, and apps taking turns would decode them again every time
+            var own = new SoundKind?[] { null, SoundKind.Bell, SoundKind.Drop, SoundKind.Knock };
+            Choice("app.sound", new[] { Lang.T("app.sound.default") }.Concat(Options("alert.sound", "bell", "drop", "knock")).ToArray(),
+                () => Math.Max(0, Array.IndexOf(own, a.Sound)), n => { a.Sound = own[n]; Dispatcher.BeginInvoke(new Action(() => app.TestSound(a.Id))); });
             Names("app.only", a.Only, v => a.Only = v);
             Names("app.hide", a.Hide, v => a.Hide = v);
             for (int i = from; i < column.Children.Count; i++) Dim(column.Children[i], a.On);
@@ -682,6 +686,8 @@ namespace BetterNotifications.Ui
                 spots.Children.Add(r);
             }
             Row(Lang.T("card.position"), Lang.T("card.position.help"), spots);
+            if (System.Windows.Forms.SystemInformation.MonitorCount > 1 || S.Screen != CardScreen.Active)
+                Choice("card.screen", Options("card.screen", "active", "main"), () => (int)S.Screen, n => S.Screen = (CardScreen)n);
             Choice("card.size", Options("card.size", "small", "normal", "large"), () => S.Size, n => S.Size = n);
             Choice("card.style", Options("card.style", "glass", "solid"), () => (int)S.Style, n => S.Style = (CardStyle)n);
             Group(null);
@@ -701,7 +707,7 @@ namespace BetterNotifications.Ui
             Choice("alert.sound", Options("alert.sound", "off", "bell", "drop", "knock", "custom"), () => (int)S.Sound, n =>
             {
                 S.Sound = (SoundKind)n;
-                app.TestSound();
+                app.TestSound("");
                 Reopen();       // rows below depend on it
             });
             if (S.Sound == SoundKind.Custom)
@@ -712,15 +718,15 @@ namespace BetterNotifications.Ui
                     S.SoundFile = d.FileName;
                     fileHelp.Text = Lang.T("alert.file.help");
                     Changed();
-                    app.TestSound();
+                    app.TestSound("");
                     return System.IO.Path.GetFileName(d.FileName);
                 });
-            if (S.Sound != SoundKind.Off)
+            if (S.Sound != SoundKind.Off || S.Apps.Values.Any(a => a.Sound.HasValue))       // an app's own sound uses this volume too
             {
                 var v = new Slider { Minimum = 0, Maximum = 100, SmallChange = 5, LargeChange = 10, IsMoveToPointEnabled = true, TickFrequency = 5, IsSnapToTickEnabled = true, Width = 200, Value = S.Volume };
                 v.ValueChanged += delegate { S.Volume = (int)v.Value; Changed(); };
-                v.PreviewMouseLeftButtonUp += delegate { Dispatcher.BeginInvoke(new Action(app.TestSound)); };
-                v.KeyUp += (s, e) => { if (e.Key >= Key.PageUp && e.Key <= Key.Down) app.TestSound(); };     // page, home, end and arrow keys
+                v.PreviewMouseLeftButtonUp += delegate { Dispatcher.BeginInvoke(new Action(() => app.TestSound(""))); };
+                v.KeyUp += (s, e) => { if (e.Key >= Key.PageUp && e.Key <= Key.Down) app.TestSound(""); };     // page, home, end and arrow keys
                 Row(Lang.T("alert.volume"), "", v);
             }
             Group(null);
@@ -744,6 +750,7 @@ namespace BetterNotifications.Ui
             Group(null);
             Choice("island.mode", Options("island.mode", "off", "notch", "compact", "title"), () => (int)S.Island, n => S.Island = (IslandMode)n);
             Choice("island.game", Options("island.game", "hide", "show", "playing"), () => (int)S.IslandGame, n => S.IslandGame = (IslandInGame)n);
+            Switch("island.hover", () => S.IslandHover, v => S.IslandHover = v);
             Switch("island.media", () => S.IslandMedia, v => S.IslandMedia = v);
             Switch("island.discord", () => S.IslandDiscord, v => S.IslandDiscord = v);
             Switch("island.hub", () => S.IslandHub, v => S.IslandHub = v);
@@ -807,6 +814,15 @@ namespace BetterNotifications.Ui
             Group(null);
             Switch("general.autostart", () => Settings.Autostart, v => Settings.Autostart = v);
             pauseBox = Switch("general.pause", () => app.Paused, v => { if (v != app.Paused) app.TogglePause(); });
+            Switch("general.quiet", () => S.Quiet, v => { S.Quiet = v; Reopen(); });
+            if (S.Quiet)
+            {
+                var hours = new StackPanel { Orientation = Orientation.Horizontal };
+                hours.Children.Add(Clock(() => S.QuietFrom, v => S.QuietFrom = v));
+                hours.Children.Add(new TextBlock { Text = "–", Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+                hours.Children.Add(Clock(() => S.QuietTo, v => S.QuietTo = v));
+                Row(Lang.T("general.quiet.hours"), "", hours);
+            }
             Group(null);
             Act("general.permission", Lang.T(app.State == WatcherState.NoPermission ? "permission.missing" : "open"), () => { TrayApp.OpenPermission(); return null; });
             Act("general.log", Lang.T("open"), () => { TrayApp.Open(Log.FilePath); return null; });
@@ -821,6 +837,16 @@ namespace BetterNotifications.Ui
         }
 
         void Rebuild() { Dispatcher.BeginInvoke(new Action(() => KeepFocus(Build))); }
+
+        /// <summary>A list of times, every half hour.</summary>
+        ComboBox Clock(Func<int> get, Action<int> set)
+        {
+            var times = Enumerable.Range(0, 48).Select(i => i * 30).ToArray();
+            var c = new ComboBox { ItemsSource = times.Select(m => DateTime.Today.AddMinutes(m).ToShortTimeString()).ToArray(), SelectedIndex = Nearest(times, get()), MaxDropDownHeight = 300 };
+            c.SelectionChanged += delegate { if (c.SelectedIndex >= 0 && times[c.SelectedIndex] != get()) { set(times[c.SelectedIndex]); Changed(); } };
+            AutomationProperties.SetName(c, Lang.T("general.quiet.hours"));
+            return c;
+        }
 
         void AboutPage()
         {

@@ -12,6 +12,7 @@ namespace BetterNotifications
     enum CardStyle { Glass, Solid }
     enum AlertLevel { Full, CardAndSound, CardOnly }
     enum SoundKind { Off, Bell, Drop, Knock, Custom }
+    enum CardScreen { Active, Main }
     enum IslandMode { Off, Notch, Compact, Title }
     enum IslandInGame { Hide, Show, Playing }
 
@@ -22,6 +23,7 @@ namespace BetterNotifications
         public string Name = "";
         public bool On = true;
         public AlertLevel Alert = AlertLevel.Full;
+        public SoundKind? Sound;     // null: the same as everywhere
         public bool Direct = true;   // messages from a person
         public bool Group = true;    // group chats, server channels
         public bool Calls = true;
@@ -49,6 +51,7 @@ namespace BetterNotifications
         public string Theme = "auto";    // settings window: auto, light, dark
         public bool OnlyInGame = false;
         public CardPosition Position = CardPosition.Bottom;
+        public CardScreen Screen = CardScreen.Active;     // with more than one screen
         public CardContent Content = CardContent.Sender;
         public CardStyle Style = CardStyle.Glass;
         public int Size = 1;             // 0 small, 1 normal, 2 large
@@ -61,9 +64,12 @@ namespace BetterNotifications
         public SoundKind Sound = SoundKind.Bell;
         public int Volume = 70;          // percent
         public string SoundFile = "";
+        public bool Quiet = false;       // quiet hours: only important people get through
+        public int QuietFrom = 23 * 60, QuietTo = 8 * 60;      // minutes after midnight
         public List<string> Vip = new List<string>();
         public IslandMode Island = IslandMode.Notch;     // the small bar at the top centre, see IslandForm
         public bool IslandMedia = true, IslandDiscord = true, IslandHub = true;
+        public bool IslandHover = false;       // opens when the mouse rests on it, not only on a click
         public IslandInGame IslandGame = IslandInGame.Hide;     // over a game or video that fills the screen
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
@@ -96,6 +102,20 @@ namespace BetterNotifications
             var kind = AppCatalog.KindOf(id);
             // Browsers start on, but each site inside them has its own switch.
             return new AppRule { Id = id, Name = name ?? "", On = kind != AppKind.Other };
+        }
+
+        public SoundKind SoundFor(string id)
+        {
+            AppRule r;
+            return Apps.TryGetValue(id, out r) && r.Sound.HasValue ? r.Sound.Value : Sound;
+        }
+
+        /// <summary>The hours may run past midnight. The end is no longer quiet; the same start and end means no quiet hours at all.</summary>
+        public bool IsQuiet(DateTime now)
+        {
+            if (!Quiet || QuietFrom == QuietTo) return false;
+            int m = now.Hour * 60 + now.Minute;
+            return QuietFrom < QuietTo ? m >= QuietFrom && m < QuietTo : m >= QuietFrom || m < QuietTo;
         }
 
         // ------------------------------------------------------------------ load / save
@@ -146,6 +166,7 @@ namespace BetterNotifications
                 case "theme": Theme = v.ToLowerInvariant() == "light" || v.ToLowerInvariant() == "dark" ? v.ToLowerInvariant() : "auto"; break;
                 case "onlyingame": OnlyInGame = Bool(v, OnlyInGame); break;
                 case "position": Position = Enum_(v, Position); break;
+                case "screen": Screen = Enum_(v, Screen); break;
                 case "content": Content = Enum_(v, Content); break;
                 case "style": Style = Enum_(v, Style); break;
                 case "size": Size = Int(v, Size, 0, 2); break;
@@ -158,11 +179,15 @@ namespace BetterNotifications
                 case "sound": Sound = Enum_(v, Sound); break;
                 case "volume": Volume = Int(v, Volume, 0, 100); break;
                 case "soundfile": SoundFile = v; break;
+                case "quiet": Quiet = Bool(v, Quiet); break;
+                case "quietfrom": QuietFrom = Clock(v, QuietFrom); break;
+                case "quietto": QuietTo = Clock(v, QuietTo); break;
                 case "important": Vip = SplitNames(v); break;
                 case "island": Island = Enum_(v, Island); break;
                 case "islandmedia": IslandMedia = Bool(v, IslandMedia); break;
                 case "islanddiscord": IslandDiscord = Bool(v, IslandDiscord); break;
                 case "islandhub": IslandHub = Bool(v, IslandHub); break;
+                case "islandhover": IslandHover = Bool(v, IslandHover); break;
                 case "islandgame": IslandGame = Enum_(v, IslandGame); break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
             }
@@ -176,6 +201,7 @@ namespace BetterNotifications
                 case "name": a.Name = v; break;
                 case "on": a.On = Bool(v, a.On); break;
                 case "alert": a.Alert = Enum_(v, a.Alert); break;
+                case "sound": { SoundKind own; a.Sound = Enum.TryParse(v, true, out own) && Enum.IsDefined(typeof(SoundKind), own) ? own : (SoundKind?)null; break; }     // "Default" is none of them
                 case "direct": a.Direct = Bool(v, a.Direct); break;
                 case "group": a.Group = Bool(v, a.Group); break;
                 case "calls": a.Calls = Bool(v, a.Calls); break;
@@ -192,6 +218,7 @@ namespace BetterNotifications
             sb.AppendLine("Theme=" + Theme);
             sb.AppendLine("OnlyInGame=" + B(OnlyInGame));
             sb.AppendLine("Position=" + Position);
+            sb.AppendLine("Screen=" + Screen);
             sb.AppendLine("Content=" + Content);
             sb.AppendLine("Style=" + Style);
             sb.AppendLine("Size=" + Size);
@@ -204,11 +231,15 @@ namespace BetterNotifications
             sb.AppendLine("Sound=" + Sound);
             sb.AppendLine("Volume=" + Volume);
             sb.AppendLine("SoundFile=" + SoundFile);
+            sb.AppendLine("Quiet=" + B(Quiet));
+            sb.AppendLine("QuietFrom=" + Clock(QuietFrom));
+            sb.AppendLine("QuietTo=" + Clock(QuietTo));
             sb.AppendLine("Important=" + string.Join(", ", Vip));
             sb.AppendLine("Island=" + Island);
             sb.AppendLine("IslandMedia=" + B(IslandMedia));
             sb.AppendLine("IslandDiscord=" + B(IslandDiscord));
             sb.AppendLine("IslandHub=" + B(IslandHub));
+            sb.AppendLine("IslandHover=" + B(IslandHover));
             sb.AppendLine("IslandGame=" + IslandGame);
             sb.AppendLine("DiscordId=" + DiscordId);
             foreach (var a in Apps.Values)
@@ -218,6 +249,7 @@ namespace BetterNotifications
                 sb.AppendLine("Name=" + OneLine(a.Name));
                 sb.AppendLine("On=" + B(a.On));
                 sb.AppendLine("Alert=" + a.Alert);
+                sb.AppendLine("Sound=" + (a.Sound.HasValue ? a.Sound.Value.ToString() : "Default"));
                 sb.AppendLine("Direct=" + B(a.Direct));
                 sb.AppendLine("Group=" + B(a.Group));
                 sb.AppendLine("Calls=" + B(a.Calls));
@@ -313,6 +345,12 @@ namespace BetterNotifications
             if (v == "1" || v == "true" || v == "on" || v == "yes") return true;
             if (v == "0" || v == "false" || v == "off" || v == "no") return false;
             return def;
+        }
+        static string Clock(int minutes) { return (minutes / 60).ToString("00") + ":" + (minutes % 60).ToString("00"); }
+        static int Clock(string v, int def)
+        {
+            DateTime t;
+            return DateTime.TryParseExact(v, "H:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out t) ? t.Hour * 60 + t.Minute : def;
         }
         static int Int(string v, int def, int min, int max)
         {

@@ -25,6 +25,7 @@ Windows, oyun oynarken bildirimlerini gizler. Better Notifications onları oyunu
 - **Aramalar hemen belli olur.** Kart dar ve uzun olur, ekranın kenarları çalma bitene kadar yanıp söner.
 - **İzleyenler görmez.** Kart yayında ve kayıtta çıkmaz. İstersen bunu değiştirebilirsin.
 - **Kimin geçeceğini sen seçersin.** Her uygulamayı, siteyi, kişiyi ve grubu ayrı ayrı açıp kapatabilirsin.
+- **İstediğinde susar.** Sessiz saatler belirle ya da zile sağ tıklayıp bir saat, üç saat veya sabaha kadar duraklat. *Önemli kişiler* listendekiler sessiz saatlerde de gelir.
 - **Kullandığın uygulamalarla çalışır.** WhatsApp, Discord, Telegram, tarayıcılar ve Windows bildirimi gönderen her şey.
 - **Hafiftir.** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez.
 - **Üstte küçük bir ada.** İstersen çalanı gösterir ve Discord denetimlerini sunar. Bkz. *Ada*.
@@ -66,7 +67,7 @@ Uygulama saatin yanında, zil simgesinin altında çalışmaya devam eder. Ayarl
 
 Ana ekranının üst ortasında küçük, koyu bir çubuk; telefonların ön kamera çentiği gibi. Odağı hiç almaz, bir oyun ya da video ekranı kaplayınca gizlenir (*Oyunlarda ve videolarda* ayarından *Göster* ya da *Sadece bir şey çalarken* seçmedikçe), küçük şeklinin dışındaki tıklamalar altındaki pencereye gider. Ayarlarda *Ada* sayfasından görünümünü seç: *Sadece çentik*, *Kompakt* (bir şey çalarken kapak ve küçük ses çubukları) ya da *Şarkı adıyla* (isim uzunsa kayar).
 
-Açmak için tıkla. Fare ayrılınca ya da başka bir yere tıklayınca kapanır. Aynı anda tek sayfa gösterir; sağ üstteki küçük anahtarla aralarında geçersin.
+Açmak için tıkla ya da *Üzerine gelince aç* ayarını açıp fareyi üzerinde beklet. Fare ayrılınca ya da başka bir yere tıklayınca kapanır. Aynı anda tek sayfa gösterir; sağ üstteki küçük anahtarla aralarında geçersin.
 
 | Medya | Discord |
 |---|---|

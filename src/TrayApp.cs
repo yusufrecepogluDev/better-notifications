@@ -25,7 +25,8 @@ namespace BetterNotifications
         readonly Link link;
         Process ui;            // the settings window, see Link
         IntPtr uiLink;
-        bool paused, warned;
+        bool paused, warned, quiet;
+        DateTime pauseEnd = DateTime.MaxValue;      // MaxValue: until the user turns it off
         int pending;
         string lastKey = "";
         DateTime lastTime;
@@ -86,7 +87,13 @@ namespace BetterNotifications
             watcher.StateChanged += s => OnUi(OnState);
             watcher.SourceSeen += (id, name, host) => OnUi(() => Learn(id, name, host));
             // With "only in fullscreen" the badge has to come and go with the game
-            badgeTimer.Tick += delegate { if (Settings.OnlyInGame && pending > 0) UpdateBadge(); };
+            badgeTimer.Tick += delegate
+            {
+                if (Settings.OnlyInGame && pending > 0) UpdateBadge();
+                var now = DateTime.Now;
+                if (paused && now >= pauseEnd) TogglePause();
+                if (Settings.IsQuiet(now) != quiet) Status();       // quiet hours began or ended
+            };
             badgeTimer.Start();
             Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             watcher.Start();
@@ -113,6 +120,7 @@ namespace BetterNotifications
         bool Show(Toast t)
         {
             if (paused) return false;
+            if (!t.Important && Settings.IsQuiet(DateTime.Now)) { Log.Write("Not shown: quiet hours."); return false; }
             if (Settings.OnlyInGame && !Native.IsFullscreenForeground()) return false;
             // One call, one card, whether it came as a notification or as WhatsApp's own ring window
             if (overlay.Ringing && SameCall(overlay.Current, t)) return false;
@@ -206,14 +214,14 @@ namespace BetterNotifications
             if (s.Content != CardContent.AppOnly && Avatars.NeedsDownload(t))
                 Avatars.Download(t, b => OnUi(() => overlay.PictureArrived(t, b)));
             // In old exclusive fullscreen the sound is the only thing that gets through, so it plays twice
-            if (t.Alert != AlertLevel.CardOnly || exclusive) Chime.Play(s, exclusive);
+            if (t.Alert != AlertLevel.CardOnly || exclusive) Chime.Play(s, s.SoundFor(t.AppId), exclusive);
         }
 
         void PlayEdge(int edge, bool repeat)
         {
-            IntPtr fg = Native.GetForegroundWindow();
-            var scr = fg != IntPtr.Zero ? Screen.FromHandle(fg) : Screen.PrimaryScreen;
-            haze.Play(scr.Bounds, Native.DpiScaleForWindow(fg != IntPtr.Zero ? fg : overlay.Handle), edge - 1, repeat);
+            float dpi;
+            var screen = Native.CardScreen(Settings.Screen, out dpi);
+            haze.Play(screen, dpi, edge - 1, repeat);
         }
 
         public static Toast SampleToast()
@@ -297,7 +305,7 @@ namespace BetterNotifications
                     Status();
                     break;
                 case Note.Test: OnUi(Test); break;
-                case Note.TestSound: OnUi(() => Chime.Play(Settings, false)); break;
+                case Note.TestSound: OnUi(() => Chime.Play(Settings, Settings.SoundFor(text), false)); break;
                 case Note.Pause: if (paused != (text == "1")) TogglePause(); break;
                 case Note.DiscordConnect:
                     if (text.Length > 0) island.Discord.SetSecret(text);      // kept encrypted in its own file, never in the settings
@@ -310,7 +318,7 @@ namespace BetterNotifications
 
         void TellDiscord() { Tell(Note.DiscordState, (int)island.Discord.State.Status + " " + (island.Discord.HasSecret ? "1" : "0")); }
 
-        void TellStatus() { Tell(Note.Status, (paused ? "1 " : "0 ") + (int)watcher.State + " " + pending); }
+        void TellStatus() { Tell(Note.Status, (paused ? "1 " : "0 ") + (int)watcher.State + " " + pending + " " + pauseEnd.Ticks); }
 
         // ------------------------------------------------------------------ status and tray
 
@@ -323,12 +331,14 @@ namespace BetterNotifications
             tray.ShowBalloonTip(10000, Lang.T("permission.title"), Lang.T("permission.text"), ToolTipIcon.Warning);
         }
 
-        public static string StatusText(bool paused, WatcherState state, int pending)
+        public static string StatusText(Settings s, bool paused, DateTime pauseEnd, WatcherState state, int pending, DateTime now)
         {
-            if (paused) return Lang.T("status.paused");
+            if (paused) return pauseEnd == DateTime.MaxValue ? Lang.T("status.paused") : Lang.T("status.pausedto", pauseEnd.ToShortTimeString());
             switch (state)
             {
-                case WatcherState.Listening: return pending > 0 ? Lang.T("status.unread", pending) : Lang.T("status.listening");
+                case WatcherState.Listening:
+                    if (s.IsQuiet(now)) return Lang.T("status.quiet", now.Date.AddMinutes(s.QuietTo).ToShortTimeString());
+                    return pending > 0 ? Lang.T("status.unread", pending) : Lang.T("status.listening");
                 case WatcherState.NoPermission: return Lang.T("status.permission");
                 case WatcherState.Error: return Lang.T("status.error");
                 default: return Lang.T("status.starting");
@@ -337,15 +347,20 @@ namespace BetterNotifications
 
         void Status()
         {
-            string s = "Better Notifications\n" + StatusText(paused, watcher.State, pending);
+            var now = DateTime.Now;
+            quiet = Settings.IsQuiet(now);
+            string s = "Better Notifications\n" + StatusText(Settings, paused, pauseEnd, watcher.State, pending, now);
             tray.Text = s.Length > 63 ? s.Substring(0, 63) : s;
             tray.Icon = paused || watcher.State != WatcherState.Listening ? iconOff : pending > 0 ? iconPending : iconIdle;
             TellStatus();
         }
 
-        public void TogglePause()
+        public void TogglePause() { SetPause(!paused, DateTime.MaxValue); }
+
+        void SetPause(bool on, DateTime end)
         {
-            paused = !paused;
+            paused = on;
+            pauseEnd = end;
             if (paused) { testCall.Stop(); waiting = null; haze.Stop(); overlay.HideNow(); } else UpdateBadge();
             Status();
         }
@@ -358,17 +373,38 @@ namespace BetterNotifications
             m.CopyTo(old, 0);
             m.Clear();
             foreach (var i in old) i.Dispose();       // Clear alone leaves them to the garbage collector
-            if (watcher != null) m.Add(new ToolStripMenuItem(StatusText(paused, watcher.State, pending)) { Enabled = false });
+            if (watcher != null) m.Add(new ToolStripMenuItem(StatusText(Settings, paused, pauseEnd, watcher.State, pending, DateTime.Now)) { Enabled = false });
             m.Add(new ToolStripSeparator());
             m.Add(Lang.T("tray.settings"), null, delegate { OpenSettings(); });
             m.Add(Lang.T("tray.test"), null, delegate { Test(); });
             m.Add(Lang.T("tray.testcall"), null, delegate { TestCall(); });
-            m.Add(Lang.T(paused ? "tray.resume" : "tray.pause"), null, delegate { TogglePause(); });
+            m.Add(paused ? new ToolStripMenuItem(Lang.T("tray.resume"), null, delegate { TogglePause(); }) : PauseMenu());
             if (pending > 0) m.Add(Lang.T("tray.clear"), null, delegate { watcher.DismissAll(); });
             if (watcher != null && watcher.State == WatcherState.NoPermission) m.Add(Lang.T("tray.permission"), null, delegate { OpenPermission(); });
             m.Add(new ToolStripSeparator());
             m.Add(Lang.T("tray.quit"), null, delegate { ExitThread(); });
             foreach (ToolStripItem i in m) i.ForeColor = tray.ContextMenuStrip.ForeColor;
+        }
+
+        ToolStripMenuItem PauseMenu()
+        {
+            var p = new ToolStripMenuItem(Lang.T("tray.pause"));
+            var list = (ToolStripDropDownMenu)p.DropDown;
+            list.Renderer = tray.ContextMenuStrip.Renderer;
+            list.ShowImageMargin = false;
+            p.DropDownItems.Add(Lang.T("tray.pause.1h"), null, delegate { SetPause(true, DateTime.Now.AddHours(1)); });
+            p.DropDownItems.Add(Lang.T("tray.pause.3h"), null, delegate { SetPause(true, DateTime.Now.AddHours(3)); });
+            p.DropDownItems.Add(Lang.T("tray.pause.morning"), null, delegate { SetPause(true, NextMorning(DateTime.Now)); });
+            p.DropDownItems.Add(Lang.T("tray.pause.open"), null, delegate { SetPause(true, DateTime.MaxValue); });
+            foreach (ToolStripItem i in p.DropDownItems) i.ForeColor = tray.ContextMenuStrip.ForeColor;
+            return p;
+        }
+
+        /// <summary>The next time it is 8 o'clock.</summary>
+        public static DateTime NextMorning(DateTime now)
+        {
+            var at = now.Date.AddHours(8);
+            return now < at ? at : at.AddDays(1);
         }
 
         /// <summary>Windows' own notification center, the one behind the bell on the taskbar.</summary>
