@@ -33,7 +33,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); RingWindow(); RingWindowMoves(); RingCard();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -383,9 +383,13 @@ namespace BetterNotifications
             Eq("decline", RingRules.Role("", "Decline and message", out exact), "decline and message"); Eq(false, exact, "not exact either");
             Eq(1, RingRules.Choose(new[] { false, true, false }), "one exact candidate wins");
             Eq(-1, RingRules.Choose(new[] { true, true }), "two exact candidates: no buttons");
-            Eq(0, RingRules.Choose(new[] { false }), "a single candidate is taken");
+            Eq(-1, RingRules.Choose(new[] { false }), "a loose match is never pressed, even alone");
             Eq(-1, RingRules.Choose(new[] { false, false }), "two loose candidates: no buttons");
             Eq(-1, RingRules.Choose(new bool[0]), "no candidates");
+
+            // The cursor must be out of reach three times in a row before the window comes back
+            Eq("0 1 2 0 1 2 3", string.Join(" ", new[] { TrayApp.NextBad(5, true), TrayApp.NextBad(0, false), TrayApp.NextBad(1, false), TrayApp.NextBad(2, true), TrayApp.NextBad(0, false), TrayApp.NextBad(1, false), TrayApp.NextBad(2, false) }.Select(n => n.ToString()).ToArray()), "bad samples count in a row");
+            Eq(3, TrayApp.BadLimit, "three samples");
 
             // A change of screen scale changes pixels, not the window
             Eq(false, RingRules.SizeChanged(336, 240, 336.5, 240), "same logical size");
@@ -431,7 +435,9 @@ namespace BetterNotifications
                 Win.GetWindowRect(np.Handle, out r);
                 Eq("120,80,300,200", r.Left + "," + r.Top + "," + (r.Right - r.Left) + "," + (r.Bottom - r.Top), "same place and size as before");
                 Eq(false, System.IO.File.Exists(System.IO.Path.Combine(Settings.Dir, "held-window.txt")), "nothing is left in the file");
-                Eq(false, CallWindow.BringBack(held), "putting back twice does nothing");
+                CallWindow.BringBack(held);
+                Win.GetWindowRect(np.Handle, out r);
+                Eq("120,80", r.Left + "," + r.Top, "putting back twice changes nothing");
 
                 held = CallWindow.MoveAway(np.Handle);
                 Native.SetWindowPos(np.Handle, IntPtr.Zero, 700, 500, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);      // the app moved it itself
@@ -446,6 +452,35 @@ namespace BetterNotifications
                 Eq(null, CallWindow.MoveAway((IntPtr)0x7FFFFFF0), "a window that is gone cannot be hidden");
             }
             finally { np.DestroyHandle(); CallWindow.RestoreHeld(); }
+        }
+
+        static void RingWindowSlow()
+        {
+            // The window's thread does not pump for a while: the move away is still waiting when we ask for it back
+            IntPtr h = IntPtr.Zero; var made = new System.Threading.ManualResetEvent(false); bool pump = false, done = false;
+            var th = new System.Threading.Thread(() =>
+            {
+                var w = new System.Windows.Forms.NativeWindow();
+                w.CreateHandle(new System.Windows.Forms.CreateParams { ClassName = "STATIC", X = 150, Y = 90, Width = 300, Height = 200, Style = 0 });
+                h = w.Handle; made.Set();
+                while (!done) { if (pump) System.Windows.Forms.Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                w.DestroyHandle();
+            });
+            th.IsBackground = true; th.Start(); made.WaitOne();
+            try
+            {
+                var held = CallWindow.MoveAway(h);
+                Eq(true, held != null, "move posted to a window that is not pumping");
+                Eq(true, CallWindow.BringBack(held), "the way back is posted too, even though the move has not landed");
+                Win.RECT r; Win.GetWindowRect(h, out r);
+                Eq(true, System.IO.File.Exists(System.IO.Path.Combine(Settings.Dir, "held-window.txt")), "the record stays while it is not certain");
+                pump = true;
+                for (int i = 0; i < 100 && System.IO.File.Exists(System.IO.Path.Combine(Settings.Dir, "held-window.txt")); i++) System.Threading.Thread.Sleep(100);
+                Win.GetWindowRect(h, out r);
+                Eq("150,90", r.Left + "," + r.Top, "after both messages were handled the window is where it was");
+                Eq(false, System.IO.File.Exists(System.IO.Path.Combine(Settings.Dir, "held-window.txt")), "and only then the record is dropped");
+            }
+            finally { done = true; th.Join(2000); CallWindow.RestoreHeld(); }
         }
 
         static void RingCard()

@@ -149,7 +149,7 @@ namespace BetterNotifications
             if (why != null || !Show(t)) return;
             // Only now, with our card up and its buttons within the user's reach, may WhatsApp's window go
             Point at;
-            if (overlay.Ringing && overlay.Current == t && MayHideRing(t.Buttons, Native.VisibleCursor(out at), Native.IsExclusiveFullscreen()) && calls.Hide(t.Id)) ringWatch.Start();
+            if (overlay.Ringing && overlay.Current == t && MayHideRing(t.Buttons, Native.VisibleCursor(out at), Native.IsExclusiveFullscreen()) && calls.Hide(t.Id)) { bad = 0; ringWatch.Start(); }
         }
 
         /// <summary>
@@ -164,8 +164,14 @@ namespace BetterNotifications
             var t = overlay.Current;
             Point at;
             if (!overlay.Ringing || !t.FromWindow) { ringWatch.Stop(); return; }
-            if (!MayHideRing(t.Buttons, Native.VisibleCursor(out at), Native.IsExclusiveFullscreen())) { Log.Write("Cursor is out of reach; the call window comes back."); calls.Release(t.Id); ringWatch.Stop(); }
+            // A cursor that is gone for one moment (a menu, a loading screen) is not a game: three samples in a row
+            bad = NextBad(bad, MayHideRing(t.Buttons, Native.VisibleCursor(out at), Native.IsExclusiveFullscreen()));
+            if (bad >= BadLimit) { Log.Write("Cursor is out of reach; the call window comes back."); calls.Release(t.Id); ringWatch.Stop(); }
         }
+
+        public const int BadLimit = 3;
+        int bad;
+        public static int NextBad(int bad, bool ok) { return ok ? 0 : bad + 1; }
 
         void CallOver()
         {
