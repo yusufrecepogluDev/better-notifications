@@ -13,6 +13,7 @@ namespace BetterNotifications
     enum AlertLevel { Full, CardAndSound, CardOnly }
     enum SoundKind { Off, Bell, Drop, Knock, Custom }
     enum IslandMode { Off, Notch, Compact, Title }
+    enum IslandInGame { Hide, Show, Playing }
 
     /// <summary>What to do with one app's notifications.</summary>
     class AppRule
@@ -63,6 +64,7 @@ namespace BetterNotifications
         public List<string> Vip = new List<string>();
         public IslandMode Island = IslandMode.Notch;     // the small bar at the top centre, see IslandForm
         public bool IslandMedia = true, IslandDiscord = true, IslandHub = true;
+        public IslandInGame IslandGame = IslandInGame.Hide;     // over a game or video that fills the screen
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
@@ -161,6 +163,7 @@ namespace BetterNotifications
                 case "islandmedia": IslandMedia = Bool(v, IslandMedia); break;
                 case "islanddiscord": IslandDiscord = Bool(v, IslandDiscord); break;
                 case "islandhub": IslandHub = Bool(v, IslandHub); break;
+                case "islandgame": IslandGame = Enum_(v, IslandGame); break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
             }
         }
@@ -206,6 +209,7 @@ namespace BetterNotifications
             sb.AppendLine("IslandMedia=" + B(IslandMedia));
             sb.AppendLine("IslandDiscord=" + B(IslandDiscord));
             sb.AppendLine("IslandHub=" + B(IslandHub));
+            sb.AppendLine("IslandGame=" + IslandGame);
             sb.AppendLine("DiscordId=" + DiscordId);
             foreach (var a in Apps.Values)
             {

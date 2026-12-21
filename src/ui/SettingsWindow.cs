@@ -743,6 +743,7 @@ namespace BetterNotifications.Ui
             Heading(Lang.T("page.island"), null, false, false);
             Group(null);
             Choice("island.mode", Options("island.mode", "off", "notch", "compact", "title"), () => (int)S.Island, n => S.Island = (IslandMode)n);
+            Choice("island.game", Options("island.game", "hide", "show", "playing"), () => (int)S.IslandGame, n => S.IslandGame = (IslandInGame)n);
             Switch("island.media", () => S.IslandMedia, v => S.IslandMedia = v);
             Switch("island.discord", () => S.IslandDiscord, v => S.IslandDiscord = v);
             Switch("island.hub", () => S.IslandHub, v => S.IslandHub = v);

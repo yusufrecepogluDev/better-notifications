@@ -238,9 +238,12 @@ namespace BetterNotifications
 
         static void IslandSettings()
         {
-            var s = new Settings { Island = IslandMode.Title, IslandMedia = false, IslandDiscord = true, IslandHub = false, DiscordId = "123456789012345678" };
+            var s = new Settings { Island = IslandMode.Title, IslandMedia = false, IslandDiscord = true, IslandHub = false, IslandGame = IslandInGame.Playing, DiscordId = "123456789012345678" };
             var back = Settings.Parse(s.Serialize());
             Eq("Title False True False 123456789012345678", back.Island + " " + back.IslandMedia + " " + back.IslandDiscord + " " + back.IslandHub + " " + back.DiscordId, "island settings survive save and load");
+            Eq(IslandInGame.Playing, back.IslandGame, "the choice for games survives save and load");
+            Eq(IslandInGame.Hide, new Settings().IslandGame, "by default the island hides over games");
+            Eq("False True False True", string.Join(" ", new[] { IslandForm.ShowOverGame(IslandInGame.Hide, true), IslandForm.ShowOverGame(IslandInGame.Show, false), IslandForm.ShowOverGame(IslandInGame.Playing, false), IslandForm.ShowOverGame(IslandInGame.Playing, true) }.Select(b => b.ToString())), "over a game: hidden, always, or only while something plays");
             Eq(s.Serialize(), back.Serialize(), "island settings round trip");
             Eq("Notch True True True ", new Settings().Island + " " + new Settings().IslandMedia + " " + new Settings().IslandDiscord + " " + new Settings().IslandHub + " " + new Settings().DiscordId, "island defaults: notch, all three pages, no Discord application");
             Eq(IslandMode.Notch, Settings.Parse("Island=Sideways").Island, "unknown island mode keeps the default");

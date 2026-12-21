@@ -64,7 +64,7 @@ The app keeps running next to the clock, under the bell icon. Click the bell to 
 
 ## The island
 
-A small dark bar at the top centre of your main screen, like the camera cutout of a phone. It never takes focus, it hides while a game or video fills the screen, and clicks outside its small shape go to the window below. Pick how it looks under *Island* in the settings: *Notch only*, *Compact* (cover and small sound bars while something plays) or *With song title* (the title slides by when it is too long).
+A small dark bar at the top centre of your main screen, like the camera cutout of a phone. It never takes focus, it hides while a game or video fills the screen (unless you choose *Show* or *Only while something plays* under *Over games and videos*), and clicks outside its small shape go to the window below. Pick how it looks under *Island* in the settings: *Notch only*, *Compact* (cover and small sound bars while something plays) or *With song title* (the title slides by when it is too long).
 
 Click it to open it. It closes when the mouse leaves, or when you click somewhere else. It shows one page at a time, and a small switch at the top right changes between them.
 

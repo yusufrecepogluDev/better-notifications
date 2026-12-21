@@ -284,7 +284,7 @@ namespace BetterNotifications
 
         void Decide()
         {
-            bool want = enabled && cfg.Island != IslandMode.Off && !hiddenByGame && !idle;
+            bool want = enabled && cfg.Island != IslandMode.Off && (!hiddenByGame || ShowOverGame(cfg.IslandGame, Playing)) && !idle;
             if (want && !shown) ShowIsland();
             else if (!want && shown) HideIsland();
         }
@@ -375,6 +375,9 @@ namespace BetterNotifications
             if (fg == IntPtr.Zero || !Screen.FromHandle(fg).Primary) return false;
             return !IsPlainMaximized(IsZoomed(fg), (int)GetWindowLong(fg, -16));
         }
+
+        /// <summary>Whether the island stays over a game or video that fills the screen, as the user chose.</summary>
+        public static bool ShowOverGame(IslandInGame choice, bool playing) { return choice == IslandInGame.Show || (choice == IslandInGame.Playing && playing); }
 
         /// <summary>A maximized window with a title bar is an ordinary window, even if the taskbar hides itself and it covers the whole screen.</summary>
         public static bool IsPlainMaximized(bool zoomed, int style) { const int WS_CAPTION = 0xC00000; return zoomed && (style & WS_CAPTION) == WS_CAPTION; }
@@ -1090,6 +1093,7 @@ namespace BetterNotifications
                 if (lastKey.Length == 0 || m == null || !lastKey.StartsWith(m.Key)) { TextRun.Trim(); marqueeStart = DateTime.Now; }
                 lastKey = key;
             }
+            if (enabled && hiddenByGame) Decide();       // over a game it may depend on whether something plays
             if (!shown) return;
             if (expanded) { if (page == IslandPage.Media) ReadVolumes(); Rebuild(); }
             else { Retarget(); Kick(); }
