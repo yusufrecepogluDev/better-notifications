@@ -66,7 +66,11 @@ namespace BetterNotifications
                     int eq = raw.IndexOf('=');
                     if (eq <= 0) continue;
                     string k = raw.Substring(0, eq).Trim().ToLowerInvariant(), v = raw.Substring(eq + 1).Trim();
-                    if (k == "page") m.Page = v.ToLowerInvariant() == "discord" ? IslandPage.Discord : IslandPage.Media;
+                    if (k == "page")
+                    {
+                        string p = v.ToLowerInvariant();
+                        m.Page = p == "discord" ? IslandPage.Discord : p == "hub" ? IslandPage.Hub : IslandPage.Media;
+                    }
                     else if (k == "channels") m.Channels = Unpack(v, MaxChannels);
                     else if (k == "recent") m.Recent = Unpack(v, MaxRecent);
                     else if (k == "sounds") m.Sounds = Settings.SplitNames(v.Replace('|', ',')).Take(IslandLayout.Cells).ToList();
@@ -105,6 +109,7 @@ namespace BetterNotifications
         readonly Action<Action> post;
         readonly MediaWatcher media;
         readonly AudioOutputs outputs;
+        readonly Hub hub;
         public readonly DiscordLink Discord;
         readonly IslandMemory memory;
         readonly string memoryPath;
@@ -165,6 +170,8 @@ namespace BetterNotifications
             media.Changed += OnMedia;
             outputs = new AudioOutputs(post);
             outputs.Changed += OnOutputs;
+            hub = new Hub(post);
+            hub.Changed += OnHub;
             media.TimelineChanged += OnTimeline;
             Discord = new DiscordLink(post, vaultPath, "discord-ipc-");
             Discord.Changed += OnDiscord;
@@ -199,6 +206,7 @@ namespace BetterNotifications
                 Disable();
                 anim.Dispose(); closeTimer.Dispose(); moveTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
                 media.Dispose(); Discord.Dispose();
+                hub.Clear();
                 DropVolumes();
                 CloseIcons();
             }
@@ -206,6 +214,18 @@ namespace BetterNotifications
         }
 
         // ------------------------------------------------------------------ settings
+
+        bool AnyPage { get { return cfg.IslandMedia || cfg.IslandDiscord || cfg.IslandHub; } }
+
+        bool PageOn(IslandPage p)
+        {
+            return p == IslandPage.Media ? cfg.IslandMedia : p == IslandPage.Discord ? cfg.IslandDiscord : cfg.IslandHub;
+        }
+
+        IslandPage FirstPage()
+        {
+            return cfg.IslandMedia ? IslandPage.Media : cfg.IslandDiscord ? IslandPage.Discord : IslandPage.Hub;
+        }
 
         public void Update(Settings s)
         {
@@ -216,8 +236,8 @@ namespace BetterNotifications
             if (on) Enable(); else Disable();
             if (IsHandleCreated) Protect(cfg.HideFromCapture);
             if (!enabled) return;
-            if (expanded && !(cfg.IslandMedia || cfg.IslandDiscord)) Collapse();
-            if (expanded && ((page == IslandPage.Media && !cfg.IslandMedia) || (page == IslandPage.Discord && !cfg.IslandDiscord))) SetPage(page == IslandPage.Media ? IslandPage.Discord : IslandPage.Media);
+            if (expanded && !AnyPage) Collapse();
+            if (expanded && !PageOn(page)) SetPage(FirstPage());
             Decide();
             if (shown) { if (expanded) Rebuild(); else Retarget(); Kick(); }
         }
@@ -662,6 +682,7 @@ namespace BetterNotifications
 
         internal string EmptyLine()
         {
+            if (page == IslandPage.Hub) return Lang.T("island.hub.empty");
             return menu == IslandMenu.Outputs ? Lang.T("island.nooutputs") : menu == IslandMenu.Channels ? Lang.T(ds.LoadingGuilds ? "island.d.loading" : "island.d.nochannels")
                 : menu == IslandMenu.Windows ? Lang.T("island.d.nowindows")
                 : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs")
@@ -683,12 +704,12 @@ namespace BetterNotifications
             var m = media.Current;
             return new IslandView
             {
-                Page = page, Both = cfg.IslandMedia && cfg.IslandDiscord, Rtl = Lang.RightToLeft,
+                Page = page, ShowMedia = cfg.IslandMedia, ShowDiscord = cfg.IslandDiscord, ShowHub = cfg.IslandHub, Rtl = Lang.RightToLeft,
                 HasMedia = m != null, CanPrev = m != null && m.CanPrev, CanNext = m != null && m.CanNext, CanToggle = m != null && m.CanToggle,
                 HasSeek = m != null && m.HasTimeline, CanSeek = m != null && m.HasTimeline && m.CanSeek,
                 AppVolume = appOk,
                 Discord = ds.Status, InVoice = ds.InVoice, Streaming = ds.Streaming, ShareOk = ds.ShareKnown, StopKnown = ds.StreamPid > 0,
-                Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, ChannelCount = rows.Count, OutputCount = outputs.Devices.Length, Scroll = scroll,
+                Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, ChannelCount = rows.Count, OutputCount = outputs.Devices.Length, HubCount = hub.Rows.Length, Scroll = scroll,
                 CanOpenApp = m != null && AppFocus.Known(m.AppId),
             };
         }
@@ -705,6 +726,7 @@ namespace BetterNotifications
         {
             var m = media.Current;
             int round = S(7);
+            bool switchDrawn = false;
             foreach (var it in layout.Items)
             {
                 var r = it.Rect;
@@ -754,7 +776,7 @@ namespace BetterNotifications
                         if (cr.Kind == 'G') IslandIcons.Draw(g, Glyph.Chevron, new RectangleF(Lang.RightToLeft ? r.X + S(8) : r.Right - S(18), r.Y + (r.Height - S(10)) / 2f, S(10), S(10)), Faint, false, false);
                         break;
                     }
-                    case Kind.Line: Label(g, page == IslandPage.Media ? MediaLine() : DiscordLine(), r, 12.5f, false, 190, false); break;
+                    case Kind.Line: Label(g, page == IslandPage.Media ? MediaLine() : page == IslandPage.Hub ? Lang.T("island.hub.open") : DiscordLine(), r, 12.5f, false, 190, false); break;
                     case Kind.Outputs:
                         if (menu == IslandMenu.Outputs) Plate(g, r, 52, round);
                         else if (lit) Plate(g, r, 34, round);
@@ -804,14 +826,21 @@ namespace BetterNotifications
                         break;
                     case Kind.VolApp: Slider(g, r, appLevel, it.Enabled && !appMuted, lit || dragging == Kind.VolApp); break;
                     case Kind.VolPc: Slider(g, r, pcLevel, pcKnown && !pcMuted, lit || dragging == Kind.VolPc); break;
-                    case Kind.PageMedia: case Kind.PageDiscord:
+                    case Kind.PageMedia: case Kind.PageDiscord: case Kind.PageHub:
                     {
-                        bool now = (it.Kind == Kind.PageMedia) == (page == IslandPage.Media);
-                        var a = layout.Find(Kind.PageMedia).Rect; var b = layout.Find(Kind.PageDiscord).Rect;
-                        if (it.Kind == Kind.PageMedia) Plate(g, Rectangle.Union(a, b), 22, Math.Min(a.Height / 2, b.Height / 2));
+                        if (!switchDrawn)
+                        {
+                            switchDrawn = true;
+                            Rectangle pill = r;
+                            foreach (var o in layout.Items)
+                                if (o.Kind == Kind.PageMedia || o.Kind == Kind.PageDiscord || o.Kind == Kind.PageHub) pill = Rectangle.Union(pill, o.Rect);
+                            Plate(g, pill, 22, pill.Height / 2);
+                        }
+                        bool now = (it.Kind == Kind.PageMedia && page == IslandPage.Media) || (it.Kind == Kind.PageDiscord && page == IslandPage.Discord) || (it.Kind == Kind.PageHub && page == IslandPage.Hub);
                         if (now) Plate(g, r, 56, r.Height / 2);
                         else if (lit) Plate(g, r, 26, r.Height / 2);
-                        IslandIcons.Draw(g, it.Kind == Kind.PageMedia ? Glyph.Note : Glyph.Headset, new RectangleF(r.X + r.Width / 2f - S(7), r.Y + r.Height / 2f - S(7), S(14), S(14)), now ? Ink : Color.FromArgb(170, 255, 255, 255), false, false);
+                        var glyph = it.Kind == Kind.PageMedia ? Glyph.Note : it.Kind == Kind.PageDiscord ? Glyph.Headset : Glyph.Hub;
+                        IslandIcons.Draw(g, glyph, new RectangleF(r.X + r.Width / 2f - S(7), r.Y + r.Height / 2f - S(7), S(14), S(14)), now ? Ink : Color.FromArgb(170, 255, 255, 255), false, false);
                         break;
                     }
                     case Kind.Mic:
@@ -870,6 +899,22 @@ namespace BetterNotifications
                             if (confirm == it.Index) Plate(g, r, 40, round);
                             string name = w.Program.Length > 0 ? w.Program + (w.Count > 1 ? " (" + w.Count + ")" : "") + "  -  " + w.Title : w.Title;
                             Label(g, name, new Rectangle(r.X + S(26), r.Y, r.Width - S(30), r.Height), 12, false, 230, false);
+                        }
+                        break;
+                    }
+                    case Kind.HubRow:
+                    {
+                        if (lit) Plate(g, r, 28, round);
+                        var list = hub.Rows;
+                        if (it.Index < list.Length)
+                        {
+                            var h = list[it.Index];
+                            Bitmap ic = null;
+                            if (h.Path.Length > 0 && !windowIcons.TryGetValue(h.Path, out ic)) windowIcons[h.Path] = ic = WindowList.IconOf(h.Path);
+                            int iconSize = S(16);
+                            if (ic != null) g.DrawImage(ic, Lang.RightToLeft ? r.Right - S(4) - iconSize : r.X + S(4), r.Y + (r.Height - iconSize) / 2, iconSize, iconSize);
+                            var textRect = Lang.RightToLeft ? new Rectangle(r.X + S(4), r.Y, r.Width - S(30), r.Height) : new Rectangle(r.X + S(26), r.Y, r.Width - S(30), r.Height);
+                            Label(g, h.Title, textRect, 12, false, 230, false);
                         }
                         break;
                     }
@@ -943,16 +988,13 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ opening and closing
 
-        public bool CanOpen { get { return shown && (cfg.IslandMedia || cfg.IslandDiscord); } }
+        public bool CanOpen { get { return shown && AnyPage; } }
 
         void Expand()
         {
             if (expanded || !CanOpen) return;
-            bool m = cfg.IslandMedia, d = cfg.IslandDiscord;
-            page = memory.Page;
-            if (page == IslandPage.Media && !m) page = IslandPage.Discord;
-            if (page == IslandPage.Discord && !d) page = IslandPage.Media;
-            if (page == IslandPage.Media && media.Current == null && d) page = IslandPage.Discord;     // nothing to show there
+            page = PageOn(memory.Page) ? memory.Page : FirstPage();
+            if (page == IslandPage.Media && media.Current == null && (cfg.IslandDiscord || cfg.IslandHub)) page = cfg.IslandDiscord ? IslandPage.Discord : IslandPage.Hub;     // nothing to show there
             menu = IslandMenu.None; scroll = 0; confirm = -1; guildView = "";
             UpdateScreen();
             ds = Discord.State;
@@ -960,7 +1002,8 @@ namespace BetterNotifications
             fadeFrom = expA; fadeStart = DateTime.Now;
             ReadVolumes();
             outputs.ClearError();
-            if (m) outputs.Refresh();
+            if (cfg.IslandMedia) outputs.Refresh();
+            if (page == IslandPage.Hub) hub.Refresh();
             Rebuild();
             if (hookMouse == IntPtr.Zero) hookMouse = SetWindowsHookEx(14, mouseProc, GetModuleHandle(null), 0);
             if (page == IslandPage.Media) volTimer.Start();
@@ -972,6 +1015,7 @@ namespace BetterNotifications
             expanded = false; hover = false;
             menu = IslandMenu.None;
             outputs.ClearError();
+            hub.Clear();
             Discord.ClearJoin();
             ds.Join = JoinResult.None;
             closeTimer.Stop(); volTimer.Stop();
@@ -994,6 +1038,7 @@ namespace BetterNotifications
             memory.Page = p;
             SaveMemory();
             if (p == IslandPage.Media) { ReadVolumes(); volTimer.Start(); } else volTimer.Stop();
+            if (p == IslandPage.Hub) hub.Refresh(); else hub.Clear();
             Rebuild();
         }
 
@@ -1054,6 +1099,12 @@ namespace BetterNotifications
         {
             if (IsDisposed || !shown || !expanded) return;
             if (page == IslandPage.Media) Rebuild();
+        }
+
+        void OnHub()
+        {
+            if (IsDisposed || !shown || !expanded || page != IslandPage.Hub) return;
+            Rebuild();
         }
 
         void OnTimeline()
@@ -1176,9 +1227,10 @@ namespace BetterNotifications
                 Draw();
                 return;
             }
-            int count = menu == IslandMenu.Edit ? ds.Sounds.Length : menu == IslandMenu.Windows ? windows.Count : menu == IslandMenu.Channels ? rows.Count : menu == IslandMenu.Outputs ? outputs.Devices.Length : 0;
-            if (count <= IslandLayout.Rows) return;
-            scroll = Math.Max(0, Math.Min(count - IslandLayout.Rows, scroll + (e.Delta > 0 ? -1 : 1)));
+            int visible = page == IslandPage.Hub ? IslandLayout.HubRows : IslandLayout.Rows;
+            int count = page == IslandPage.Hub ? hub.Rows.Length : menu == IslandMenu.Edit ? ds.Sounds.Length : menu == IslandMenu.Windows ? windows.Count : menu == IslandMenu.Channels ? rows.Count : menu == IslandMenu.Outputs ? outputs.Devices.Length : 0;
+            if (count <= visible) return;
+            scroll = Math.Max(0, Math.Min(count - visible, scroll + (e.Delta > 0 ? -1 : 1)));
             Rebuild();
         }
 
@@ -1216,6 +1268,18 @@ namespace BetterNotifications
                     else SetPage(IslandPage.Media);
                     break;
                 case Kind.PageDiscord: SetPage(IslandPage.Discord); break;
+                case Kind.PageHub: SetPage(IslandPage.Hub); break;
+                case Kind.HubRow:
+                {
+                    var list = hub.Rows;
+                    if (it.Index >= list.Length) break;
+                    hub.Activate(list[it.Index], ok =>
+                    {
+                        if (IsDisposed || !expanded) return;
+                        if (ok) Collapse();
+                    });
+                    break;
+                }
                 case Kind.Outputs:
                     if (menu == IslandMenu.Outputs) { menu = IslandMenu.None; scroll = 0; outputs.ClearError(); }
                     else { menu = IslandMenu.Outputs; scroll = 0; outputs.ClearError(); outputs.Refresh(); }
@@ -1368,6 +1432,9 @@ namespace BetterNotifications
 
         /// <summary>Developer tool and tests: sets made-up sound outputs without touching Windows.</summary>
         public void SetOutputs(AudioDevice[] list, bool failed) { outputs.SetFake(list, failed); }
+
+        /// <summary>Developer tool and tests: sets made-up hub rows without touching windows or browsers.</summary>
+        public void SetHub(HubRow[] list) { hub.SetFake(list); }
 
         /// <summary>The place of every item on the opened island, for tests.</summary>
         public Layout CurrentLayout { get { return layout; } }

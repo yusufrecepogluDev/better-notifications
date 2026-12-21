@@ -6,7 +6,7 @@ using System.Text;
 
 namespace BetterNotifications
 {
-    sealed class TopWindow { public IntPtr Handle; public string Title = "", Program = "", AppId = ""; }
+    sealed class TopWindow { public IntPtr Handle; public int Pid; public string Title = "", Program = "", Path = "", AppId = "", ClassName = ""; }
 
     sealed class ShareWindow
     {
@@ -85,7 +85,7 @@ namespace BetterNotifications
             return list;
         }
 
-        /// <summary>Every program window, front to back, including minimized ones. For finding the window of an app, never for showing a list.</summary>
+        /// <summary>Every program window, front to back, including minimized ones.</summary>
         public static List<TopWindow> Every()
         {
             var list = new List<TopWindow>();
@@ -97,9 +97,12 @@ namespace BetterNotifications
                 if (DwmGetWindowAttribute(h, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0) return true;
                 var title = new StringBuilder(256);
                 if (GetWindowText(h, title, 256) == 0) return true;
+                var cls = new StringBuilder(64);
+                GetClassName(h, cls, 64);
                 uint pid;
                 GetWindowThreadProcessId(h, out pid);
-                list.Add(new TopWindow { Handle = h, Title = title.ToString(), Program = System.IO.Path.GetFileNameWithoutExtension(PathOf(pid)).ToLowerInvariant(), AppId = AppIdOf(h) });
+                string path = PathOf(pid);
+                list.Add(new TopWindow { Handle = h, Pid = (int)pid, Title = title.ToString(), Program = System.IO.Path.GetFileNameWithoutExtension(path).ToLowerInvariant(), Path = path, AppId = AppIdOf(h), ClassName = cls.ToString() });
                 return true;
             }, IntPtr.Zero);
             return list;

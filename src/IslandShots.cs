@@ -60,6 +60,14 @@ namespace BetterNotifications
                 new AudioDevice { Id = "2", Name = "Speakers (Built-in)" },
                 new AudioDevice { Id = "3", Name = "Monitor Audio" },
             };
+            var fakeHub = new[]
+            {
+                new HubRow { Handle = new IntPtr(1), Title = "Discord" },
+                new HubRow { Handle = new IntPtr(2), Title = "Notes - shopping list" },
+                new HubRow { Handle = new IntPtr(3), Title = "Photo editor - holiday.png" },
+                new HubRow { Handle = new IntPtr(4), Title = "Weather forecast", IsTab = true },
+                new HubRow { Handle = new IntPtr(5), Title = "A very long browser tab title that ends with an ellipsis when it does not fit", IsTab = true },
+            };
             var playing = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), PositionAt = DateTime.UtcNow, Cover = Cover() };
             var paused = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = false, CanToggle = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), Cover = playing.Cover };
             var longTitle = new MediaInfo { AppId = "Fake.Player", Title = "A very long song title that cannot fit into the small bar at once", Artist = "The Example Band", Playing = true, CanToggle = true, Cover = playing.Cover };
@@ -89,17 +97,19 @@ namespace BetterNotifications
                 new Shot("soundboard", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Sounds, playing, Voice(false, false, false, true), false),
                 new Shot("soundboard-edit", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Edit, playing, Voice(false, false, false, true), false),
                 new Shot("stream-list", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Windows, playing, Voice(false, false, false, true), false),
+                new Shot("hub", IslandMode.Compact, true, IslandPage.Hub, IslandMenu.None, playing, none, false),
             };
             using (var back = Image.FromStream(typeof(IslandShots).Assembly.GetManifestResourceStream("scene.jpg")))
                 foreach (var light in new[] { false, true })
                     foreach (var s in shots)
                     {
-                        var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = true };
+                        var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = true, IslandHub = true };
                         using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")))
                         {
                             f.ChannelSource = Channels;
                             f.ShowServer(s.Guild);
                             f.SetOutputs(fakeOutputs, false);
+                            f.SetHub(fakeHub);
                             using (var bmp = f.Preview(s.Open, s.Page, s.Menu, s.State, s.Media, fake, 1.5f, .72f, .5f, s.Hover))
                             using (var canvas = new Bitmap(520, Math.Max(150, bmp.Height + 40)))
                             using (var g = Graphics.FromImage(canvas))

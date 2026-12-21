@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 
 namespace BetterNotifications
 {
-    enum Glyph { Chevron, Enter, Open, Note, Headset, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs }
+    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs }
 
     /// <summary>The small pictures on the island, drawn as lines so they stay sharp at any scale and need no font.</summary>
     static class IslandIcons
@@ -80,6 +80,11 @@ namespace BetterNotifications
                         g.DrawArc(pen, box(.14f, .1f, .72f, .72f), 180, 180);
                         g.FillEllipse(br, box(.1f, .48f, .2f, .3f));
                         g.FillEllipse(br, box(.7f, .48f, .2f, .3f));
+                        break;
+                    case Glyph.Hub:
+                        // stacked windows: open apps and browser tabs
+                        using (var path = LayeredForm.Round(box(.12f, .32f, .58f, .54f), r.Width * .08f)) g.DrawPath(pen, path);
+                        g.DrawLines(pen, new[] { p(.30f, .32f), p(.30f, .14f), p(.88f, .14f), p(.88f, .68f), p(.70f, .68f) });
                         break;
                     case Glyph.Pad:
                         foreach (float x in new[] { .12f, .54f }) foreach (float y in new[] { .12f, .54f })

@@ -66,10 +66,11 @@ Uygulama saatin yanında, zil simgesinin altında çalışmaya devam eder. Ayarl
 
 Ana ekranının üst ortasında küçük, koyu bir çubuk; telefonların ön kamera çentiği gibi. Odağı hiç almaz, bir oyun ya da video ekranı kaplayınca gizlenir, küçük şeklinin dışındaki tıklamalar altındaki pencereye gider. Ayarlarda *Ada* sayfasından görünümünü seç: *Sadece çentik*, *Kompakt* (bir şey çalarken kapak ve küçük ses çubukları) ya da *Şarkı adıyla* (isim uzunsa kayar).
 
-Açmak için tıkla. Fare ayrılınca ya da başka bir yere tıklayınca kapanır. Aynı anda tek sayfa gösterir; sağ üstteki küçük anahtarla ikisi arasında geçersin.
+Açmak için tıkla. Fare ayrılınca ya da başka bir yere tıklayınca kapanır. Aynı anda tek sayfa gösterir; sağ üstteki küçük anahtarla aralarında geçersin.
 
 - **Medya:** kapak, şarkı adı ve sanatçı, önceki, oynat/duraklat ve sonraki; ayrıca iki ses çubuğu: biri çalan uygulama için (tarayıcıda bu bütün tarayıcıdır), biri bütün bilgisayar için. Sessize almak için hoparlöre tıkla. Çalan uygulamayı öne getirmek için kapağa tıkla. Uygulama diğerlerinden ayırt edilemiyorsa çubuğu kapalı kalır; böylece yanlışlıkla başka bir şeyin sesi kısılmaz. Birden fazla ses çıkışın varsa, tuşların yanındaki küçük düğmeden kulaklık ve hoparlör arasında geçiş yapabilirsin.
 - **Discord:** sessize alma, sağırlaştırma, ses paneli ve pencere paylaşımı; hepsi Discord'u açmadan. Ses paneli kalemle seçtiğin en fazla 8 favoriyi gösterir. Paylaşım açık pencerelerini listeler, tek tıkla başlar. Ses paneli ve paylaşım için bir ses kanalında olmak gerekir. Ses kanallarına da adadan katılabilirsin: önce favoriler ve yakın zamanda girdiklerin, sonra sunucuların; tek tıkla girersin (başka bir kanaldayken tıklarsan seni taşır). Denetimlerin yanındaki küçük düğme Discord'un kendisini açar.
+- **Hub:** açık olan bütün pencereleri ve tarayıcı sekmelerini listeler; tek tıkla istediğini öne getirirsin.
 
 Discord bir uygulamanın kendisini denetlemesine yalnızca o uygulamayı yapan kişi için izin verir; bu yüzden herkes kendi uygulamasını bir kez oluşturur. Ücretsizdir ve iki dakika sürer:
 

@@ -741,6 +741,7 @@ namespace BetterNotifications.Ui
             Choice("island.mode", Options("island.mode", "off", "notch", "compact", "title"), () => (int)S.Island, n => S.Island = (IslandMode)n);
             Switch("island.media", () => S.IslandMedia, v => S.IslandMedia = v);
             Switch("island.discord", () => S.IslandDiscord, v => S.IslandDiscord = v);
+            Switch("island.hub", () => S.IslandHub, v => S.IslandHub = v);
 
             Group(Lang.T("island.setup"));
             var steps = new StackPanel { Margin = new Thickness(14, 12, 14, 6) };
