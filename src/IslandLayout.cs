@@ -190,7 +190,7 @@ namespace BetterNotifications
             int btnW = sw > 48 ? 36 : 40, btnStep = sw > 48 ? 41 : 46;
             for (int i = 0; i < 5; i++)
             {
-                var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : i == 3 ? Kind.Share : Kind.Channels;
+                var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : i == 3 ? Kind.Share : voice ? Kind.Leave : Kind.Channels;      // a door out while there is a channel to leave, else the way in
                 bool on = i < 2 || i == 4 || (kind == Kind.Sounds && voice) || (kind == Kind.Share && (v.Streaming ? v.StopKnown : voice && v.ShareOk));
                 items.Add(new Item { Kind = kind, Rect = R(10 + i * btnStep, 10, btnW, 34, k), Enabled = on });
             }
@@ -199,10 +199,11 @@ namespace BetterNotifications
             {
                 // The line is the way into the list of channels; in a channel there is also a way out
                 items.Add(new Item { Kind = Kind.Join, Rect = R(10, 52, voice ? 218 : 280, 17, k) });
-                if (voice) items.Add(new Item { Kind = Kind.Leave, Rect = R(236, 50, 54, 20, k) });
+                if (voice) items.Add(new Item { Kind = Kind.Leave, Index = 1, Rect = R(236, 50, 54, 20, k) });
                 return 76;
             }
-            items.Add(new Item { Kind = Kind.Line, Rect = R(10, 52, 240, 17, k) });
+            // Above the list of channels the line closes it again
+            items.Add(new Item { Kind = v.Menu == IslandMenu.Channels ? Kind.Join : Kind.Line, Rect = R(10, 52, 240, 17, k) });
             if (v.Menu == IslandMenu.Sounds || v.Menu == IslandMenu.Edit) items.Add(new Item { Kind = Kind.EditToggle, Rect = R(262, 50, 28, 20, k) });
             bottom = 74;
             if (v.Menu == IslandMenu.Sounds)

@@ -419,11 +419,15 @@ namespace BetterNotifications
     sealed class DiscordSound
     {
         public string Guild = "0", Id = "", Name = "";
+        public bool Available = true;           // false when the server has lost the level it needs for this sound
         public string Key { get { return Guild + ":" + Id; } }
     }
 
     /// <summary>Why the last attempt to join a channel did not work.</summary>
     enum JoinResult { None, Failed, Timeout, NeedScope }
+
+    /// <summary>What the last click did not manage to do, said in the island instead of nothing happening.</summary>
+    enum DiscordNotice { None, Refused, SoundElsewhere, SoundNoRight, ShareRefused }
 
     sealed class DiscordGuild { public string Id = "", Name = ""; }
 
@@ -447,6 +451,12 @@ namespace BetterNotifications
         public string Channel = "", StreamName = "";
         public int StreamPid;                   // 0 while it is not known which program is shared, so it cannot be stopped from here
         public DiscordSound[] Sounds = new DiscordSound[0];
+        public DiscordNotice Notice;
+        public bool? SoundsAnywhere;            // whether this account may play one server's sounds in another (Nitro); Discord does not say, so it is learned from what it answers
+
+        /// <summary>Discord plays its own sounds everywhere, but a server's sounds only in that server unless the account has Nitro.</summary>
+        public bool CanPlay(DiscordSound s) { return s.Available && (IsHome(s) || SoundsAnywhere == true); }
+        public bool IsHome(DiscordSound s) { return s.Guild == "0" || (GuildId.Length > 0 && s.Guild == GuildId); }
         public DiscordState Copy() { return (DiscordState)MemberwiseClone(); }
     }
 
@@ -546,7 +556,7 @@ namespace BetterNotifications
             if (p != null) p.Dispose();
             var w = wake; wake = new TaskCompletionSource<bool>(); w.TrySetResult(true);
             signInAsked = false; sharePid = 0;
-            Set(-1, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = s.LoadingGuilds = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Guilds = new DiscordGuild[0]; });
+            Set(-1, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = s.LoadingGuilds = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Notice = DiscordNotice.None; s.SoundsAnywhere = null; s.Guilds = new DiscordGuild[0]; });
         }
 
         public void Dispose() { Changed = null; Stop(); old_dispose(); }
@@ -638,7 +648,7 @@ namespace BetterNotifications
                     p.Dispose();
                     if (ReferenceEquals(pipe, p)) pipe = null;
                     lock (gate) { if (gen == generation) { channels.Clear(); channelLoads.Clear(); joinSeq++; channelSeq++; guildsSeq++; channelLoadSeq++; } }
-                    Set(gen, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = s.LoadingGuilds = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Guilds = new DiscordGuild[0]; });
+                    Set(gen, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = s.LoadingGuilds = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Notice = DiscordNotice.None; s.SoundsAnywhere = null; s.Guilds = new DiscordGuild[0]; });
                 }
             }
         }
@@ -738,8 +748,8 @@ namespace BetterNotifications
         void ReadVoice(int gen, object data)
         {
             if (data == null) return;
-            bool mute = Json.Flag(data, false, "mute"), deaf = Json.Flag(data, false, "deaf");
-            Set(gen, s => { s.Muted = mute; s.Deafened = deaf; });
+            // What is not mentioned has not changed
+            Set(gen, s => { s.Muted = Json.Flag(data, s.Muted, "mute"); s.Deafened = Json.Flag(data, s.Deafened, "deaf"); });
         }
 
         async Task ReadChannel(DiscordPipe p, int gen, int forJoin)
@@ -813,7 +823,7 @@ namespace BetterNotifications
                     string app = Json.Str(data, "application", "name") ?? "";
                     if (on && pid <= 0) pid = sharePid;       // Discord did not say which program: the one we started, if we did
                     if (!on) sharePid = 0;
-                    Set(gen, s => { s.Streaming = on; s.StreamPid = on ? pid : 0; s.StreamName = on ? app : ""; });
+                    Set(gen, s => { if (on && s.Notice == DiscordNotice.ShareRefused) s.Notice = DiscordNotice.None; s.Streaming = on; s.StreamPid = on ? pid : 0; s.StreamName = on ? app : ""; });
                     break;
             }
         }
@@ -821,29 +831,78 @@ namespace BetterNotifications
         // ------------------------------------------------------------------ what the island can ask for
 
         /// <summary>Writing to the pipe can wait, so it is never done on the UI thread.</summary>
-        void Command(string cmd, object args, bool voiceSettings)
+        /// <param name="then">gets Discord's answer</param>
+        void Command(string cmd, object args, Action<int, Reply> then)
         {
             var p = pipe;
             int gen = generation;
             if (p == null || state.Status != DiscordStatus.Ready) return;
+            Note(gen, DiscordNotice.None, 0);
             Task.Run(async () =>
             {
                 try
                 {
                     var r = await p.Call(cmd, args).ConfigureAwait(false);
                     if (!r.Ok) Log.Write("Discord refused " + cmd + ": " + r.Code);
-                    else if (voiceSettings) ReadVoice(gen, r.Data);
+                    then(gen, r);
                 }
                 catch (Exception ex) { Log.Write("Discord command failed: " + ex.GetType().Name); }
             });
         }
 
-        public void SetMuted(bool mute) { Command("SET_VOICE_SETTINGS", new Dictionary<string, object> { { "mute", mute } }, true); }
-        public void SetDeafened(bool deaf) { Command("SET_VOICE_SETTINGS", new Dictionary<string, object> { { "deaf", deaf } }, true); }
+        int noticeSeq, shareSeq;
+        internal int NoticeMs = 6000, ShareWaitMs = 5000;
+
+        /// <summary>Shows a line for a while. None takes the line away.</summary>
+        void Note(int gen, DiscordNotice n, int ms)
+        {
+            int seq;
+            lock (gate)
+            {
+                if (gen != generation) return;
+                seq = ++noticeSeq;
+                if (state.Notice == n) { if (n == DiscordNotice.None) return; }
+                state.Notice = n;
+            }
+            post(delegate { var h = Changed; if (h != null) h(); });
+            if (n == DiscordNotice.None) return;
+            Task.Run(async () =>
+            {
+                await Task.Delay(ms).ConfigureAwait(false);
+                bool cleared = false;
+                lock (gate) { if (gen == generation && seq == noticeSeq) { state.Notice = DiscordNotice.None; cleared = true; } }
+                if (cleared) post(delegate { var h = Changed; if (h != null) h(); });
+            });
+        }
+
+        /// <summary>
+        /// Muting while deafened: Discord counts that as muted already. "Not muted" is what brings both the sound and the
+        /// microphone back, as the button in Discord does; only ending the deafening can leave the microphone off.
+        /// </summary>
+        public void SetMuted(bool mute) { SetVoice("mute", mute); }
+        public void SetDeafened(bool deaf) { SetVoice("deaf", deaf); }
+
+        void SetVoice(string what, bool on)
+        {
+            Command("SET_VOICE_SETTINGS", new Dictionary<string, object> { { what, on } }, (gen, r) =>
+            {
+                if (r.Ok) ReadVoice(gen, r.Data);
+                bool kept = r.Ok && Json.Flag(r.Data, on, what) != on;      // it said yes and did nothing
+                if (kept) Log.Write("Discord did not change " + what + ".");
+                if (!r.Ok || kept) Note(gen, DiscordNotice.Refused, NoticeMs);
+            });
+        }
 
         public void Play(DiscordSound s)
         {
-            Command("PLAY_SOUNDBOARD_SOUND", new Dictionary<string, object> { { "guild_id", s.Guild }, { "sound_id", s.Id } }, false);
+            bool home = State.IsHome(s);
+            Command("PLAY_SOUNDBOARD_SOUND", new Dictionary<string, object> { { "guild_id", s.Guild }, { "sound_id", s.Id } }, (gen, r) =>
+            {
+                if (r.Ok) { if (!home) Set(gen, x => x.SoundsAnywhere = true); return; }
+                bool elsewhere = r.Code == InvalidSound && !home;
+                if (elsewhere) Set(gen, x => x.SoundsAnywhere = false);
+                Note(gen, elsewhere ? DiscordNotice.SoundElsewhere : r.Code == InvalidPermissions ? DiscordNotice.SoundNoRight : DiscordNotice.Refused, NoticeMs);
+            });
         }
 
         /// <summary>Starts sharing the windows of this program. Without a program Discord would show its own picker, so that is never asked.</summary>
@@ -851,7 +910,22 @@ namespace BetterNotifications
         {
             if (pid <= 0) return;
             sharePid = pid;
-            Command("TOGGLE_SCREENSHARE", new Dictionary<string, object> { { "pid", pid } }, false);
+            int seq = Interlocked.Increment(ref shareSeq);
+            Command("TOGGLE_SCREENSHARE", new Dictionary<string, object> { { "pid", pid } }, (gen, r) =>
+            {
+                if (!r.Ok) { sharePid = 0; Note(gen, DiscordNotice.ShareRefused, NoticeMs * 3); return; }
+                // Discord says yes to any program, but only starts those it has recognised as a game. The others end at once, without a word.
+                Task.Run(async () =>
+                {
+                    await Task.Delay(ShareWaitMs).ConfigureAwait(false);
+                    if (gen != generation || seq != shareSeq) return;
+                    var now = State;
+                    if (now.Streaming || !now.InVoice || !now.ShareKnown) return;
+                    sharePid = 0;
+                    Log.Write("Discord did not start the share.");
+                    Note(gen, DiscordNotice.ShareRefused, NoticeMs * 3);
+                });
+            });
         }
 
         /// <summary>Stops the share of the program we know about. Nothing is sent when it is not known, because Discord would only open its picker.</summary>
@@ -860,7 +934,8 @@ namespace BetterNotifications
         {
             int pid = state.StreamPid > 0 ? state.StreamPid : sharePid;
             if (pid <= 0) return false;
-            Command("TOGGLE_SCREENSHARE", new Dictionary<string, object> { { "pid", pid } }, false);
+            Interlocked.Increment(ref shareSeq);
+            Command("TOGGLE_SCREENSHARE", new Dictionary<string, object> { { "pid", pid } }, (gen, r) => { if (!r.Ok) Note(gen, DiscordNotice.Refused, NoticeMs); });
             return true;
         }
 
@@ -897,7 +972,7 @@ namespace BetterNotifications
                     if (!r.Ok)
                     {
                         Log.Write("Servers could not be read: " + r.Code);
-                        bool need = Classify(r.Code) == JoinResult.NeedScope, applied = false;
+                        bool need = Classify(r.Code, r.Message) == JoinResult.NeedScope, applied = false;
                         lock (gate)
                         {
                             if (gen == generation && guildsSeq == seq) { state.LoadingGuilds = false; if (need) state.Join = JoinResult.NeedScope; applied = true; }
@@ -970,9 +1045,12 @@ namespace BetterNotifications
             });
         }
 
-        public static JoinResult Classify(int code)
+        const int InvalidPermissions = 4006, InvalidSound = 4018;
+
+        public static JoinResult Classify(int code, string message)
         {
-            if (code == 4005) return JoinResult.NeedScope;            // invalid permissions: the token lacks a scope
+            // The same code means "you may not enter this channel" and "the sign-in lacks a right"; only the text tells them apart
+            if (code == InvalidPermissions && (message ?? "").IndexOf("scope", StringComparison.OrdinalIgnoreCase) >= 0) return JoinResult.NeedScope;
             if (code == 5001 || code == -1) return JoinResult.Timeout;
             return JoinResult.Failed;
         }
@@ -1010,7 +1088,7 @@ namespace BetterNotifications
                     else
                     {
                         Log.Write("Joining a channel failed: " + r.Code);
-                        var res = Classify(r.Code);
+                        var res = Classify(r.Code, r.Message);
                         bool applied = false;
                         lock (gate)
                         {
@@ -1051,7 +1129,8 @@ namespace BetterNotifications
                 try
                 {
                     var r = await p.Call("SELECT_VOICE_CHANNEL", new Dictionary<string, object> { { "channel_id", null } }).ConfigureAwait(false);
-                    if (r.Ok) await ReadChannel(p, gen, 0).ConfigureAwait(false); else Log.Write("Leaving the channel failed: " + r.Code);
+                    if (r.Ok) await ReadChannel(p, gen, 0).ConfigureAwait(false);
+                    else { Log.Write("Leaving the channel failed: " + r.Code); Note(gen, DiscordNotice.Refused, NoticeMs); }
                 }
                 catch (Exception ex) { Log.Write("Leaving the channel failed: " + ex.GetType().Name); }
             });
@@ -1065,7 +1144,7 @@ namespace BetterNotifications
                 string id = Json.Str(o, "sound_id");
                 if (string.IsNullOrEmpty(id)) continue;
                 string name = Json.Str(o, "name") ?? "", emoji = Json.Str(o, "emoji_name") ?? "";
-                list.Add(new DiscordSound { Id = id, Guild = Json.Str(o, "guild_id") ?? "0", Name = (emoji + " " + name).Trim() });
+                list.Add(new DiscordSound { Id = id, Guild = Json.Str(o, "guild_id") ?? "0", Name = (emoji + " " + name).Trim(), Available = Json.Flag(o, true, "available") });
             }
             return list.ToArray();
         }

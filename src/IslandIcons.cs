@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 
 namespace BetterNotifications
 {
-    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs }
+    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Exit, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs }
 
     /// <summary>The small pictures on the island, drawn as lines so they stay sharp at any scale and need no font.</summary>
     static class IslandIcons
@@ -86,9 +86,11 @@ namespace BetterNotifications
                         using (var path = LayeredForm.Round(box(.12f, .32f, .58f, .54f), r.Width * .08f)) g.DrawPath(pen, path);
                         g.DrawLines(pen, new[] { p(.30f, .32f), p(.30f, .14f), p(.88f, .14f), p(.88f, .68f), p(.70f, .68f) });
                         break;
-                    case Glyph.Pad:
-                        foreach (float x in new[] { .12f, .54f }) foreach (float y in new[] { .12f, .54f })
-                            using (var path = LayeredForm.Round(box(x, y, .34f, .34f), r.Width * .08f)) g.FillPath(br, path);
+                    case Glyph.Exit:
+                        // an arrow going out of a doorway: leave the channel
+                        g.DrawLines(pen, new[] { p(.48f, .16f), p(.14f, .16f), p(.14f, .84f), p(.48f, .84f) });
+                        g.DrawLine(pen, p(.38f, .5f), p(.88f, .5f));
+                        g.DrawLines(pen, new[] { p(.68f, .3f), p(.88f, .5f), p(.68f, .7f) });
                         break;
                     case Glyph.Share:
                         using (var path = LayeredForm.Round(box(.08f, .14f, .84f, .6f), r.Width * .08f)) g.DrawPath(pen, path);

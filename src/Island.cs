@@ -123,6 +123,7 @@ namespace BetterNotifications
         int scroll;
         Layout layout = new Layout();
         DiscordState ds = new DiscordState();
+        DiscordSound[] sounds = new DiscordSound[0];      // ds.Sounds in the order of the list
         Volume vol;
         Volume.App appVol;
         float appLevel, pcLevel;
@@ -645,6 +646,14 @@ namespace BetterNotifications
                 case DiscordStatus.Ready: break;
                 default: return Lang.T("island.d.setup");
             }
+            if (menu == IslandMenu.None || menu == IslandMenu.Sounds)
+                switch (ds.Notice)
+                {
+                    case DiscordNotice.Refused: return Lang.T("island.d.refused");
+                    case DiscordNotice.SoundElsewhere: return Lang.T("island.d.soundelse");
+                    case DiscordNotice.SoundNoRight: return Lang.T("island.d.soundright");
+                    case DiscordNotice.ShareRefused: return Lang.T("island.d.sharefail");
+                }
             if (menu == IslandMenu.Channels) return Lang.T("island.d.channels");
             if (menu == IslandMenu.None)
             {
@@ -712,6 +721,7 @@ namespace BetterNotifications
         void BuildLayout()
         {
             rows = menu == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
+            sounds = menu == IslandMenu.Edit ? ds.Sounds.OrderByDescending(ds.CanPlay).ToArray() : ds.Sounds;      // those that work here come first
             layout = IslandLayout.Expanded(View(), k);
             if (menu == IslandMenu.Channels)
                 foreach (var it in layout.Items)
@@ -765,6 +775,12 @@ namespace BetterNotifications
                         IslandIcons.Draw(g, Glyph.Chevron, new RectangleF(Lang.RightToLeft ? r.X + S(8) : r.Right - S(18), r.Y + (r.Height - S(10)) / 2f, S(10), S(10)), Faint, false, false);
                         break;
                     case Kind.Leave:
+                        if (it.Index == 0)
+                        {
+                            Plate(g, r, lit ? 44 : 20, S(9));
+                            IslandIcons.Draw(g, Glyph.Exit, new RectangleF(r.X + r.Width / 2f - S(10), r.Y + r.Height / 2f - S(10), S(20), S(20)), IslandIcons.Alert, false, false);
+                            break;
+                        }
                         Plate(g, r, lit ? 60 : 30, round);
                         Label(g, Lang.T("island.d.leave"), r, 12, false, 235, true);
                         break;
@@ -877,7 +893,7 @@ namespace BetterNotifications
                     {
                         bool live = it.Kind == Kind.Share && ds.Streaming, openMenu = (it.Kind == Kind.Sounds && (menu == IslandMenu.Sounds || menu == IslandMenu.Edit)) || (it.Kind == Kind.Share && menu == IslandMenu.Windows);
                         Plate(g, r, live ? 44 : openMenu ? 52 : (lit ? 36 : 20), S(9));
-                        IslandIcons.Draw(g, it.Kind == Kind.Sounds ? Glyph.Pad : Glyph.Share, new RectangleF(r.X + r.Width / 2f - S(10), r.Y + r.Height / 2f - S(10), S(20), S(20)), live ? IslandIcons.Alert : ink, false, live);
+                        IslandIcons.Draw(g, it.Kind == Kind.Sounds ? Glyph.Speaker : Glyph.Share, new RectangleF(r.X + r.Width / 2f - S(10), r.Y + r.Height / 2f - S(10), S(20), S(20)), live ? IslandIcons.Alert : ink, false, live);
                         break;
                     }
                     case Kind.Setup:
@@ -892,18 +908,18 @@ namespace BetterNotifications
                     {
                         var favs = Favourites();
                         Plate(g, r, lit ? 52 : 28, round);
-                        if (it.Index < favs.Count) Label(g, favs[it.Index].Name, new Rectangle(r.X + S(4), r.Y, r.Width - S(8), r.Height), 11.5f, false, 235, true);
+                        if (it.Index < favs.Count) Label(g, favs[it.Index].Name, new Rectangle(r.X + S(4), r.Y, r.Width - S(8), r.Height), 11.5f, false, ds.CanPlay(favs[it.Index]) ? 235 : 110, true);
                         break;
                     }
                     case Kind.SoundRow:
                     {
                         if (lit) Plate(g, r, 28, round);
-                        if (it.Index < ds.Sounds.Length)
+                        if (it.Index < sounds.Length)
                         {
-                            var s = ds.Sounds[it.Index];
+                            var s = sounds[it.Index];
                             bool fav = memory.Sounds.Contains(s.Key);
                             IslandIcons.Draw(g, Glyph.Star, new RectangleF(r.X + S(4), r.Y + (r.Height - S(14)) / 2f, S(14), S(14)), fav ? Gold : Faint, false, fav);
-                            Label(g, s.Name, new Rectangle(r.X + S(24), r.Y, r.Width - S(28), r.Height), 12, false, 230, false);
+                            Label(g, s.Name, new Rectangle(r.X + S(24), r.Y, r.Width - S(28), r.Height), 12, false, ds.CanPlay(s) ? 230 : 110, false);
                         }
                         break;
                     }
@@ -930,7 +946,8 @@ namespace BetterNotifications
                         {
                             var h = list[it.Index];
                             Bitmap ic = null;
-                            if (h.Path.Length > 0 && !windowIcons.TryGetValue(h.Path, out ic)) windowIcons[h.Path] = ic = WindowList.IconOf(h.Path);
+                            if (h.OwnApp) ic = AppCatalog.IconOf(h.AppId);       // kept there
+                            if (ic == null && h.Path.Length > 0 && !windowIcons.TryGetValue(h.Path, out ic)) windowIcons[h.Path] = ic = WindowList.IconOf(h.Path);
                             int iconSize = S(16);
                             if (ic != null) g.DrawImage(ic, Lang.RightToLeft ? r.Right - S(4) - iconSize : r.X + S(4), r.Y + (r.Height - iconSize) / 2, iconSize, iconSize);
                             var textRect = Lang.RightToLeft ? new Rectangle(r.X + S(4), r.Y, r.Width - S(30), r.Height) : new Rectangle(r.X + S(26), r.Y, r.Width - S(30), r.Height);
@@ -1372,7 +1389,7 @@ namespace BetterNotifications
                     if (vol != null && pcKnown) { vol.SetMuted(!pcMuted); vol.Read(out pcLevel, out pcMuted); Draw(); }
                     break;
                 case Kind.Mic:
-                    if (ds.Deafened) Discord.SetDeafened(false); else Discord.SetMuted(!ds.Muted);
+                    Discord.SetMuted(!(ds.Muted || ds.Deafened));       // as in Discord: from deafened, one click brings back both
                     break;
                 case Kind.Deaf: Discord.SetDeafened(!ds.Deafened); break;
                 case Kind.Sounds:
@@ -1395,6 +1412,7 @@ namespace BetterNotifications
                 case Kind.OpenDiscord: AppFocus.BringDiscord(); Collapse(); break;
                 case Kind.Leave: Discord.Leave(); break;
                 case Kind.Channels: case Kind.Join:
+                    if (menu == IslandMenu.None && it.Kind == Kind.Join && ds.Notice == DiscordNotice.ShareRefused) { AppFocus.BringDiscord(); Collapse(); break; }       // what the line offers
                     if (menu == IslandMenu.Channels) menu = IslandMenu.None;
                     else { menu = IslandMenu.Channels; guildView = ""; scroll = 0; Discord.LoadGuilds(); ds = Discord.State; }       // read again every time it is opened
                     confirm = -1;
@@ -1423,9 +1441,9 @@ namespace BetterNotifications
                     if (it.Index < favs.Count) Discord.Play(favs[it.Index]);
                     break;
                 case Kind.SoundRow:
-                    if (it.Index < ds.Sounds.Length)
+                    if (it.Index < sounds.Length)
                     {
-                        string key = ds.Sounds[it.Index].Key;
+                        string key = sounds[it.Index].Key;
                         if (!memory.Sounds.Remove(key) && memory.Sounds.Count < IslandLayout.Cells) memory.Sounds.Add(key);
                         SaveMemory();
                         Rebuild();
