@@ -104,6 +104,7 @@ namespace BetterNotifications
 
         readonly Action<Action> post;
         readonly MediaWatcher media;
+        readonly AudioOutputs outputs;
         public readonly DiscordLink Discord;
         readonly IslandMemory memory;
         readonly string memoryPath;
@@ -158,6 +159,8 @@ namespace BetterNotifications
             memory = IslandMemory.Load(memoryPath);
             media = new MediaWatcher(post);
             media.Changed += OnMedia;
+            outputs = new AudioOutputs(post);
+            outputs.Changed += OnOutputs;
             Discord = new DiscordLink(post, vaultPath, "discord-ipc-");
             Discord.Changed += OnDiscord;
             anim.Tick += delegate { Frame(); };
@@ -570,6 +573,12 @@ namespace BetterNotifications
             using (var p = Round(r, radius)) using (var br = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255))) g.FillPath(br, p);
         }
 
+        string MediaLine()
+        {
+            if (menu == IslandMenu.Outputs) return outputs.Failed ? Lang.T("island.output.fail") : Lang.T("island.outputs");
+            return Lang.T("island.nomedia");
+        }
+
         string DiscordLine()
         {
             switch (ds.Status)
@@ -643,7 +652,7 @@ namespace BetterNotifications
                 HasMedia = m != null, CanPrev = m != null && m.CanPrev, CanNext = m != null && m.CanNext, CanToggle = m != null && m.CanToggle,
                 AppVolume = appOk,
                 Discord = ds.Status, InVoice = ds.InVoice, Streaming = ds.Streaming, ShareOk = ds.ShareKnown, StopKnown = ds.StreamPid > 0,
-                Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, ChannelCount = rows.Count, Scroll = scroll,
+                Menu = menu, FavCount = Favourites().Count, SoundCount = ds.Sounds.Length, WindowCount = windows.Count, ChannelCount = rows.Count, OutputCount = outputs.Devices.Length, Scroll = scroll,
                 CanOpenApp = m != null && AppFocus.Known(m.AppId),
             };
         }
@@ -709,7 +718,27 @@ namespace BetterNotifications
                         if (cr.Kind == 'G') IslandIcons.Draw(g, Glyph.Chevron, new RectangleF(Lang.RightToLeft ? r.X + S(8) : r.Right - S(18), r.Y + (r.Height - S(10)) / 2f, S(10), S(10)), Faint, false, false);
                         break;
                     }
-                    case Kind.Line: Label(g, page == IslandPage.Media ? Lang.T("island.nomedia") : DiscordLine(), r, 12.5f, false, 190, false); break;
+                    case Kind.Line: Label(g, page == IslandPage.Media ? MediaLine() : DiscordLine(), r, 12.5f, false, 190, false); break;
+                    case Kind.Outputs:
+                        if (menu == IslandMenu.Outputs) Plate(g, r, 52, round);
+                        else if (lit) Plate(g, r, 34, round);
+                        IslandIcons.Draw(g, Glyph.Outputs, new RectangleF(r.X + r.Width / 2f - S(7), r.Y + r.Height / 2f - S(7), S(14), S(14)), ink, false, false);
+                        break;
+                    case Kind.OutputRow:
+                    {
+                        var list = outputs.Devices;
+                        if (it.Index < list.Length)
+                        {
+                            var d = list[it.Index];
+                            if (lit) Plate(g, r, 28, round); else if (d.Default) Plate(g, r, 18, round);
+                            int iconSize = S(14);
+                            float ix = Lang.RightToLeft ? r.Right - S(4) - iconSize : r.X + S(4);
+                            if (d.Default) IslandIcons.Draw(g, Glyph.Check, new RectangleF(ix, r.Y + (r.Height - iconSize) / 2f, iconSize, iconSize), Ink, false, false);
+                            var textRect = Lang.RightToLeft ? new Rectangle(r.X + S(4), r.Y, r.Width - S(28), r.Height) : new Rectangle(r.X + S(24), r.Y, r.Width - S(28), r.Height);
+                            Label(g, AudioOutputs.DisplayName(d.Name), textRect, 12, d.Default, d.Default ? 245 : 225, false);
+                        }
+                        break;
+                    }
                     case Kind.Prev: case Kind.Next:
                         if (lit) Plate(g, r, 34, round);
                         IslandIcons.Draw(g, it.Kind == Kind.Prev ? Glyph.Prev : Glyph.Next, new RectangleF(r.X + r.Width / 2f - S(7), r.Y + r.Height / 2f - S(7), S(14), S(14)), ink, false, false);
@@ -802,7 +831,7 @@ namespace BetterNotifications
                         }
                         break;
                     }
-                    case Kind.Empty: Label(g, menu == IslandMenu.Channels ? Lang.T(guildView.Length > 0 && ChannelsFor(guildView) == null ? "island.d.loading" : "island.d.nochannels") : menu == IslandMenu.Windows ? Lang.T("island.d.nowindows") : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs") : Lang.T("island.d.nosounds"), r, 12, false, 150, false); break;
+                    case Kind.Empty: Label(g, menu == IslandMenu.Outputs ? Lang.T("island.nooutputs") : menu == IslandMenu.Channels ? Lang.T(guildView.Length > 0 && ChannelsFor(guildView) == null ? "island.d.loading" : "island.d.nochannels") : menu == IslandMenu.Windows ? Lang.T("island.d.nowindows") : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs") : Lang.T("island.d.nosounds"), r, 12, false, 150, false); break;
                 }
             }
         }
@@ -850,6 +879,8 @@ namespace BetterNotifications
             expanded = true; hover = false;
             fadeFrom = expA; fadeStart = DateTime.Now;
             ReadVolumes();
+            outputs.ClearError();
+            if (m) outputs.Refresh();
             Rebuild();
             if (hookMouse == IntPtr.Zero) hookMouse = SetWindowsHookEx(14, mouseProc, GetModuleHandle(null), 0);
             if (page == IslandPage.Media) volTimer.Start();
@@ -860,6 +891,7 @@ namespace BetterNotifications
             if (!expanded) return;
             expanded = false; hover = false;
             menu = IslandMenu.None;
+            outputs.ClearError();
             closeTimer.Stop(); volTimer.Stop();
             fadeFrom = expA; fadeStart = DateTime.Now;
             dragging = Kind.Empty; Capture = false;
@@ -876,6 +908,7 @@ namespace BetterNotifications
         {
             if (page == p) return;
             page = p; menu = IslandMenu.None; scroll = 0;
+            outputs.ClearError();
             memory.Page = p;
             SaveMemory();
             if (p == IslandPage.Media) { ReadVolumes(); volTimer.Start(); } else volTimer.Stop();
@@ -932,6 +965,12 @@ namespace BetterNotifications
             if (!shown) return;
             if (expanded) { if (page == IslandPage.Media) ReadVolumes(); Rebuild(); }
             else { Retarget(); Kick(); }
+        }
+
+        void OnOutputs()
+        {
+            if (IsDisposed || !shown || !expanded) return;
+            if (page == IslandPage.Media) Rebuild();
         }
 
         void OnDiscord()
@@ -1034,7 +1073,7 @@ namespace BetterNotifications
                 Draw();
                 return;
             }
-            int count = menu == IslandMenu.Edit ? ds.Sounds.Length : menu == IslandMenu.Windows ? windows.Count : menu == IslandMenu.Channels ? rows.Count : 0;
+            int count = menu == IslandMenu.Edit ? ds.Sounds.Length : menu == IslandMenu.Windows ? windows.Count : menu == IslandMenu.Channels ? rows.Count : menu == IslandMenu.Outputs ? outputs.Devices.Length : 0;
             if (count <= IslandLayout.Rows) return;
             scroll = Math.Max(0, Math.Min(count - IslandLayout.Rows, scroll + (e.Delta > 0 ? -1 : 1)));
             Rebuild();
@@ -1061,8 +1100,31 @@ namespace BetterNotifications
                 case Kind.Prev: media.Previous(); break;
                 case Kind.Next: media.Next(); break;
                 case Kind.Play: media.Toggle(); break;
-                case Kind.PageMedia: SetPage(IslandPage.Media); break;
+                case Kind.PageMedia:
+                    if (page == IslandPage.Media && menu == IslandMenu.Outputs) { menu = IslandMenu.None; scroll = 0; outputs.ClearError(); Rebuild(); }
+                    else SetPage(IslandPage.Media);
+                    break;
                 case Kind.PageDiscord: SetPage(IslandPage.Discord); break;
+                case Kind.Outputs:
+                    if (menu == IslandMenu.Outputs) { menu = IslandMenu.None; scroll = 0; outputs.ClearError(); }
+                    else { menu = IslandMenu.Outputs; scroll = 0; outputs.ClearError(); outputs.Refresh(); }
+                    Rebuild();
+                    break;
+                case Kind.OutputRow:
+                {
+                    var list = outputs.Devices;
+                    if (it.Index >= list.Length) break;
+                    outputs.Pick(list[it.Index].Id, ok =>
+                    {
+                        if (IsDisposed || !expanded) return;
+                        if (ok)
+                        {
+                            if (menu == IslandMenu.Outputs) { menu = IslandMenu.None; scroll = 0; }
+                            if (page == IslandPage.Media) ReadVolumes();
+                        }
+                    });
+                    break;
+                }
                 case Kind.MuteApp:
                     if (appOk) { appVol.Muted = !appMuted; appMuted = appVol.Muted; Draw(); }
                     break;
@@ -1191,6 +1253,9 @@ namespace BetterNotifications
 
         /// <summary>Developer tool: lists the channels of this server (or the top of the list).</summary>
         public void ShowServer(string guild) { guildView = guild ?? ""; }
+
+        /// <summary>Developer tool and tests: sets made-up sound outputs without touching Windows.</summary>
+        public void SetOutputs(AudioDevice[] list, bool failed) { outputs.SetFake(list, failed); }
 
         /// <summary>The place of every item on the opened island, for tests.</summary>
         public Layout CurrentLayout { get { return layout; } }

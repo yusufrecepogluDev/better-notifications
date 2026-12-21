@@ -5,12 +5,12 @@ using System.Drawing;
 namespace BetterNotifications
 {
     enum IslandPage { Media, Discord }
-    enum IslandMenu { None, Sounds, Edit, Windows, Channels }
+    enum IslandMenu { None, Sounds, Edit, Windows, Channels, Outputs }
     enum Kind
     {
         Cover, Title, Artist, Line, Prev, Play, Next, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord,
         Mic, Deaf, Sounds, Share, Setup, EditToggle, Sound, SoundRow, WindowRow, Empty,
-        Channels, Join, Leave, ChannelRow, ChannelStar, OpenDiscord,
+        Channels, Join, Leave, ChannelRow, ChannelStar, OpenDiscord, Outputs, OutputRow,
     }
 
     sealed class Item
@@ -48,7 +48,7 @@ namespace BetterNotifications
         public bool ShareOk;                    // Discord tells us about sharing, so the button can be trusted
         public bool StopKnown;                  // we know which program is shared, so it can be stopped from here
         public IslandMenu Menu;
-        public int FavCount, SoundCount, WindowCount, ChannelCount, Scroll;
+        public int FavCount, SoundCount, WindowCount, ChannelCount, OutputCount, Scroll;
         public bool CanOpenApp;                 // the app that plays is known, so its cover and title can bring it to the front
     }
 
@@ -99,9 +99,22 @@ namespace BetterNotifications
 
         static int MediaItems(IslandView v, float k, List<Item> items)
         {
+            if (v.Menu == IslandMenu.Outputs)
+            {
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 10, v.Both ? 196 : 250, 18, k) });
+                items.Add(new Item { Kind = Kind.Outputs, Rect = R(v.Both ? 212 : 266, 8, 24, 22, k) });
+                int bottom = 36, count = v.OutputCount, shown = Math.Max(1, Math.Min(Rows, count));
+                if (count == 0) items.Add(new Item { Kind = Kind.Empty, Rect = R(10, bottom, 280, 28, k) });
+                int first = Math.Max(0, Math.Min(v.Scroll, count - Rows));
+                for (int i = 0; i < Math.Min(Rows, count); i++)
+                    items.Add(new Item { Kind = Kind.OutputRow, Index = first + i, Rect = R(10, bottom + i * RowHeight, 280, RowHeight, k) });
+                return bottom + (count == 0 ? 28 : shown * RowHeight) + 8;
+            }
+            bool showOutputs = v.OutputCount >= 2;
             if (!v.HasMedia)
             {
-                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, v.Both ? 220 : 280, 20, k) });
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, showOutputs ? (v.Both ? 196 : 250) : (v.Both ? 220 : 280), 20, k) });
+                if (showOutputs) items.Add(new Item { Kind = Kind.Outputs, Rect = R(v.Both ? 212 : 266, 10, 24, 22, k) });
                 AddVolumes(v, k, items, 40);
                 return 40 + 18 + 8;
             }
@@ -113,7 +126,9 @@ namespace BetterNotifications
             float x = (Width - 84) / 2f;        // in the middle of the island, with room above and below
             items.Add(new Item { Kind = Kind.Prev, Rect = R(x, 47, 24, 22, k), Enabled = v.CanPrev, Mirror = false });
             items.Add(new Item { Kind = Kind.Play, Rect = R(x + 28, 45, 28, 26, k), Enabled = v.CanToggle, Mirror = false });
-            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 47, 24, 22, k), Enabled = v.CanNext, Mirror = false });            AddVolumes(v, k, items, 75);
+            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 47, 24, 22, k), Enabled = v.CanNext, Mirror = false });
+            if (showOutputs) items.Add(new Item { Kind = Kind.Outputs, Rect = R(266, 47, 24, 22, k) });
+            AddVolumes(v, k, items, 75);
             return 75 + 18 + 3;
         }
 

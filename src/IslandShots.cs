@@ -54,6 +54,12 @@ namespace BetterNotifications
                 new ShareWindow { Pid = 1, Title = "Racing game" }, new ShareWindow { Pid = 2, Title = "Notes" },
                 new ShareWindow { Pid = 3, Title = "Photo editor - holiday.png" }, new ShareWindow { Pid = 4, Title = "Browser" },
             };
+            var fakeOutputs = new[]
+            {
+                new AudioDevice { Id = "1", Name = "Headphones (USB Audio)", Default = true },
+                new AudioDevice { Id = "2", Name = "Speakers (Built-in)" },
+                new AudioDevice { Id = "3", Name = "Monitor Audio" },
+            };
             var playing = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, Cover = Cover() };
             var paused = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = false, CanToggle = true, CanNext = true, Cover = playing.Cover };
             var longTitle = new MediaInfo { AppId = "Fake.Player", Title = "A very long song title that cannot fit into the small bar at once", Artist = "The Example Band", Playing = true, CanToggle = true, Cover = playing.Cover };
@@ -71,6 +77,7 @@ namespace BetterNotifications
                 new Shot("media", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, playing, none, false),
                 new Shot("media-paused", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, paused, none, false),
                 new Shot("media-nothing", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, null, none, false),
+                new Shot("outputs", IslandMode.Compact, true, IslandPage.Media, IslandMenu.Outputs, playing, none, false),
                 new Shot("discord", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(false, false, false, true), false),
                 new Shot("discord-muted-streaming", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(true, false, true, true), false),
                 new Shot("discord-not-in-voice", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, playing, Voice(false, false, false, false), false),
@@ -92,6 +99,7 @@ namespace BetterNotifications
                         {
                             f.ChannelSource = Channels;
                             f.ShowServer(s.Guild);
+                            f.SetOutputs(fakeOutputs, false);
                             using (var bmp = f.Preview(s.Open, s.Page, s.Menu, s.State, s.Media, fake, 1.5f, .72f, .5f, s.Hover))
                             using (var canvas = new Bitmap(520, Math.Max(150, bmp.Height + 40)))
                             using (var g = Graphics.FromImage(canvas))
