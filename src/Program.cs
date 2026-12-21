@@ -59,7 +59,7 @@ namespace BetterNotifications
         public static void Run(string[] a)
         {
             if (a[0] == "--make-icon") { Mark.SaveIco(a[1]); return; }
-            if (a[0] == "--make-island") { IslandShots.Make(a[1], null); return; }
+            if (a[0] == "--make-island") { if (a.Length > 2) Lang.Use(a[2]); IslandShots.Make(a[1], null); return; }       // optional language, for the README pictures
             string lang = a.Length > 2 ? a[2] : "en";
             Lang.Use(lang);
             if (a[0] == "--make-card") Card(a[1]);
