@@ -312,6 +312,7 @@ namespace BetterNotifications
         void HideIsland()
         {
             if (expanded) Collapse();
+            moving = moved = false;
             shown = false;
             anim.Stop(); closeTimer.Stop(); volTimer.Stop();
             reservedBottom = 0;
@@ -1189,7 +1190,7 @@ namespace BetterNotifications
                 if (moved)
                 {
                     int w = bounds.Width;
-                    int max = (screen.Width - w) / 2;          // as far as an edge, and no further
+                    int max = Math.Max(0, (screen.Width - w) / 2);          // as far as an edge, and no further
                     shift = Math.Max(-max, Math.Min(max, moveFromShift + now - moveFromX));
                     Draw();
                 }
@@ -1209,7 +1210,8 @@ namespace BetterNotifications
             if (!expanded || it == null)
             {
                 // On the island itself rather than a button: this may become a move
-                moving = true; moved = false; moveFromX = Cursor.Position.X; moveFromShift = shift;
+                // Start from where it is drawn: a wide island near an edge sits less far out than the shift asks for
+                moving = true; moved = false; moveFromX = Cursor.Position.X; moveFromShift = bounds.X - (screen.Left + (screen.Width - bounds.Width) / 2);
                 Capture = true;
                 if (!expanded) return;
             }
@@ -1230,15 +1232,8 @@ namespace BetterNotifications
             if (moving)
             {
                 bool wasMove = moved;
-                moving = moved = false;
-                Capture = false;
-                if (wasMove)
-                {
-                    Cursor = expanded ? Cursors.Default : Cursors.Hand;
-                    pressed = null;
-                    if (!ClientRectangle.Contains(e.Location)) { if (expanded) closeTimer.Start(); else if (hover) { hover = false; Retarget(); Kick(); } }
-                    return;                 // a move is not a click
-                }
+                EndMove();
+                if (wasMove) { pressed = null; return; }      // a move is not a click
             }
             if (dragging != Kind.Empty)
             {
@@ -1260,11 +1255,28 @@ namespace BetterNotifications
                 if (!ClientRectangle.Contains(e.Location)) closeTimer.Start();
                 return;
             }
-            if (!expanded) { if (ClientRectangle.Contains(e.Location)) Expand(); return; }
+            if (!expanded) { if (bounds.Contains(Cursor.Position)) Expand(); return; }
             var it = layout.At(ToLayout(e.Location));
             var was = pressed;
             pressed = null;
             if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Index == was.Index) Activate(it);
+        }
+
+        /// <summary>Ends a press on the island. While it lasted, leaving the island was not acted on, so that is done now.</summary>
+        void EndMove()
+        {
+            if (!moving) return;
+            moving = moved = false;
+            if (Capture) Capture = false;
+            Cursor = expanded ? Cursors.Default : Cursors.Hand;
+            if (!bounds.Contains(Cursor.Position)) { SetHot(null); if (expanded) closeTimer.Start(); else if (hover) { hover = false; Retarget(); Kick(); } }
+        }
+
+        /// <summary>Another window took the mouse (Alt+Tab, a dialog): a move must not go on with no button held.</summary>
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (moving && !Capture) EndMove();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
