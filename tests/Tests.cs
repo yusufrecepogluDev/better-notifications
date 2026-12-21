@@ -33,7 +33,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); RingWindow(); RingWindowMoves(); RingCard();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
@@ -284,6 +284,172 @@ namespace BetterNotifications
             {
                 float t = Glass.TintFor(light);
                 Eq(true, light * (1 - t) + 31 * t <= 107, "bright game: dark enough for white text, " + light);
+            }
+        }
+
+        // ------------------------------------------------------------------ WhatsApp's own ring window
+
+        delegate void Edit(ref WinInfo w);
+
+        static WinInfo Win_(Edit change)
+        {
+            var w = new WinInfo { Process = "WhatsApp.Root", Class = "WinUIDesktopWin32WindowClass", Width = 420, Height = 300, Scale = 1.25f, Visible = true, Buttons = 2, Accept = true, Decline = true };
+            change(ref w);
+            return w;
+        }
+
+        static bool Ring(Edit change) { string why; return RingRules.IsRing(Win_(change), out why); }
+
+        static void RingWindow()
+        {
+            Eq(true, Ring((ref WinInfo w) => { }), "two labelled buttons in a small window is a ring");
+            Eq(true, Ring((ref WinInfo w) => { w.Process = "whatsapp.root.exe"; }), "process name with .exe and other case");
+            Eq(false, Ring((ref WinInfo w) => { w.Process = "msedgewebview2"; }), "another process");
+            Eq(false, Ring((ref WinInfo w) => { w.Process = ""; }), "unknown process");
+            Eq(false, Ring((ref WinInfo w) => { w.Visible = false; }), "not visible");
+            Eq(false, Ring((ref WinInfo w) => { w.Minimized = true; }), "minimized");
+            Eq(false, Ring((ref WinInfo w) => { w.Width = 1400; w.Height = 900; }), "the main window is too big");
+            Eq(false, Ring((ref WinInfo w) => { w.Width = 1100; w.Height = 700; w.Scale = 1; w.Accept = false; w.Decline = false; w.Buttons = 0; }), "the main window has no call buttons");
+            Eq(false, Ring((ref WinInfo w) => { w.Width = 40; w.Height = 30; }), "tiny window");
+            Eq(false, Ring((ref WinInfo w) => { w.Accept = false; }), "only one of the two buttons");
+            Eq(false, Ring((ref WinInfo w) => { w.Decline = false; }), "only one of the two buttons, the other way");
+            Eq(false, Ring((ref WinInfo w) => { w.Accept = false; w.Decline = false; w.Buttons = 0; }), "no buttons at all");
+            Eq(false, Ring((ref WinInfo w) => { w.Buttons = 6; }), "a call in progress has more buttons");
+            Eq(true, Ring((ref WinInfo w) => { w.Buttons = 3; }), "answer with video makes three");
+            Eq(true, Ring((ref WinInfo w) => { w.Accept = false; w.Decline = false; w.RingAddress = true; }), "the ring address alone is evidence");
+            Eq(false, Ring((ref WinInfo w) => { w.Accept = false; w.Decline = false; w.RingAddress = true; w.Width = 1400; w.Height = 900; }), "the ring address does not make a big window a ring");
+            Eq(true, Ring((ref WinInfo w) => { w.Width = 525; w.Height = 375; w.Scale = 1.25f; }), "size is judged in logical units: bigger screens, bigger pixels");
+            Eq(false, Ring((ref WinInfo w) => { w.Width = 525; w.Height = 375; w.Scale = 0.5f; }), "and not in pixels");
+            string why;
+            RingRules.IsRing(Win_((ref WinInfo w) => { }), out why);
+            Eq(true, why.Contains("class=WinUIDesktopWin32WindowClass") && why.Contains("buttons=2") && why.Contains("accept=True"), "the log says what was seen");
+
+            Eq("accept", RingRules.RoleOf("AcceptButton", ""), "accept by id");
+            Eq("decline", RingRules.RoleOf("btn_decline", "x"), "decline by id");
+            Eq("decline", RingRules.RoleOf("", "Hang up"), "hang up");
+            foreach (var n in new[] { "Accept", "Answer call", "Yanıtla", "Aceptar", "Atender", "Accepter", "Annehmen", "Accetta", "Принять", "接听", "応答", "수락", "Terima", "Chấp nhận", "स्वीकार", "قبول" })
+                Eq("accept", RingRules.RoleOf("", n), "accept label: " + n);
+            foreach (var n in new[] { "Decline", "Reddet", "Rechazar", "Recusar", "Refuser", "Ablehnen", "Rifiuta", "Отклонить", "拒绝", "拒否", "거절", "Tolak", "Từ chối", "अस्वीकार", "رفض" })
+                Eq("decline", RingRules.RoleOf("", n), "decline label: " + n);
+            Eq("", RingRules.RoleOf("Mute", "Mute microphone"), "mute is neither");
+            Eq(true, RingRules.IsTitleBarPart("Close") && RingRules.IsTitleBarPart("minimize") && !RingRules.IsTitleBarPart("Accept"), "caption buttons are not offered");
+
+            Eq("Deniz", RingRules.PickName(new[] { "WhatsApp", "00:03", "Deniz", "Incoming" }, new[] { "Accept" }), "caller is the first real text");
+            Eq("", RingRules.PickName(new[] { "WhatsApp", "12:30", "Accept" }, new[] { "Accept" }), "no caller found");
+            Eq("", RingRules.PickName(new[] { new string('x', 90) }, new string[0]), "a long text is not a name");
+
+            // Calls get the rules of any other notification, and a card even without a name
+            var ring = TrayApp.RingToast(new RingInfo { Id = 0x80000001u, CanAct = true });
+            var s = new Settings();
+            Eq("WhatsApp|Incoming call|True", ring.Source + "|" + ring.Body + "|" + ring.Buttons, "ring toast without a name");
+            Eq(null, Filter.Check(s, ring), "an unnamed ring is not filtered out as empty");
+            var named = TrayApp.RingToast(new RingInfo { Id = 0x80000002u, Caller = "Deniz" });
+            Eq(false, named.Buttons, "no buttons unless both can be pressed");
+            string head, line;
+            OverlayForm.CardText(named, CardContent.Sender, true, out head, out line);
+            Eq("Deniz|Incoming call", head + "|" + line, "card of a named ring");
+            var rule = Settings.DefaultRule(WA, "WhatsApp"); s.Apps[WA] = rule;
+            rule.Calls = false;
+            Eq("calls off", Filter.Check(s, named), "calls off hides the ring card too");
+            rule.Calls = true; rule.Hide.Add("deniz");
+            Eq("on the hide list", Filter.Check(s, named), "hide list works on the caller read from the window");
+            rule.Hide.Clear(); rule.Only.Add("Mert");
+            Eq("not on the only-show list", Filter.Check(s, named), "only list too");
+            rule.Only.Clear(); rule.On = false;
+            Eq("app off", Filter.Check(s, named), "app off");
+
+            // One call, one card
+            var toast = new Toast { AppId = WA, Kind = ToastKind.Call, Ringing = true };
+            Eq(true, TrayApp.SameCall(toast, named), "notification and window of one call");
+            Eq(true, TrayApp.SameCall(toast, ring), "and without a name");
+            Eq(false, TrayApp.SameCall(null, named), "no card up");
+            Eq(false, TrayApp.SameCall(new Toast { AppId = WA, Kind = ToastKind.Call, Ringing = false }, named), "a missed call does not hold the next one back");
+            Eq(false, TrayApp.SameCall(new Toast { AppId = DC, Kind = ToastKind.Call, Ringing = true }, named), "another app's call is another call");
+            Eq(false, TrayApp.SameCall(new Toast { AppId = WA, Kind = ToastKind.Direct, Ringing = false }, named), "a message is not a call");
+
+            Eq(true, new Settings().HideCallWindow, "hiding the ring window is on by default");
+            Eq(false, Settings.Parse(new Settings { HideCallWindow = false }.Serialize()).HideCallWindow, "the choice survives saving");
+            Eq(true, Settings.Parse("Position=Top\n").HideCallWindow, "an old file keeps the default");
+
+            Eq(AfterAct.RevealAndShow, CallWindow.Outcome(true, false), "answer that did not work: show the window");
+            Eq(AfterAct.RevealAndShow, CallWindow.Outcome(false, false), "decline that did not work: show the window");
+            Eq(AfterAct.Reveal, CallWindow.Outcome(true, true), "after answering the call window comes back");
+            Eq(AfterAct.WaitForClose, CallWindow.Outcome(false, true), "after declining it closes by itself");
+            Eq(true, CallWindow.HoldMax > OverlayForm.MaxRing, "a window is held longer than a card rings, never shorter");
+        }
+
+        static void RingWindowMoves()
+        {
+            var rec = new HiddenRecord { Hwnd = 1234567, Class = "A|B".Replace("|", "_"), OldX = -5, OldY = 40, NewX = -900, NewY = 40 };
+            var back = HiddenRecord.Parse(rec.Format());
+            Eq(rec.Format(), back == null ? "" : back.Format(), "a hidden window is remembered in a file");
+            foreach (var bad in new[] { "", "x", "0|a|1|2|3|4", "5|a|1|2|3", "5|a|1|2|3|z" }) Eq(true, HiddenRecord.Parse(bad) == null, "not a record: " + bad);
+            Eq(true, rec.StillThere("A_B", -900, 40), "still where we left it");
+            Eq(false, rec.StillThere("A_B", 100, 40), "somebody moved it: not ours to touch");
+            Eq(false, rec.StillThere("Other", -900, 40), "a different window under the same number");
+
+            // A real window of this process that is never shown: made, moved out of sight, and put back
+            var np = new System.Windows.Forms.NativeWindow();
+            np.CreateHandle(new System.Windows.Forms.CreateParams { ClassName = "STATIC", X = 120, Y = 80, Width = 300, Height = 200, Style = 0 });
+            try
+            {
+                Win.RECT r;
+                var held = CallWindow.MoveAway(np.Handle);
+                Eq(true, held != null, "window moved");
+                Win.GetWindowRect(np.Handle, out r);
+                Eq(true, r.Right <= System.Windows.Forms.SystemInformation.VirtualScreen.Left, "it is left of every screen");
+                Eq(true, System.IO.File.Exists(System.IO.Path.Combine(Settings.Dir, "held-window.txt")), "the way back is written down while it is hidden");
+                Eq(true, CallWindow.BringBack(held), "window put back");
+                Win.GetWindowRect(np.Handle, out r);
+                Eq("120,80,300,200", r.Left + "," + r.Top + "," + (r.Right - r.Left) + "," + (r.Bottom - r.Top), "same place and size as before");
+                Eq(false, System.IO.File.Exists(System.IO.Path.Combine(Settings.Dir, "held-window.txt")), "nothing is left in the file");
+                Eq(false, CallWindow.BringBack(held), "putting back twice does nothing");
+
+                held = CallWindow.MoveAway(np.Handle);
+                Native.SetWindowPos(np.Handle, IntPtr.Zero, 700, 500, 0, 0, Native.SWP_NOSIZE | Native.SWP_NOACTIVATE);      // the app moved it itself
+                Eq(false, CallWindow.BringBack(held), "a window the app moved is left alone");
+                Win.GetWindowRect(np.Handle, out r);
+                Eq("700,500", r.Left + "," + r.Top, "and stays where the app put it");
+
+                held = CallWindow.MoveAway(np.Handle);
+                CallWindow.RestoreHeld();       // exit or crash
+                Win.GetWindowRect(np.Handle, out r);
+                Eq("700,500", r.Left + "," + r.Top, "restore on exit puts it back");
+                Eq(null, CallWindow.MoveAway((IntPtr)0x7FFFFFF0), "a window that is gone cannot be hidden");
+            }
+            finally { np.DestroyHandle(); CallWindow.RestoreHeld(); }
+        }
+
+        static void RingCard()
+        {
+            foreach (float scale in new[] { 1f, 1.25f, 2f })
+                foreach (bool rtl in new[] { false, true })
+                {
+                    var card = new Rectangle(100, 50, (int)(176 * scale), (int)(262 * scale));
+                    var r = OverlayForm.ActionRects(card, scale, rtl);
+                    Eq(2, r.Length, "two buttons");
+                    Eq(true, card.Contains(r[0]) && card.Contains(r[1]) && !r[0].IntersectsWith(r[1]), "buttons inside the card and apart, scale " + scale);
+                    Eq(rtl, r[0].X > r[1].X, "decline comes first in reading order, rtl=" + rtl);
+                }
+            // The same rectangles for drawing and for clicking, so a click lands on what was drawn
+            using (var bmp = new Bitmap(900, 400))
+            using (var g = Graphics.FromImage(bmp))
+            using (var o = new OverlayForm(new Settings()))
+            {
+                var t = TrayApp.RingToast(new RingInfo { Id = 0x80000003u, Caller = "Deniz", CanAct = true });
+                string error = "";
+                try
+                {
+                    foreach (var rtl in new[] { false, true })
+                    {
+                        Lang.Use(rtl ? "ar" : "en");
+                        o.DrawForScreenshot(g, new Rectangle(0, 0, 900, 400), t, null, new Settings { Style = CardStyle.Solid }, null);
+                        o.DrawForScreenshot(g, new Rectangle(0, 0, 900, 400), t, null, new Settings { Style = CardStyle.Glass }, bmp);
+                    }
+                }
+                catch (Exception ex) { error = ex.GetType().Name; }
+                Lang.Use("en");
+                Eq("", error, "a card with buttons can be drawn, both directions and both styles");
             }
         }
     }
