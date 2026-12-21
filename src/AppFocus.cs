@@ -89,7 +89,7 @@ namespace BetterNotifications
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
 
-        static void Raise(IntPtr h)
+        internal static void Raise(IntPtr h)
         {
             Native.AllowSetForegroundWindow(-1);
             if (IsIconic(h)) ShowWindowAsync(h, 9);        // restore without waiting on the other window, and do not touch a maximized window

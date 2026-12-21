@@ -133,7 +133,7 @@ namespace BetterNotifications
         static void Island()
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
-            Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
+            Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
             Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
         }
 
@@ -238,11 +238,11 @@ namespace BetterNotifications
 
         static void IslandSettings()
         {
-            var s = new Settings { Island = IslandMode.Title, IslandMedia = false, IslandDiscord = true, DiscordId = "123456789012345678" };
+            var s = new Settings { Island = IslandMode.Title, IslandMedia = false, IslandDiscord = true, IslandHub = false, DiscordId = "123456789012345678" };
             var back = Settings.Parse(s.Serialize());
-            Eq("Title False True 123456789012345678", back.Island + " " + back.IslandMedia + " " + back.IslandDiscord + " " + back.DiscordId, "island settings survive save and load");
+            Eq("Title False True False 123456789012345678", back.Island + " " + back.IslandMedia + " " + back.IslandDiscord + " " + back.IslandHub + " " + back.DiscordId, "island settings survive save and load");
             Eq(s.Serialize(), back.Serialize(), "island settings round trip");
-            Eq("Notch True True ", new Settings().Island + " " + new Settings().IslandMedia + " " + new Settings().IslandDiscord + " " + new Settings().DiscordId, "island defaults: notch, both pages, no Discord application");
+            Eq("Notch True True True ", new Settings().Island + " " + new Settings().IslandMedia + " " + new Settings().IslandDiscord + " " + new Settings().IslandHub + " " + new Settings().DiscordId, "island defaults: notch, all three pages, no Discord application");
             Eq(IslandMode.Notch, Settings.Parse("Island=Sideways").Island, "unknown island mode keeps the default");
             Eq("", Settings.Parse("DiscordId=not-a-number").DiscordId, "an application id that is not one is dropped");
             Eq(false, s.Serialize().ToLowerInvariant().Contains("secret") || s.Serialize().ToLowerInvariant().Contains("token"), "the settings file has no place for a secret or token");
@@ -255,6 +255,8 @@ namespace BetterNotifications
                 m.Save(path);
                 var b = IslandMemory.Load(path);
                 Eq("Discord 0:1,55:66", b.Page + " " + string.Join(",", b.Sounds), "open page and favourites are remembered");
+                new IslandMemory { Page = IslandPage.Hub }.Save(path);
+                Eq(IslandPage.Hub, IslandMemory.Load(path).Page, "hub page can be remembered");
                 File.WriteAllText(path, "Sounds=" + string.Join("|", Enumerable.Range(1, 20).Select(i => "0:" + i)) + "\r\nPage=Nonsense");
                 var many = IslandMemory.Load(path);
                 Eq("8 Media", many.Sounds.Count + " " + many.Page, "no more than eight favourites; a bad page is the media page");
@@ -283,9 +285,12 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ places on the island
 
-        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false, bool seek = false, bool canSeek = true, int outputs = 0)
+        static IslandView View(IslandPage page, int pages = 3, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false, bool seek = false, bool canSeek = true, int outputs = 0, int hub = 0)
         {
-            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, OutputCount = outputs, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+            bool sm = pages == 3 || (pages == 2 ? (page == IslandPage.Media || page == IslandPage.Discord || page == IslandPage.Hub) : page == IslandPage.Media);
+            bool sd = pages == 3 || (pages == 2 ? (page == IslandPage.Media || page == IslandPage.Discord) : page == IslandPage.Discord);
+            bool sh = pages == 3 || (pages == 2 ? page == IslandPage.Hub : page == IslandPage.Hub);
+            return new IslandView { Page = page, ShowMedia = sm, ShowDiscord = sd, ShowHub = sh, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, OutputCount = outputs, HubCount = hub, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
         }
 
         static void IslandPlaces()
@@ -306,49 +311,60 @@ namespace BetterNotifications
 
             var kinds = new List<IslandView>();
             foreach (var rtl in new[] { false, true })
-                foreach (var both in new[] { false, true })
+                foreach (var pages in new[] { 1, 2, 3 })
                 {
-                    kinds.Add(View(IslandPage.Media, both, rtl));
-                    kinds.Add(View(IslandPage.Media, both, rtl, outputs: 1));
-                    kinds.Add(View(IslandPage.Media, both, rtl, outputs: 3));
-                    kinds.Add(View(IslandPage.Media, both, rtl, seek: true, canSeek: true));
-                    kinds.Add(View(IslandPage.Media, both, rtl, seek: true, canSeek: false));
-                    kinds.Add(View(IslandPage.Media, both, rtl, media: false));
-                    kinds.Add(View(IslandPage.Media, both, rtl, media: false, outputs: 3));
-                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 0));
-                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 3));
-                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 12, scroll: 4));
-                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 12, scroll: 99));
-                    kinds.Add(View(IslandPage.Discord, both, rtl));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, voice: false));
-                    foreach (var st in new[] { DiscordStatus.NoSetup, DiscordStatus.SignIn, DiscordStatus.Waiting, DiscordStatus.Connecting, DiscordStatus.Denied }) kinds.Add(View(IslandPage.Discord, both, rtl, discord: st));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Sounds, favs: 0));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Sounds, favs: 5, sounds: 9));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Sounds, favs: 8, sounds: 30));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Edit, sounds: 30, scroll: 7));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Edit, sounds: 0));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Windows, windows: 2));
-                    kinds.Add(View(IslandPage.Media, both, rtl, openApp: true));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, voice: false));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Channels, channels: 0));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Channels, channels: 3));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Channels, channels: 40, scroll: 9));
-                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Windows, windows: 24, scroll: 99));
+                    kinds.Add(View(IslandPage.Media, pages, rtl));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, outputs: 1));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, outputs: 3));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, seek: true, canSeek: true));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, seek: true, canSeek: false));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, media: false));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, media: false, outputs: 3));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, menu: IslandMenu.Outputs, outputs: 0));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, menu: IslandMenu.Outputs, outputs: 3));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, menu: IslandMenu.Outputs, outputs: 12, scroll: 4));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, menu: IslandMenu.Outputs, outputs: 12, scroll: 99));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, voice: false));
+                    foreach (var st in new[] { DiscordStatus.NoSetup, DiscordStatus.SignIn, DiscordStatus.Waiting, DiscordStatus.Connecting, DiscordStatus.Denied }) kinds.Add(View(IslandPage.Discord, pages, rtl, discord: st));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Sounds, favs: 0));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Sounds, favs: 5, sounds: 9));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Sounds, favs: 8, sounds: 30));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Edit, sounds: 30, scroll: 7));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Edit, sounds: 0));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Windows, windows: 2));
+                    kinds.Add(View(IslandPage.Media, pages, rtl, openApp: true));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Channels, channels: 0));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Channels, channels: 3));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Channels, channels: 40, scroll: 9));
+                    kinds.Add(View(IslandPage.Discord, pages, rtl, menu: IslandMenu.Windows, windows: 24, scroll: 99));
+                    kinds.Add(View(IslandPage.Hub, pages, rtl, hub: 0));
+                    kinds.Add(View(IslandPage.Hub, pages, rtl, hub: 3));
+                    kinds.Add(View(IslandPage.Hub, pages, rtl, hub: 12, scroll: 3));
+                    kinds.Add(View(IslandPage.Hub, pages, rtl, hub: 12, scroll: 99));
                 }
+            // Also Discord + Hub without Media
+            foreach (var rtl in new[] { false, true })
+            {
+                var dh = View(IslandPage.Hub, 2, rtl, hub: 5); dh.ShowMedia = false; dh.ShowDiscord = true; dh.ShowHub = true;
+                kinds.Add(dh);
+            }
             foreach (float k in new[] { 1f, 1.25f, 2f })
                 foreach (var v in kinds)
                 {
                     var l = IslandLayout.Expanded(v, k);
-                    string what = v.Page + "/" + v.Menu + "/" + v.Discord + " rtl=" + v.Rtl + " both=" + v.Both + " k=" + k;
+                    string what = v.Page + "/" + v.Menu + "/" + v.Discord + " rtl=" + v.Rtl + " pages=" + v.PageCount + " k=" + k;
                     var all = new Rectangle(Point.Empty, l.Size);
                     Eq(true, l.Items.All(i => all.Contains(i.Rect)), "everything is inside the island: " + what);
                     Eq(300 * k, (float)l.Size.Width, "island is 300 wide: " + what);
                     Eq(true, l.Size.Height <= 200 * k, "island stays small: " + what);
-                    var hit = l.Items.Where(i => i.Kind != Kind.Cover).ToList();
                     bool overlap = false;
-                    for (int a = 0; a < hit.Count; a++) for (int b = a + 1; b < hit.Count; b++) if (hit[a].Rect.IntersectsWith(hit[b].Rect)) overlap = true;
+                    for (int a = 0; a < l.Items.Count; a++) for (int b = a + 1; b < l.Items.Count; b++) if (l.Items[a].Rect.IntersectsWith(l.Items[b].Rect)) overlap = true;
                     Eq(false, overlap, "nothing lies on something else: " + what);
-                    Eq(v.Both, l.Find(Kind.PageMedia) != null && l.Find(Kind.PageDiscord) != null, "page switch only with two pages: " + what);
+                    bool wantSwitch = v.PageCount >= 2;
+                    Eq(wantSwitch && v.ShowMedia, l.Find(Kind.PageMedia) != null, "media switch matches: " + what);
+                    Eq(wantSwitch && v.ShowDiscord, l.Find(Kind.PageDiscord) != null, "discord switch matches: " + what);
+                    Eq(wantSwitch && v.ShowHub, l.Find(Kind.PageHub) != null, "hub switch matches: " + what);
                 }
 
             var m = IslandLayout.Expanded(View(IslandPage.Media), 1f);
@@ -444,6 +460,23 @@ namespace BetterNotifications
             Eq(null, outList.At(new Point(outList.Find(Kind.Line).Rect.X + 4, outList.Find(Kind.Line).Rect.Y + 4)), "output header line is not a button");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Media, menu: IslandMenu.Outputs, outputs: 2), 1f).Size.Height < outList.Size.Height, "a short output list is a short island");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Media, menu: IslandMenu.Outputs, outputs: 0), 1f).Find(Kind.Empty) != null, "no outputs in list: empty line");
+
+            // hub page: up to 7 rows, scrolling, hit test, empty line and page switch
+            var hubList = IslandLayout.Expanded(View(IslandPage.Hub, 3, hub: 12, scroll: 3), 1f);
+            Eq("3 4 5 6 7 8 9", string.Join(" ", hubList.Items.Where(i => i.Kind == Kind.HubRow).Select(i => i.Index.ToString())), "seven hub rows at a time, scrolled");
+            Eq("5 6 7 8 9 10 11", string.Join(" ", IslandLayout.Expanded(View(IslandPage.Hub, 3, hub: 12, scroll: 99), 1f).Items.Where(i => i.Kind == Kind.HubRow).Select(i => i.Index.ToString())), "hub scrolling stops at the end");
+            var hubHitRow = hubList.Find(Kind.HubRow);
+            var hubHitAt = hubList.At(new Point(hubHitRow.Rect.X + 8, hubHitRow.Rect.Y + 6));
+            Eq(true, hubHitAt != null && hubHitAt.Kind == Kind.HubRow && hubHitAt.Index == 3, "hub row hit test returns the scrolled index");
+            Eq(null, hubList.At(new Point(hubList.Find(Kind.Line).Rect.X + 4, hubList.Find(Kind.Line).Rect.Y + 4)), "hub header line is not a button");
+            var hubBtn = hubList.Find(Kind.PageHub);
+            Eq(Kind.PageHub, hubList.At(new Point(hubBtn.Rect.X + 4, hubBtn.Rect.Y + 4)).Kind, "hub switch hit test");
+            var rtlHub = IslandLayout.Expanded(View(IslandPage.Hub, 3, rtl: true, hub: 5), 1f);
+            Eq(Kind.PageHub, rtlHub.At(new Point(rtlHub.Find(Kind.PageHub).Rect.X + 4, rtlHub.Find(Kind.PageHub).Rect.Y + 4)).Kind, "hub switch hit test in right-to-left");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Hub, 1, hub: 2), 1f).Size.Height < hubList.Size.Height, "a short hub list is a short island");
+            var emptyHub = IslandLayout.Expanded(View(IslandPage.Hub, 1, hub: 0), 1f);
+            Eq(true, emptyHub.Find(Kind.Empty) != null && emptyHub.Find(Kind.HubRow) == null && emptyHub.Find(Kind.PageHub) == null, "hub alone with no rows: empty line, no switch");
+            Eq(null, emptyHub.At(new Point(emptyHub.Find(Kind.Empty).Rect.X + 4, emptyHub.Find(Kind.Empty).Rect.Y + 4)), "empty hub line is not a button");
         }
 
         static void SeekBar()
@@ -589,7 +622,12 @@ namespace BetterNotifications
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
                     using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 120, "compact bar right to left draws");
+                    f.SetHub(new[] { new HubRow { Handle = new IntPtr(1), Title = "Discord" }, new HubRow { Handle = new IntPtr(2), Title = new string('H', 160), IsTab = true } });
+                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(300, b.Width, "hub page right to left draws");
                     Lang.Use("en");
+                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(300, b.Width, "hub page draws");
+                    f.SetHub(new HubRow[0]);
+                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(300, b.Width, "empty hub page draws");
 
                     // Drawing again and again must not leave anything behind
                     GC.Collect(); GC.WaitForPendingFinalizers();
@@ -731,6 +769,219 @@ namespace BetterNotifications
 
             string log = File.Exists(Log.FilePath) ? File.ReadAllText(Log.FilePath) : "";
             Eq(false, log.Contains(secret), "device names never go to the log");
+        }
+
+        sealed class FakeHubSource : IHubSource
+        {
+            public List<TopWindow> OpenWindows = new List<TopWindow>();
+            public Dictionary<IntPtr, List<HubTab>> Tabs = new Dictionary<IntPtr, List<HubTab>>();
+            public HashSet<IntPtr> Alive = new HashSet<IntPtr>();
+            public HashSet<IntPtr> ThrowOnTabs = new HashSet<IntPtr>();
+            public readonly List<IntPtr> TabReads = new List<IntPtr>();
+            public readonly List<string> Actions = new List<string>();
+            public int WindowCalls, AllowCalls, LastReadThread, AllowThread, SelectThread;
+            public bool SelectSucceeds = true;
+            public object LastSelectedElement;
+            public IntPtr LastRaised;
+            public ManualResetEventSlim TabEntered, TabGate;
+
+            public List<TopWindow> Windows()
+            {
+                Interlocked.Increment(ref WindowCalls);
+                LastReadThread = Thread.CurrentThread.ManagedThreadId;
+                return new List<TopWindow>(OpenWindows);
+            }
+
+            public List<HubTab> TabsOf(TopWindow window, Func<bool> stop)
+            {
+                lock (TabReads) TabReads.Add(window.Handle);
+                if (TabEntered != null) TabEntered.Set();
+                if (TabGate != null) TabGate.Wait(4000);
+                if (ThrowOnTabs.Contains(window.Handle)) throw new InvalidOperationException("hung");
+                List<HubTab> list;
+                return Tabs.TryGetValue(window.Handle, out list) ? new List<HubTab>(list) : new List<HubTab>();
+            }
+
+            public bool WindowExists(IntPtr handle) { return Alive.Contains(handle); }
+
+            public void AllowForeground()
+            {
+                Interlocked.Increment(ref AllowCalls);
+                AllowThread = Thread.CurrentThread.ManagedThreadId;
+                lock (Actions) Actions.Add("allow");
+            }
+
+            public bool SelectTab(HubRow row)
+            {
+                SelectThread = Thread.CurrentThread.ManagedThreadId;
+                LastSelectedElement = row.Element;
+                lock (Actions) Actions.Add("select");
+                return SelectSucceeds;
+            }
+
+            public void RaiseWindow(IntPtr handle)
+            {
+                LastRaised = handle;
+                lock (Actions) Actions.Add("raise:" + handle.ToInt64());
+            }
+        }
+
+        static void HubList()
+        {
+            // memory usage suffix stripping across languages and edge cases
+            Eq("GitHub", Hub.CleanTitle("GitHub - Memory usage - 16.6 MB"), "English memory suffix cut");
+            Eq("Docs", Hub.CleanTitle("Docs - Bellek kullanımı - 142,3 MB"), "Turkish memory suffix with comma decimal cut");
+            Eq("News", Hub.CleanTitle("News - メモリ使用量 - 512 KB"), "Japanese KB memory suffix cut");
+            Eq("App", Hub.CleanTitle("App - Использование памяти - 1,2 GB"), "Russian GB memory suffix cut");
+            Eq("Issue #1 - Repo - GitHub", Hub.CleanTitle("Issue #1 - Repo - GitHub - Memory usage - 48 MB"), "earlier dashes in tab title are kept");
+            Eq("Release - 2026 - 16.6 MB", Hub.CleanTitle("Release - 2026 - 16.6 MB"), "digits in middle segment are not treated as memory usage");
+            Eq("Download - 16.6 MB", Hub.CleanTitle("Download - 16.6 MB"), "single dash segment is not cut");
+            Eq("Plain title", Hub.CleanTitle("Plain title"), "plain title stays unchanged");
+            Eq("", Hub.CleanTitle(null), "null title becomes empty");
+
+            // fake windows and tabs: order, web app stays, 0 tabs falls back, own process and shell desktop left out
+            const int ownPid = 9999;
+            const string secretTitle = "ZzSecretHubWindowTitle", secretTab = "ZzSecretHubTabTitle";
+            var tabEl1 = new object();
+            var src = new FakeHubSource
+            {
+                OpenWindows = new List<TopWindow>
+                {
+                    new TopWindow { Handle = new IntPtr(1), Pid = ownPid, Title = "Better Notifications", Program = "betternotifications" },
+                    new TopWindow { Handle = new IntPtr(2), Pid = 200, Title = "Program Manager", Program = "explorer", ClassName = "Progman" },
+                    new TopWindow { Handle = new IntPtr(3), Pid = 300, Title = "Discord", Program = "discord", Path = @"C:\apps\discord.exe" },
+                    new TopWindow { Handle = new IntPtr(4), Pid = 400, Title = "Chrome window", Program = "chrome", Path = @"C:\apps\chrome.exe" },
+                    new TopWindow { Handle = new IntPtr(5), Pid = 400, Title = "Music Web App", Program = "chrome", Path = @"C:\apps\chrome.exe", AppId = "Chrome._crx_music" },
+                    new TopWindow { Handle = new IntPtr(6), Pid = 500, Title = "Minimized Edge", Program = "msedge", Path = @"C:\apps\msedge.exe" },
+                    new TopWindow { Handle = new IntPtr(7), Pid = 600, Title = "Broken Firefox", Program = "firefox", Path = @"C:\apps\firefox.exe" },
+                    new TopWindow { Handle = new IntPtr(8), Pid = 700, Title = secretTitle, Program = "claude", Path = @"C:\apps\claude.exe" },
+                    new TopWindow { Handle = new IntPtr(9), Pid = 800, Title = "Brave window", Program = "brave", Path = @"C:\apps\brave.exe" },
+                }
+            };
+            src.Tabs[new IntPtr(4)] = new List<HubTab>
+            {
+                new HubTab { Title = secretTab + " - Memory usage - 16.6 MB", Element = tabEl1 },
+                new HubTab { Title = "Docs - Bellek kullanımı - 8,4 MB", Element = new object() },
+            };
+            src.Tabs[new IntPtr(6)] = new List<HubTab>();       // 0 tabs: falls back to window row
+            src.ThrowOnTabs.Add(new IntPtr(7));                 // unreadable tabs: falls back to window row
+            src.Tabs[new IntPtr(9)] = new List<HubTab> { new HubTab { Title = "Search", Element = new object() } };
+            foreach (var h in new[] { 3, 4, 5, 6, 7, 8, 9 }) src.Alive.Add(new IntPtr(h));
+
+            int caller = Thread.CurrentThread.ManagedThreadId;
+            var hub = new Hub(a => a(), src, ownPid, 1500);
+            Eq(0, src.WindowCalls, "creating Hub does not read windows");
+            Eq(0, src.Actions.Count, "nothing is raised or selected without a click");
+
+            hub.Refresh();
+            Eq(true, Until(() => !hub.Busy && hub.Rows.Length == 8, 4000), "windows and tabs finish loading");
+            Eq(true, src.LastReadThread != caller, "reading ran on a worker thread");
+            Eq(string.Join("|", new[] { "Discord", "Music Web App", "Minimized Edge", "Broken Firefox", secretTitle, secretTab, "Docs", "Search" }),
+                string.Join("|", hub.Rows.Select(r => r.Title)), "windows front to back, then browser tabs; web app and 0-tab/failed browsers stay windows");
+            Eq("False False False False False True True True", string.Join(" ", hub.Rows.Select(r => r.IsTab.ToString())), "tabs are marked as tabs and placed below windows");
+            Eq(@"C:\apps\chrome.exe", hub.Rows[5].Path, "tab keeps its browser icon path");
+            Eq(new IntPtr(4), hub.Rows[5].Handle, "tab keeps its browser window handle");
+            lock (src.TabReads)
+            {
+                Eq(false, src.TabReads.Contains(new IntPtr(5)), "web app tabs are never read");
+                Eq(false, src.TabReads.Contains(new IntPtr(3)) || src.TabReads.Contains(new IntPtr(8)), "non-browser tabs are never read");
+            }
+            Eq(0, src.Actions.Count, "loading never raises or selects anything");
+
+            // windows show at once while tabs load, and no second reading starts while one runs
+            src.TabEntered = new ManualResetEventSlim(false);
+            src.TabGate = new ManualResetEventSlim(false);
+            int callsBefore = src.WindowCalls;
+            hub.Clear();
+            Eq(0, hub.Rows.Length, "Clear drops stored rows");
+            hub.Refresh();
+            Eq(true, src.TabEntered.Wait(4000), "worker entered browser tab reading");
+            Eq(true, Until(() => hub.Rows.Length == 7, 4000), "windows appear at once before tabs finish");
+            hub.Refresh();
+            Eq(callsBefore + 1, src.WindowCalls, "no second reading starts while one runs");
+
+            // stale result is dropped when cleared before the worker finishes
+            hub.Clear();
+            Eq(0, hub.Rows.Length, "cleared while reading is in flight");
+            src.TabGate.Set();
+            Eq(true, Until(() => !hub.Busy, 4000), "worker finished after clear");
+            Eq(0, hub.Rows.Length, "stale result from cleared reading was dropped");
+
+            Eq("True True True False False", string.Join(" ", new[] { "Tab", "EdgeTab", "TabViewGx", "", null }.Select(c => Hub.IsTabClass(c).ToString())), "tab classes of Chrome, Edge and Opera GX");
+
+            // a browser that hangs does not keep the list empty: after a while a new reading takes over
+            var stuck = src.TabGate = new ManualResetEventSlim(false);
+            src.TabEntered = new ManualResetEventSlim(false);
+            hub.GiveUpMs = 50;
+            hub.Refresh();
+            Eq(true, src.TabEntered.Wait(4000), "a reading is stuck in a browser");
+            Thread.Sleep(80);
+            src.TabGate = null;
+            hub.Clear();
+            hub.Refresh();
+            Eq(true, Until(() => !hub.Busy && hub.Rows.Length == 8, 4000), "the next reading does not wait for the stuck one");
+            stuck.Set();
+            Thread.Sleep(100);
+            Eq(8, hub.Rows.Length, "the stuck reading changes nothing when it comes back");
+            hub.GiveUpMs = 3000;
+
+            // clicking an existing window raises it and reports success
+            src.TabEntered = src.TabGate = null;
+            hub.Refresh();
+            Eq(true, Until(() => !hub.Busy && hub.Rows.Length == 8, 4000), "reloaded for clicks");
+            bool? clickOk = null;
+            hub.Activate(hub.Rows[0], ok => clickOk = ok);
+            Eq(true, clickOk.HasValue && clickOk.Value, "existing window click succeeds");
+            Eq("raise:3", string.Join(" ", src.Actions), "window click raises that window without touching tabs");
+
+            // clicking a vanished window stays open and reloads
+            src.Actions.Clear();
+            src.Alive.Remove(new IntPtr(3));
+            src.OpenWindows.RemoveAll(w => w.Handle == new IntPtr(3));
+            callsBefore = src.WindowCalls;
+            clickOk = null;
+            hub.Activate(hub.Rows[0], ok => clickOk = ok);
+            Eq(true, clickOk.HasValue && !clickOk.Value, "vanished window click reports false");
+            Eq(0, src.Actions.Count, "vanished window is not raised");
+            Eq(true, Until(() => !hub.Busy && src.WindowCalls > callsBefore && hub.Rows.All(r => r.Handle != new IntPtr(3)), 4000), "vanished window reloads the list");
+
+            // clicking an existing tab passes foreground right during click, then on worker selects element first and raises window second
+            src.Actions.Clear();
+            var tabRow = hub.Rows.First(r => r.IsTab && r.Handle == new IntPtr(4));
+            clickOk = null;
+            hub.Activate(tabRow, ok => clickOk = ok);
+            Eq(true, Until(() => clickOk.HasValue, 4000), "tab click finishes");
+            Eq(true, clickOk.Value, "tab click succeeds");
+            Eq(caller, src.AllowThread, "foreground right passed during the click on the caller thread");
+            Eq(true, src.SelectThread != caller, "tab Select() runs on a worker thread");
+            Eq(true, ReferenceEquals(tabEl1, src.LastSelectedElement), "Select() called on that very element");
+            Eq("allow select raise:4", string.Join(" ", src.Actions), "AllowForeground during click, then Select() first, then raise window");
+
+            // clicking a vanished tab does not raise the window and reloads
+            src.Actions.Clear();
+            src.SelectSucceeds = false;
+            callsBefore = src.WindowCalls;
+            clickOk = null;
+            hub.Activate(tabRow, ok => clickOk = ok);
+            Eq(true, Until(() => clickOk.HasValue, 4000), "vanished tab click finishes");
+            Eq(false, clickOk.Value, "vanished tab reports false");
+            Eq("allow select", string.Join(" ", src.Actions), "vanished tab does not raise the window");
+            Eq(true, Until(() => !hub.Busy && src.WindowCalls > callsBefore, 4000), "vanished tab reloads the list");
+
+            // clicking a tab whose browser window vanished does not select or raise and reloads
+            src.Actions.Clear();
+            src.SelectSucceeds = true;
+            src.Alive.Remove(new IntPtr(4));
+            callsBefore = src.WindowCalls;
+            clickOk = null;
+            hub.Activate(tabRow, ok => clickOk = ok);
+            Eq(true, Until(() => clickOk.HasValue, 4000), "vanished browser window click finishes");
+            Eq(false, clickOk.Value, "vanished browser window reports false");
+            Eq("allow", string.Join(" ", src.Actions), "vanished browser window neither selects nor raises");
+            Eq(true, Until(() => !hub.Busy && src.WindowCalls > callsBefore, 4000), "vanished browser window reloads the list");
+
+            string log = File.Exists(Log.FilePath) ? File.ReadAllText(Log.FilePath) : "";
+            Eq(false, log.Contains(secretTitle) || log.Contains(secretTab), "hub window and tab titles never go to the log");
         }
 
         // ------------------------------------------------------------------ the connection to Discord, against a fake Discord

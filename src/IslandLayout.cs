@@ -4,13 +4,13 @@ using System.Drawing;
 
 namespace BetterNotifications
 {
-    enum IslandPage { Media, Discord }
+    enum IslandPage { Media, Discord, Hub }
     enum IslandMenu { None, Sounds, Edit, Windows, Channels, Outputs }
     enum Kind
     {
-        Cover, Title, Artist, Line, Prev, Play, Next, Seek, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord,
+        Cover, Title, Artist, Line, Prev, Play, Next, Seek, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord, PageHub,
         Mic, Deaf, Sounds, Share, Setup, EditToggle, Sound, SoundRow, WindowRow, Empty,
-        Channels, Join, Leave, ChannelRow, ChannelStar, OpenDiscord, Outputs, OutputRow,
+        Channels, Join, Leave, ChannelRow, ChannelStar, OpenDiscord, Outputs, OutputRow, HubRow,
     }
 
     sealed class Item
@@ -40,7 +40,8 @@ namespace BetterNotifications
     sealed class IslandView
     {
         public IslandPage Page;
-        public bool Both;                       // two pages: the switch is shown
+        public bool ShowMedia, ShowDiscord, ShowHub;      // which pages are switched on; the switch is shown with two or more
+        public int PageCount { get { return (ShowMedia ? 1 : 0) + (ShowDiscord ? 1 : 0) + (ShowHub ? 1 : 0); } }
         public bool Rtl;
         public bool HasMedia, CanPrev, CanNext, CanToggle, HasSeek, CanSeek, AppVolume;
         public DiscordStatus Discord;
@@ -48,14 +49,16 @@ namespace BetterNotifications
         public bool ShareOk;                    // Discord tells us about sharing, so the button can be trusted
         public bool StopKnown;                  // we know which program is shared, so it can be stopped from here
         public IslandMenu Menu;
-        public int FavCount, SoundCount, WindowCount, ChannelCount, OutputCount, Scroll;
+        public int FavCount, SoundCount, WindowCount, ChannelCount, OutputCount, HubCount, Scroll;
         public bool CanOpenApp;                 // the app that plays is known, so its cover and title can bring it to the front
     }
 
     /// <summary>Sizes and places of everything on the island, in pixels. No drawing here, so it can be tested.</summary>
     static class IslandLayout
     {
-        public const int Width = 300, Rows = 5, RowHeight = 22, Cells = 8, Columns = 4;
+        public const int Width = 300, Rows = 5, HubRows = 7, RowHeight = 22, Cells = 8, Columns = 4;
+
+        static int SwitchWidth(IslandView v) { int n = v.PageCount; return n >= 2 ? n * 24 : 0; }
 
         static int S(float v, float k) { return (int)Math.Round(v * k); }
         /// <summary>Both edges are rounded, not the size, so rows that touch at 100 % still touch at 125 %.</summary>
@@ -100,11 +103,15 @@ namespace BetterNotifications
             var items = l.Items;
             int h;
             if (v.Page == IslandPage.Media) h = MediaItems(v, k, items);
+            else if (v.Page == IslandPage.Hub) h = HubItems(v, k, items);
             else h = DiscordItems(v, k, items);
-            if (v.Both)
+            int sw = SwitchWidth(v);
+            if (sw > 0)
             {
-                items.Add(new Item { Kind = Kind.PageMedia, Rect = R(Width - 10 - 48, 8, 24, 18, k) });
-                items.Add(new Item { Kind = Kind.PageDiscord, Rect = R(Width - 10 - 24, 8, 24, 18, k) });
+                int x = Width - 10 - sw;
+                if (v.ShowMedia) { items.Add(new Item { Kind = Kind.PageMedia, Rect = R(x, 8, 24, 18, k) }); x += 24; }
+                if (v.ShowDiscord) { items.Add(new Item { Kind = Kind.PageDiscord, Rect = R(x, 8, 24, 18, k) }); x += 24; }
+                if (v.ShowHub) items.Add(new Item { Kind = Kind.PageHub, Rect = R(x, 8, 24, 18, k) });
             }
             l.Size = new Size(S(Width, k), S(h, k));
             if (v.Rtl)
@@ -115,10 +122,12 @@ namespace BetterNotifications
 
         static int MediaItems(IslandView v, float k, List<Item> items)
         {
+            int sw = SwitchWidth(v), switchLeft = Width - 10 - sw;
             if (v.Menu == IslandMenu.Outputs)
             {
-                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 10, v.Both ? 196 : 250, 18, k) });
-                items.Add(new Item { Kind = Kind.Outputs, Rect = R(v.Both ? 212 : 266, 8, 24, 22, k) });
+                int outX = sw > 0 ? switchLeft - 6 - 24 : 266;
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 10, outX - 16, 18, k) });
+                items.Add(new Item { Kind = Kind.Outputs, Rect = R(outX, 8, 24, 22, k) });
                 int bottom = 36, count = v.OutputCount, shown = Math.Max(1, Math.Min(Rows, count));
                 if (count == 0) items.Add(new Item { Kind = Kind.Empty, Rect = R(10, bottom, 280, 28, k) });
                 int first = Math.Max(0, Math.Min(v.Scroll, count - Rows));
@@ -129,12 +138,14 @@ namespace BetterNotifications
             bool showOutputs = v.OutputCount >= 2;
             if (!v.HasMedia)
             {
-                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, showOutputs ? (v.Both ? 196 : 250) : (v.Both ? 220 : 280), 20, k) });
-                if (showOutputs) items.Add(new Item { Kind = Kind.Outputs, Rect = R(v.Both ? 212 : 266, 10, 24, 22, k) });
+                int outX = sw > 0 ? switchLeft - 6 - 24 : 266;
+                int lineW = showOutputs ? outX - 16 : (sw > 0 ? switchLeft - 16 : 280);
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, lineW, 20, k) });
+                if (showOutputs) items.Add(new Item { Kind = Kind.Outputs, Rect = R(outX, 10, 24, 22, k) });
                 AddVolumes(v, k, items, 40);
                 return 40 + 18 + 8;
             }
-            int textW = v.Both ? 170 : 220;
+            int textW = sw > 0 ? switchLeft - 70 - 2 : 220;
             items.Add(new Item { Kind = Kind.Cover, Rect = R(10, 10, 52, 52, k), Enabled = v.CanOpenApp });
             items.Add(new Item { Kind = Kind.Title, Rect = R(70, 8, textW, 18, k), Enabled = v.CanOpenApp });
             items.Add(new Item { Kind = Kind.Artist, Rect = R(70, 26, textW, 16, k), Enabled = v.CanOpenApp });
@@ -164,22 +175,24 @@ namespace BetterNotifications
 
         static int DiscordItems(IslandView v, float k, List<Item> items)
         {
+            int sw = SwitchWidth(v), switchLeft = Width - 10 - sw;
             // A small quiet button to Discord itself, on every state of the page
             items.Add(new Item { Kind = Kind.OpenDiscord, Rect = R(262, 30, 28, 20, k) });
             if (v.Discord != DiscordStatus.Ready)
             {
-                int w = v.Both ? 220 : 240;
+                int w = sw > 0 ? switchLeft - 16 : 240;
                 items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, w, 18, k) });
                 bool setup = v.Discord == DiscordStatus.NoSetup || v.Discord == DiscordStatus.SignIn || v.Discord == DiscordStatus.Denied;
                 if (setup) items.Add(new Item { Kind = Kind.Setup, Rect = R(10, 38, 140, 26, k) });
                 return setup ? 74 : 56;
             }
             bool voice = v.InVoice;
+            int btnW = sw > 48 ? 36 : 40, btnStep = sw > 48 ? 41 : 46;
             for (int i = 0; i < 5; i++)
             {
                 var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : i == 3 ? Kind.Share : Kind.Channels;
                 bool on = i < 2 || i == 4 || (kind == Kind.Sounds && voice) || (kind == Kind.Share && (v.Streaming ? v.StopKnown : voice && v.ShareOk));
-                items.Add(new Item { Kind = kind, Rect = R(10 + i * 46, 10, 40, 34, k), Enabled = on });
+                items.Add(new Item { Kind = kind, Rect = R(10 + i * btnStep, 10, btnW, 34, k), Enabled = on });
             }
             int bottom = 50;
             if (v.Menu == IslandMenu.None)
@@ -213,6 +226,18 @@ namespace BetterNotifications
                 }
                 else items.Add(new Item { Kind = v.Menu == IslandMenu.Edit ? Kind.SoundRow : Kind.WindowRow, Index = first + i, Rect = R(10, y, 280, RowHeight, k) });
             }
+            return bottom + (count == 0 ? 28 : shown * RowHeight) + 8;
+        }
+
+        static int HubItems(IslandView v, float k, List<Item> items)
+        {
+            int sw = SwitchWidth(v), switchLeft = Width - 10 - sw;
+            items.Add(new Item { Kind = Kind.Line, Rect = R(10, 10, sw > 0 ? switchLeft - 16 : 280, 18, k) });
+            int bottom = 36, count = v.HubCount, shown = Math.Max(1, Math.Min(HubRows, count));
+            if (count == 0) items.Add(new Item { Kind = Kind.Empty, Rect = R(10, bottom, 280, 28, k) });
+            int first = Math.Max(0, Math.Min(v.Scroll, count - HubRows));
+            for (int i = 0; i < Math.Min(HubRows, count); i++)
+                items.Add(new Item { Kind = Kind.HubRow, Index = first + i, Rect = R(10, bottom + i * RowHeight, 280, RowHeight, k) });
             return bottom + (count == 0 ? 28 : shown * RowHeight) + 8;
         }
     }

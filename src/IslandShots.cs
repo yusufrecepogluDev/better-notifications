@@ -44,6 +44,10 @@ namespace BetterNotifications
             };
         }
 
+        // Programs every Windows has, so that the pictures of the Hub show real icons
+        static string Sys(string name) { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), name); }
+        static string Edge() { return System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), @"Microsoft\Edge\Application\msedge.exe"); }
+
         public static void Make(string dir, string scene)
         {
             Directory.CreateDirectory(dir);
@@ -59,6 +63,14 @@ namespace BetterNotifications
                 new AudioDevice { Id = "1", Name = "Headphones (USB Audio)", Default = true },
                 new AudioDevice { Id = "2", Name = "Speakers (Built-in)" },
                 new AudioDevice { Id = "3", Name = "Monitor Audio" },
+            };
+            var fakeHub = new[]
+            {
+                new HubRow { Handle = new IntPtr(1), Title = "Downloads", Path = Sys("explorer.exe") },
+                new HubRow { Handle = new IntPtr(2), Title = "shopping list - Notepad", Path = Sys(@"System32\notepad.exe") },
+                new HubRow { Handle = new IntPtr(3), Title = "Calculator", Path = Sys(@"System32\calc.exe") },
+                new HubRow { Handle = new IntPtr(4), Title = "Weather forecast", IsTab = true, Path = Edge() },
+                new HubRow { Handle = new IntPtr(5), Title = "A very long browser tab title that ends with an ellipsis when it does not fit", IsTab = true, Path = Edge() },
             };
             var playing = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), PositionAt = DateTime.UtcNow, Cover = Cover() };
             var paused = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = false, CanToggle = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), Cover = playing.Cover };
@@ -89,17 +101,19 @@ namespace BetterNotifications
                 new Shot("soundboard", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Sounds, playing, Voice(false, false, false, true), false),
                 new Shot("soundboard-edit", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Edit, playing, Voice(false, false, false, true), false),
                 new Shot("stream-list", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Windows, playing, Voice(false, false, false, true), false),
+                new Shot("hub", IslandMode.Compact, true, IslandPage.Hub, IslandMenu.None, playing, none, false),
             };
             using (var back = Image.FromStream(typeof(IslandShots).Assembly.GetManifestResourceStream("scene.jpg")))
                 foreach (var light in new[] { false, true })
                     foreach (var s in shots)
                     {
-                        var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = true };
+                        var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = true, IslandHub = true };
                         using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")))
                         {
                             f.ChannelSource = Channels;
                             f.ShowServer(s.Guild);
                             f.SetOutputs(fakeOutputs, false);
+                            f.SetHub(fakeHub);
                             using (var bmp = f.Preview(s.Open, s.Page, s.Menu, s.State, s.Media, fake, 1.5f, .72f, .5f, s.Hover))
                             using (var canvas = new Bitmap(520, Math.Max(150, bmp.Height + 40)))
                             using (var g = Graphics.FromImage(canvas))
