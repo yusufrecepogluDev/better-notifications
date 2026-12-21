@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 
 namespace BetterNotifications
 {
-    enum Glyph { Chevron, Enter, Open, Note, Headset, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause }
+    enum Glyph { Chevron, Enter, Open, Note, Headset, Speaker, Monitor, Mic, Headphones, Pad, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs }
 
     /// <summary>The small pictures on the island, drawn as lines so they stay sharp at any scale and need no font.</summary>
     static class IslandIcons
@@ -115,6 +115,13 @@ namespace BetterNotifications
                         g.FillEllipse(br, box(.16f, .56f, .3f, .24f));
                         g.DrawLine(pen, p(.44f, .66f), p(.44f, .16f));
                         g.DrawLine(pen, p(.44f, .16f), p(.8f, .32f));
+                        break;
+                    case Glyph.Outputs:
+                        // a speaker beside three short lines: pick a sound output
+                        g.FillPolygon(br, new[] { p(.06f, .38f), p(.22f, .38f), p(.44f, .18f), p(.44f, .82f), p(.22f, .62f), p(.06f, .62f) });
+                        g.DrawLine(pen, p(.58f, .28f), p(.92f, .28f));
+                        g.DrawLine(pen, p(.58f, .5f), p(.92f, .5f));
+                        g.DrawLine(pen, p(.58f, .72f), p(.92f, .72f));
                         break;
                 }
                 if (off)

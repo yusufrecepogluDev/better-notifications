@@ -133,7 +133,7 @@ namespace BetterNotifications
         static void Island()
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
-            Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
+            Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
             Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
         }
 
@@ -283,9 +283,9 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ places on the island
 
-        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false, bool seek = false, bool canSeek = true)
+        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false, bool seek = false, bool canSeek = true, int outputs = 0)
         {
-            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, OutputCount = outputs, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
         }
 
         static void IslandPlaces()
@@ -309,9 +309,16 @@ namespace BetterNotifications
                 foreach (var both in new[] { false, true })
                 {
                     kinds.Add(View(IslandPage.Media, both, rtl));
+                    kinds.Add(View(IslandPage.Media, both, rtl, outputs: 1));
+                    kinds.Add(View(IslandPage.Media, both, rtl, outputs: 3));
                     kinds.Add(View(IslandPage.Media, both, rtl, seek: true, canSeek: true));
                     kinds.Add(View(IslandPage.Media, both, rtl, seek: true, canSeek: false));
                     kinds.Add(View(IslandPage.Media, both, rtl, media: false));
+                    kinds.Add(View(IslandPage.Media, both, rtl, media: false, outputs: 3));
+                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 0));
+                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 3));
+                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 12, scroll: 4));
+                    kinds.Add(View(IslandPage.Media, both, rtl, menu: IslandMenu.Outputs, outputs: 12, scroll: 99));
                     kinds.Add(View(IslandPage.Discord, both, rtl));
                     kinds.Add(View(IslandPage.Discord, both, rtl, voice: false));
                     foreach (var st in new[] { DiscordStatus.NoSetup, DiscordStatus.SignIn, DiscordStatus.Waiting, DiscordStatus.Connecting, DiscordStatus.Denied }) kinds.Add(View(IslandPage.Discord, both, rtl, discord: st));
@@ -410,6 +417,33 @@ namespace BetterNotifications
             Eq(true, chans.Size.Width == 300 && chans.Size.Height <= 200, "the list keeps the width of the island");
             Eq(Kind.ChannelStar, chans.At(new Point(chans.Find(Kind.ChannelStar).Rect.X + 2, chans.Find(Kind.ChannelStar).Rect.Y + 2)).Kind, "the star is its own button, left of the name");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 0), 1f).Find(Kind.Empty) != null, "nothing to list: a line says so");
+
+            // sound output button and list on the media page
+            Eq(null, IslandLayout.Expanded(View(IslandPage.Media, outputs: 0), 1f).Find(Kind.Outputs), "no outputs: button hidden");
+            Eq(null, IslandLayout.Expanded(View(IslandPage.Media, outputs: 1), 1f).Find(Kind.Outputs), "only one output: button hidden");
+            var withOut = IslandLayout.Expanded(View(IslandPage.Media, outputs: 3), 1f);
+            var outBtn = withOut.Find(Kind.Outputs);
+            Eq(true, outBtn != null && withOut.Size.Width == 300, "two or more outputs: button shown without widening the page");
+            Eq(150, withOut.Find(Kind.Play).Rect.X + withOut.Find(Kind.Play).Rect.Width / 2, "keys stay centred with the output button");
+            Eq(true, outBtn.Rect.Y == withOut.Find(Kind.Next).Rect.Y && outBtn.Rect.Left > withOut.Find(Kind.Next).Rect.Right, "output button sits at the end of the key row");
+            Eq(false, outBtn.Rect.IntersectsWith(withOut.Find(Kind.Cover).Rect), "output button does not touch the cover");
+            Eq(Kind.Outputs, withOut.At(new Point(outBtn.Rect.X + 4, outBtn.Rect.Y + 4)).Kind, "output button hit test");
+            var rtlOut = IslandLayout.Expanded(View(IslandPage.Media, rtl: true, outputs: 3), 1f);
+            var rtlBtn = rtlOut.Find(Kind.Outputs);
+            Eq(150, rtlOut.Find(Kind.Play).Rect.X + rtlOut.Find(Kind.Play).Rect.Width / 2, "keys stay centred in right-to-left with the output button");
+            Eq(true, rtlBtn.Rect.Right < rtlOut.Find(Kind.Prev).Rect.Left && rtlBtn.Rect.Left < 50, "output button moves to the far end in right-to-left");
+            Eq(false, rtlBtn.Rect.IntersectsWith(rtlOut.Find(Kind.Cover).Rect), "output button does not touch the cover in right-to-left");
+            Eq(Kind.Outputs, rtlOut.At(new Point(rtlBtn.Rect.X + 4, rtlBtn.Rect.Y + 4)).Kind, "output button hit test in right-to-left");
+
+            var outList = IslandLayout.Expanded(View(IslandPage.Media, menu: IslandMenu.Outputs, outputs: 12, scroll: 4), 1f);
+            Eq("4 5 6 7 8", string.Join(" ", outList.Items.Where(i => i.Kind == Kind.OutputRow).Select(i => i.Index.ToString())), "five outputs at a time, scrolled");
+            Eq("7 8 9 10 11", string.Join(" ", IslandLayout.Expanded(View(IslandPage.Media, menu: IslandMenu.Outputs, outputs: 12, scroll: 99), 1f).Items.Where(i => i.Kind == Kind.OutputRow).Select(i => i.Index.ToString())), "output scrolling stops at the end");
+            var hitRow = outList.Find(Kind.OutputRow);
+            var hitAt = outList.At(new Point(hitRow.Rect.X + 8, hitRow.Rect.Y + 6));
+            Eq(true, hitAt != null && hitAt.Kind == Kind.OutputRow && hitAt.Index == 4, "output row hit test returns the scrolled index");
+            Eq(null, outList.At(new Point(outList.Find(Kind.Line).Rect.X + 4, outList.Find(Kind.Line).Rect.Y + 4)), "output header line is not a button");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Media, menu: IslandMenu.Outputs, outputs: 2), 1f).Size.Height < outList.Size.Height, "a short output list is a short island");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Media, menu: IslandMenu.Outputs, outputs: 0), 1f).Find(Kind.Empty) != null, "no outputs in list: empty line");
         }
 
         static void SeekBar()
@@ -519,7 +553,40 @@ namespace BetterNotifications
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, null, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "nothing playing draws");
                     var seekInfo = new MediaInfo { AppId = "Fake.Player", Title = "Song", Artist = "Band", Playing = true, CanToggle = true, CanSeek = true, Position = TimeSpan.FromSeconds(40), Length = TimeSpan.FromSeconds(120), PositionAt = DateTime.UtcNow, Cover = info.Cover };
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .5f, .5f, false)) Eq(f.CurrentLayout.Size, b.Size, "media page with seek bar draws");
+
+                    // sound output list: long name, empty name, check mark on the default row only, failure line, RTL
+                    var longOut = new string('W', 180);
+                    var outs = new[]
+                    {
+                        new AudioDevice { Id = "1", Name = "Speakers", Default = true },
+                        new AudioDevice { Id = "2", Name = "Speakers", Default = false },
+                        new AudioDevice { Id = "3", Name = longOut, Default = false },
+                        new AudioDevice { Id = "4", Name = "", Default = false },
+                    };
+                    f.SetOutputs(outs, false);
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false))
+                    {
+                        Eq(300, b.Width, "outputs list draws at island width");
+                        var r0 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 0).Rect;
+                        var r1 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 1).Rect;
+                        Eq(true, MaxRed(b, new Rectangle(r0.X + 4, r0.Y + 4, 14, 14)) > 140, "check mark is drawn on the current output");
+                        Eq(true, MaxRed(b, new Rectangle(r1.X + 4, r1.Y + 4, 14, 14)) < 40, "no check mark on other outputs");
+                    }
+                    f.SetOutputs(outs, true);
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false)) Eq(300, b.Width, "outputs list with failure line draws");
+                    f.SetOutputs(new AudioDevice[0], false);
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false)) Eq(300, b.Width, "empty outputs list draws");
+                    f.SetOutputs(outs, false);
                     Lang.Use("ar");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false))
+                    {
+                        Eq(300, b.Width, "outputs list right to left draws");
+                        var r0 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 0).Rect;
+                        var r1 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 1).Rect;
+                        Eq(true, MaxRed(b, new Rectangle(r0.Right - 18, r0.Y + 4, 14, 14)) > 140, "check mark sits on the right in right-to-left");
+                        Eq(true, MaxRed(b, new Rectangle(r1.Right - 18, r1.Y + 4, 14, 14)) < 40, "no check mark on other outputs in right-to-left");
+                    }
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
                     using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 120, "compact bar right to left draws");
                     Lang.Use("en");
@@ -540,6 +607,130 @@ namespace BetterNotifications
                 }
             }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static int MaxRed(Bitmap b, Rectangle r)
+        {
+            int best = 0;
+            for (int y = r.Top; y < r.Bottom; y++)
+                for (int x = r.Left; x < r.Right; x++)
+                    best = Math.Max(best, b.GetPixel(x, y).R);
+            return best;
+        }
+
+        sealed class FakeAudioSource : IAudioOutputSource
+        {
+            public List<AudioDevice> Items = new List<AudioDevice>();
+            public string Current = "";
+            public int ListCalls, SetCalls, LastThread;
+            public bool FailSet, IgnoreSet, ThrowOnList, ThrowOnSet;
+
+            public AudioDevice[] List()
+            {
+                ListCalls++;
+                LastThread = Thread.CurrentThread.ManagedThreadId;
+                if (ThrowOnList) throw new InvalidOperationException("boom");
+                return Items.Select(d => new AudioDevice { Id = d.Id, Name = d.Name, Default = d.Id == Current }).ToArray();
+            }
+
+            public string DefaultId() { return Current; }
+
+            public bool SetDefault(string id)
+            {
+                SetCalls++;
+                LastThread = Thread.CurrentThread.ManagedThreadId;
+                if (ThrowOnSet) throw new InvalidOperationException("boom");
+                if (FailSet) return false;
+                if (!IgnoreSet) Current = id;
+                return true;
+            }
+        }
+
+        static void AudioOutputChoice()
+        {
+            const string secret = "ZzSecretHeadphonesName";
+            Eq(Lang.T("island.output.unnamed"), AudioOutputs.DisplayName(""), "empty device name gets a fallback");
+            Eq(Lang.T("island.output.unnamed"), AudioOutputs.DisplayName("   "), "blank device name gets a fallback");
+            Eq(Lang.T("island.output.unnamed"), AudioOutputs.DisplayName(null), "null device name gets a fallback");
+            Eq("Speakers", AudioOutputs.DisplayName("  Speakers  "), "device name is trimmed");
+
+            var src = new FakeAudioSource
+            {
+                Current = "d1",
+                Items = new List<AudioDevice>
+                {
+                    new AudioDevice { Id = "d1", Name = secret },
+                    new AudioDevice { Id = "d2", Name = "Speakers (Desk)" },
+                    new AudioDevice { Id = "d3", Name = "" },
+                }
+            };
+            int caller = Thread.CurrentThread.ManagedThreadId;
+            bool posted = false;
+            var ao = new AudioOutputs(a => { posted = true; a(); }, src);
+            Eq(0, src.ListCalls, "creating AudioOutputs does not read devices");
+            Eq(0, src.SetCalls, "and never switches on its own");
+
+            bool refreshed = false;
+            ao.Changed += delegate { refreshed = true; };
+            ao.Refresh();
+            Eq(true, Until(() => refreshed, 4000), "Refresh posts devices back");
+            Eq(true, posted && src.LastThread != caller, "COM work ran on a worker thread and posted back");
+            Eq(3, ao.Devices.Length, "all three fake devices listed");
+            Eq("d1", ao.Devices.Single(d => d.Default).Id, "default device is marked");
+            Eq(0, src.SetCalls, "refresh never switches the output");
+
+            // switching to another device succeeds only when DefaultId really changed
+            bool? pickResult = null;
+            ao.Pick("d2", ok => pickResult = ok);
+            Eq(true, Until(() => pickResult.HasValue, 4000), "Pick finishes");
+            Eq(true, pickResult.Value && !ao.Failed, "switch succeeded");
+            Eq("d2", src.Current, "default changed to d2");
+            Eq("d2", ao.Devices.Single(d => d.Default).Id, "device list reflects the new default");
+
+            // clicking the already-default device succeeds without calling SetDefault
+            int setsBefore = src.SetCalls;
+            pickResult = null;
+            ao.Pick("d2", ok => pickResult = ok);
+            Eq(true, Until(() => pickResult.HasValue, 4000), "Pick on current device finishes");
+            Eq(true, pickResult.Value && !ao.Failed && src.SetCalls == setsBefore, "already default: no SetDefault call");
+
+            // SetDefault reports S_OK, but Windows did not actually switch -> failure
+            src.IgnoreSet = true;
+            pickResult = null;
+            ao.Pick("d3", ok => pickResult = ok);
+            Eq(true, Until(() => pickResult.HasValue, 4000), "silent failure finishes");
+            Eq(true, !pickResult.Value && ao.Failed && src.Current == "d2", "unchanged default counts as failure");
+            src.IgnoreSet = false;
+
+            // SetDefault returns error HRESULT -> failure
+            src.FailSet = true;
+            pickResult = null;
+            ao.Pick("d3", ok => pickResult = ok);
+            Eq(true, Until(() => pickResult.HasValue, 4000), "error HRESULT finishes");
+            Eq(true, !pickResult.Value && ao.Failed, "failed SetDefault counts as failure");
+            src.FailSet = false;
+
+            // empty id fails without calling SetDefault
+            setsBefore = src.SetCalls;
+            pickResult = null;
+            ao.Pick("", ok => pickResult = ok);
+            Eq(true, pickResult.HasValue && !pickResult.Value && ao.Failed && src.SetCalls == setsBefore, "empty id never calls SetDefault");
+
+            // exceptions in the source never escape to the caller
+            src.ThrowOnSet = true;
+            pickResult = null;
+            ao.Pick("d3", ok => pickResult = ok);
+            Eq(true, Until(() => pickResult.HasValue, 4000) && !pickResult.Value && ao.Failed, "exception during switch is caught");
+            src.ThrowOnSet = false;
+
+            src.ThrowOnList = true;
+            refreshed = false;
+            ao.Refresh();
+            Eq(true, Until(() => refreshed, 4000) && ao.Devices.Length == 0, "exception during list is caught");
+            src.ThrowOnList = false;
+
+            string log = File.Exists(Log.FilePath) ? File.ReadAllText(Log.FilePath) : "";
+            Eq(false, log.Contains(secret), "device names never go to the log");
         }
 
         // ------------------------------------------------------------------ the connection to Discord, against a fake Discord
