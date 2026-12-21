@@ -73,6 +73,13 @@ namespace BetterNotifications
             public void Drop() { try { pipe.Dispose(); } catch (Exception) { } }
             public void Dispose() { Drop(); }
 
+            void Reply(string cmd, string nonce, object data)
+            {
+                var err = data as Err;
+                if (err != null) Send(Ipc.Frame, Dict("cmd", cmd, "evt", "ERROR", "data", Dict("code", err.Code, "message", err.Message), "nonce", nonce));
+                else Send(Ipc.Frame, Dict("cmd", cmd, "data", data, "evt", null, "nonce", nonce));
+            }
+
             void Run()
             {
                 try
@@ -93,9 +100,9 @@ namespace BetterNotifications
                         object args = Json.At(d, "args");
                         lock (Commands) { Commands.Add(cmd + (Json.Str(d, "evt") != null ? ":" + Json.Str(d, "evt") : "")); Args.Add(args); }
                         object data = Answer(cmd, args);
-                        var err = data as Err;
-                        if (err != null) Send(Ipc.Frame, Dict("cmd", cmd, "evt", "ERROR", "data", Dict("code", err.Code, "message", err.Message), "nonce", nonce));
-                        else Send(Ipc.Frame, Dict("cmd", cmd, "data", data, "evt", null, "nonce", nonce));
+                        var hold = data as Action<Action<object>>;
+                        if (hold != null) hold(r => Reply(cmd, nonce, r));
+                        else Reply(cmd, nonce, data);
                     }
                 }
                 catch (Exception ex) { Console.WriteLine("fake Discord stopped: " + ex); }
@@ -127,7 +134,7 @@ namespace BetterNotifications
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
             Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
-            Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
+            Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
         }
 
         /// <summary>A test that waits for something that never comes must fail, not hang the whole run.</summary>
@@ -730,16 +737,30 @@ namespace BetterNotifications
                 new TopWindow { Handle = new IntPtr(3), Program = "chrome", Title = "Night Drive - Music" },
                 new TopWindow { Handle = new IntPtr(4), Program = "chrome", Title = "Notes" },
             };
-            Eq(new IntPtr(3), AppFocus.Choose(w, new[] { "chrome" }, "night drive", false), "the window that shows the song, whatever its case");
-            Eq(new IntPtr(1), AppFocus.Choose(w, new[] { "chrome" }, "Other song", false), "no title match: the one that was in front last");
-            Eq(new IntPtr(1), AppFocus.Choose(w, new[] { "chrome" }, "", false), "no title at all: the same");
-            Eq(IntPtr.Zero, AppFocus.Choose(w, new[] { "chrome" }, "Other song", true), "a web app is never guessed from the browser's windows");
-            Eq(new IntPtr(3), AppFocus.Choose(w, new[] { "chrome" }, "Night Drive", true), "unless its own window shows the title");
-            Eq(IntPtr.Zero, AppFocus.Choose(w, new[] { "firefox" }, "Mail", false), "another program's windows are never taken");
-            Eq(new IntPtr(2), AppFocus.Choose(w, new[] { "opera" }, null, false), "one window of the program");
-            Eq(IntPtr.Zero, AppFocus.Choose(new List<TopWindow>(), new[] { "opera" }, "x", false), "no window: nothing chosen, the app is started instead");
+            Eq(new IntPtr(3), AppFocus.Choose(w, new[] { "chrome" }, "night drive", "Chrome"), "the window that shows the song, whatever its case");
+            Eq(new IntPtr(1), AppFocus.Choose(w, new[] { "chrome" }, "Other song", "Chrome"), "no title match: the one that was in front last");
+            Eq(new IntPtr(1), AppFocus.Choose(w, new[] { "chrome" }, "", "Chrome"), "no title at all: the same");
+            Eq(IntPtr.Zero, AppFocus.Choose(w, new[] { "chrome" }, "Other song", "Chrome._crx_abc"), "a web app is never guessed from the browser's windows");
+            Eq(new IntPtr(3), AppFocus.Choose(w, new[] { "chrome" }, "Night Drive", "Chrome._crx_abc"), "unless its own window shows the title");
+            Eq(IntPtr.Zero, AppFocus.Choose(w, new[] { "firefox" }, "Mail", "308046B0AF4A39CB"), "another program's windows are never taken");
+            Eq(new IntPtr(2), AppFocus.Choose(w, new[] { "opera" }, null, "OperaSoftware.OperaGXWebBrowser.1"), "one window of the program");
+            Eq(IntPtr.Zero, AppFocus.Choose(new List<TopWindow>(), new[] { "opera" }, "x", "OperaSoftware.OperaGXWebBrowser.1"), "no window: nothing chosen, the app is started instead");
             Eq(true, AppFocus.Known("OperaSoftware.OperaGXWebBrowser.1") && AppFocus.Known("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic") && !AppFocus.Known("SomeVendor.SomeApp") && !AppFocus.Known(""), "only apps that can be told for sure are opened");
             Eq(true, AppFocus.IsWebApp("Chrome._crx_abc") && !AppFocus.IsWebApp("Chrome"), "web apps are told from the browser");
+
+            var mixed = new List<TopWindow>
+            {
+                new TopWindow { Handle = new IntPtr(10), Program = "chrome", Title = "Night Drive - YouTube", AppId = "Chrome._crx_music" },
+                new TopWindow { Handle = new IntPtr(11), Program = "chrome", Title = "Night Drive - Tab", AppId = "Chrome" },
+                new TopWindow { Handle = new IntPtr(12), Program = "chrome", Title = "Web Player", AppId = "Chrome._crx_other" },
+            };
+            Eq(new IntPtr(11), AppFocus.Choose(mixed, new[] { "chrome" }, "Night Drive", "Chrome"), "normal browser session skips _crx_ window even when it is in front and matches title");
+            Eq(new IntPtr(11), AppFocus.Choose(mixed, new[] { "chrome" }, "Unmatched", "Chrome"), "normal browser session skips _crx_ window for frontmost fallback too");
+            Eq(new IntPtr(12), AppFocus.Choose(mixed, new[] { "chrome" }, "Night Drive", "Chrome._crx_other"), "web app prefers exact AppId match over a browser tab whose title matches");
+            Eq(new IntPtr(10), AppFocus.Choose(mixed, new[] { "chrome" }, "Other song", "chrome._crx_MUSIC"), "web app AppId match is case-insensitive and needs no title match");
+            Eq(new IntPtr(11), AppFocus.Choose(mixed, new[] { "chrome" }, "Night Drive - Tab", "Chrome._crx_missing"), "web app falls back to title match when no window has its AppId");
+            Eq(IntPtr.Zero, AppFocus.Choose(mixed, new[] { "chrome" }, "Missing", "Chrome._crx_missing"), "web app with neither AppId nor title match chooses nothing");
+            Eq(IntPtr.Zero, AppFocus.Choose(new List<TopWindow> { new TopWindow { Handle = new IntPtr(10), Program = "chrome", Title = "App", AppId = "Chrome._crx_music" } }, new[] { "chrome" }, "App", "Chrome"), "normal browser session chooses nothing when only _crx_ windows exist");
         }
 
         static void ChannelMemory()
@@ -852,6 +873,226 @@ namespace BetterNotifications
                 }
                 string log = File.Exists(Log.FilePath) ? File.ReadAllText(Log.FilePath) : "";
                 Eq(false, log.Contains(secretName) || log.Contains(longName), "server and channel names never go to the log");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void DiscordChannelStates()
+        {
+            const string id = "423456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            var server = new FakeDiscord(null);
+            FakeDiscord second = null;
+            try
+            {
+                new DiscordVault { ClientId = id, Access = "tok", Refresh = "r", Expires = DateTime.UtcNow.AddDays(3) }.Save(vault);
+                string current = "101", currentGuild = "10";
+                Action<object> holdGuilds = null, holdChannels = null;
+                server.Answer = (cmd, args) =>
+                {
+                    switch (cmd)
+                    {
+                        case "GET_VOICE_SETTINGS": return Dict("mute", false, "deaf", false);
+                        case "GET_SELECTED_VOICE_CHANNEL": return current == null ? null : Dict("id", current, "name", "Room " + current, "guild_id", currentGuild);
+                        case "GET_GUILDS": return (Action<Action<object>>)(r => holdGuilds = r);
+                        case "GET_CHANNELS": return (Action<Action<object>>)(r => holdChannels = r);
+                        case "SELECT_VOICE_CHANNEL":
+                        {
+                            string ch = Json.Str(args, "channel_id");
+                            if (ch == "999") return new Err { Code = 5001, Message = "timed out" };
+                            if (ch == "998") return new Err { Code = 4005, Message = "invalid permissions" };
+                            return new Err { Code = 4004, Message = "invalid channel" };
+                        }
+                        default: return null;
+                    }
+                };
+                using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                using (var form = new IslandForm(new Settings { Island = IslandMode.Compact }, a => a(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d2.dat")))
+                {
+                    link.Configure(true, id);
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready && link.State.ChannelId == "101", 8000), "ready in voice");
+
+                    // 4. Failed join line clears on leave, voice change, opening channel list, collapse and reconnect
+                    link.Join("999");
+                    Eq(true, Until(() => link.State.Join == JoinResult.Timeout, 4000), "failed join recorded");
+                    current = null;
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", null, "guild_id", null));
+                    Eq(true, Until(() => !link.State.InVoice && link.State.Join == JoinResult.None, 4000), "leaving voice clears failed join line");
+
+                    link.Join("998");
+                    Eq(true, Until(() => link.State.Join == JoinResult.NeedScope, 4000), "missing scope recorded");
+                    current = "104"; currentGuild = "10";
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", "104", "guild_id", "10"));
+                    Eq(true, Until(() => link.State.ChannelId == "104" && link.State.Join == JoinResult.None, 4000), "joining in Discord clears failed join line");
+
+                    link.Join("997");
+                    Eq(true, Until(() => link.State.Join == JoinResult.Failed, 4000), "join failure recorded");
+                    using (var b = form.Preview(true, IslandPage.Discord, IslandMenu.None, link.State, null, null, 1f, 0, 0, false))
+                        Eq(Lang.T("island.d.joinfail"), form.DiscordLine(), "island shows failed join line before collapse");
+                    form.Collapse();
+                    Eq(Lang.T("island.d.voice", "Room 104"), form.DiscordLine(), "collapsing the island clears the failed join line");
+                    link.ClearJoin();
+                    Eq(JoinResult.None, link.State.Join, "ClearJoin clears link state too");
+
+                    // Opening channel list again clears failed join, and shows loading (not 'no channels') while servers load
+                    link.Join("997");
+                    Eq(true, Until(() => link.State.Join == JoinResult.Failed, 4000), "join failure recorded again");
+                    holdGuilds = null;
+                    link.LoadGuilds();
+                    Eq(true, Until(() => holdGuilds != null, 4000), "GET_GUILDS in flight");
+                    Eq(JoinResult.None, link.State.Join, "opening channel list clears failed join line");
+                    Eq(true, link.State.LoadingGuilds, "servers are loading");
+                    form.ShowServer("");
+                    using (var b = form.Preview(true, IslandPage.Discord, IslandMenu.Channels, link.State, null, null, 1f, 0, 0, false))
+                    {
+                        Eq(true, form.CurrentLayout.Find(Kind.Empty) != null, "top level uses empty line while servers load");
+                        Eq(Lang.T("island.d.loading"), form.EmptyLine(), "top level shows loading, not no channels, while servers load");
+                    }
+                    holdGuilds(Dict("guilds", new object[0]));
+                    Eq(true, Until(() => !link.State.LoadingGuilds, 4000), "empty server list arrived");
+                    using (var b = form.Preview(true, IslandPage.Discord, IslandMenu.Channels, link.State, null, null, 1f, 0, 0, false))
+                        Eq(Lang.T("island.d.nochannels"), form.EmptyLine(), "top level shows no channels when servers are empty");
+
+                    // Inside a server: loading while loading, then 'no channels' when failed or empty, below the back row
+                    holdGuilds = null;
+                    link.LoadGuilds();
+                    Eq(true, Until(() => holdGuilds != null, 4000), "second GET_GUILDS in flight");
+                    holdGuilds(Dict("guilds", new object[] { Dict("id", "10", "name", "Squad") }));
+                    Eq(true, Until(() => link.State.Guilds.Length == 1 && !link.State.LoadingGuilds, 4000), "server loaded");
+
+                    holdChannels = null;
+                    link.LoadChannels("10");
+                    Eq(true, Until(() => holdChannels != null, 4000), "GET_CHANNELS in flight");
+                    form.ChannelSource = link.ChannelsOf;
+                    form.ShowServer("10");
+                    using (var b = form.Preview(true, IslandPage.Discord, IslandMenu.Channels, link.State, null, null, 1f, 0, 0, false))
+                    {
+                        Eq("B:Squad|I:" + Lang.T("island.d.loading"), string.Join("|", form.ChannelRowLines), "inside server shows loading below back row");
+                        Eq(false, form.CurrentLayout.Items.First(i => i.Kind == Kind.ChannelRow && i.Index == 1).Enabled, "loading row is not clickable");
+                    }
+                    holdChannels(new Err { Code = 4004, Message = "failed" });
+                    Eq(true, Until(() => link.ChannelsOf("10") != null, 4000), "failed channel read stops loading");
+                    using (var b = form.Preview(true, IslandPage.Discord, IslandMenu.Channels, link.State, null, null, 1f, 0, 0, false))
+                    {
+                        Eq("B:Squad|I:" + Lang.T("island.d.nochannels"), string.Join("|", form.ChannelRowLines), "inside server shows no channels below back row on failure");
+                        Eq(false, form.CurrentLayout.Items.First(i => i.Kind == Kind.ChannelRow && i.Index == 1).Enabled, "no-channels row is not clickable");
+                    }
+                    holdChannels = null;
+                    link.LoadChannels("10");
+                    Eq(true, Until(() => holdChannels != null, 4000), "retry GET_CHANNELS in flight");
+                    Eq(null, link.ChannelsOf("10"), "retrying a failed server shows loading again");
+                    holdChannels(Dict("channels", new object[] { Dict("id", "200", "name", "text-only", "type", 0) }));
+                    Eq(true, Until(() => link.ChannelsOf("10") != null, 4000), "empty voice channel list arrived");
+                    using (var b = form.Preview(true, IslandPage.Discord, IslandMenu.Channels, link.State, null, null, 1f, 0, 0, false))
+                        Eq("B:Squad|I:" + Lang.T("island.d.nochannels"), string.Join("|", form.ChannelRowLines), "inside server shows no channels below back row when empty");
+
+                    // Failed join clears on a new connection
+                    link.Join("997");
+                    Eq(true, Until(() => link.State.Join == JoinResult.Failed, 4000), "join failure before reconnect");
+                    server.Drop();
+                    Eq(true, Until(() => link.State.Status != DiscordStatus.Ready, 4000), "dropped");
+                    second = new FakeDiscord(server.Prefix) { Answer = (cmd, args) => cmd == "GET_VOICE_SETTINGS" ? (object)Dict("mute", false, "deaf", false) : cmd == "GET_SELECTED_VOICE_CHANNEL" ? (object)new Err { Code = 5000, Message = "skip" } : null };
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready, 15000), "reconnected");
+                    Eq(JoinResult.None, link.State.Join, "new connection starts without an old join failure");
+                }
+            }
+            finally { server.Dispose(); if (second != null) second.Dispose(); try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void DiscordJoinAndReadRaces()
+        {
+            const string id = "523456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            using (var server = new FakeDiscord(null))
+            try
+            {
+                new DiscordVault { ClientId = id, Access = "tok", Refresh = "r", Expires = DateTime.UtcNow.AddDays(3) }.Save(vault);
+                string current = "101";
+                var joins = new Dictionary<string, Action<object>>();
+                var reads = new List<Action<object>>();
+                bool holdRead = false;
+                server.Answer = (cmd, args) =>
+                {
+                    switch (cmd)
+                    {
+                        case "GET_VOICE_SETTINGS": return Dict("mute", false, "deaf", false);
+                        case "GET_SELECTED_VOICE_CHANNEL":
+                            if (holdRead) return (Action<Action<object>>)(r => { lock (reads) reads.Add(r); });
+                            return current == null ? null : Dict("id", current, "name", "Room " + current, "guild_id", "10");
+                        case "SELECT_VOICE_CHANNEL":
+                        {
+                            string ch = Json.Str(args, "channel_id");
+                            return (Action<Action<object>>)(r => { lock (joins) joins[ch] = r; });
+                        }
+                        default: return null;
+                    }
+                };
+                using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                {
+                    link.Configure(true, id);
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready && link.State.ChannelId == "101", 8000), "ready in 101");
+
+                    // 6a. channel_id null while a join is running must not clear Joining nor show 'not in voice'
+                    link.Join("103");
+                    Eq(true, Until(() => { lock (joins) return joins.ContainsKey("103"); }, 4000), "first join in flight");
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", null, "guild_id", null));
+                    server.Push("VOICE_SETTINGS_UPDATE", Dict("mute", true, "deaf", false));
+                    Eq(true, Until(() => link.State.Muted, 4000), "null event processed");
+                    Eq("103 True 101", link.State.Joining + " " + link.State.InVoice + " " + link.State.ChannelId, "null event during join keeps Joining and does not flash not-in-voice");
+
+                    // 6b. Older join timeout/error must not touch a newer join
+                    link.Join("104");
+                    Eq(true, Until(() => { lock (joins) return joins.ContainsKey("104"); }, 4000), "second join in flight");
+                    Action<object> j103, j104;
+                    lock (joins) { j103 = joins["103"]; j104 = joins["104"]; }
+                    j103(new Err { Code = 5001, Message = "timed out" });
+                    Thread.Sleep(150);
+                    Eq("104 None", link.State.Joining + " " + link.State.Join, "older join timeout does not touch newer join");
+                    current = "104";
+                    j104(Dict("id", "104", "name", "Room 104", "guild_id", "10"));
+                    Eq(true, Until(() => link.State.ChannelId == "104" && link.State.Joining == "" && link.State.Join == JoinResult.None, 4000), "newer join succeeds");
+
+                    // 6c. Older join failing after newer join already succeeded must not touch state
+                    lock (joins) joins.Clear();
+                    link.Join("105");
+                    Eq(true, Until(() => { lock (joins) return joins.ContainsKey("105"); }, 4000), "older join 105 in flight");
+                    link.Join("106");
+                    Eq(true, Until(() => { lock (joins) return joins.ContainsKey("106"); }, 4000), "newer join 106 in flight");
+                    Action<object> j105, j106;
+                    lock (joins) { j105 = joins["105"]; j106 = joins["106"]; }
+                    current = "106";
+                    j106(Dict("id", "106", "name", "Room 106", "guild_id", "10"));
+                    Eq(true, Until(() => link.State.ChannelId == "106" && link.State.Joining == "", 4000), "newer join 106 finished");
+                    j105(new Err { Code = 4004, Message = "failed" });
+                    Thread.Sleep(150);
+                    Eq("106 None ", link.State.ChannelId + " " + link.State.Join + " " + link.State.Joining, "older join failure does not overwrite finished newer join");
+
+                    // 7a. Older ReadChannel answer must never overwrite a newer VOICE_CHANNEL_SELECT(null)
+                    holdRead = true;
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", "101", "guild_id", "10"));
+                    Eq(true, Until(() => { lock (reads) return reads.Count == 1; }, 4000), "first ReadChannel in flight");
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", null, "guild_id", null));
+                    Eq(true, Until(() => !link.State.InVoice, 4000), "newer leave applied");
+                    Action<object> r1;
+                    lock (reads) r1 = reads[0];
+                    r1(Dict("id", "101", "name", "Room 101", "guild_id", "10"));
+                    Thread.Sleep(150);
+                    Eq("False ", link.State.InVoice + " " + link.State.ChannelId, "older ReadChannel cannot overwrite newer leave");
+
+                    // 7b. Older ReadChannel answer must never overwrite a newer VOICE_CHANNEL_SELECT(channel)
+                    lock (reads) reads.Clear();
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", "101", "guild_id", "10"));
+                    Eq(true, Until(() => { lock (reads) return reads.Count == 1; }, 4000), "slow ReadChannel 1 in flight");
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", "108", "guild_id", "10"));
+                    Eq(true, Until(() => { lock (reads) return reads.Count == 2; }, 4000), "newer ReadChannel 2 in flight");
+                    Action<object> slowRead, fastRead;
+                    lock (reads) { slowRead = reads[0]; fastRead = reads[1]; }
+                    fastRead(Dict("id", "108", "name", "Room 108", "guild_id", "10"));
+                    Eq(true, Until(() => link.State.ChannelId == "108", 4000), "newer ReadChannel applied");
+                    slowRead(Dict("id", "101", "name", "Room 101", "guild_id", "10"));
+                    Thread.Sleep(150);
+                    Eq("108", link.State.ChannelId, "older ReadChannel cannot overwrite newer channel");
+                }
             }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
         }

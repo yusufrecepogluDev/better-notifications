@@ -440,6 +440,7 @@ namespace BetterNotifications
         public string Joining = "";                      // the channel we have asked to join and Discord has not answered about
         public JoinResult Join;
         public DiscordGuild[] Guilds = new DiscordGuild[0];
+        public bool LoadingGuilds;
         public DiscordStatus Status;
         public bool InVoice, Muted, Deafened, Streaming;
         public bool ShareKnown;                 // Discord accepted the request to tell us about sharing; without that we do not know whether a stream runs
@@ -469,8 +470,9 @@ namespace BetterNotifications
         readonly object gate = new object();
         DiscordState state = new DiscordState();
         string clientId = "";
-        int generation, sharePid;
+        int generation, sharePid, joinSeq, channelSeq, guildsSeq, channelLoadSeq;
         readonly Dictionary<string, DiscordChannel[]> channels = new Dictionary<string, DiscordChannel[]>();      // of this connection only
+        readonly Dictionary<string, int> channelLoads = new Dictionary<string, int>();
         volatile bool signInAsked, secretSaved;
         TaskCompletionSource<bool> wake = new TaskCompletionSource<bool>();
         DiscordPipe pipe;
@@ -537,15 +539,14 @@ namespace BetterNotifications
 
         void Stop()
         {
-            lock (gate) generation++;
+            lock (gate) { generation++; joinSeq++; channelSeq++; guildsSeq++; channelLoadSeq++; channels.Clear(); channelLoads.Clear(); }
             var old = cancel; cancel = new CancellationTokenSource();
             old.Cancel();                       // ends the waits of a connection that is no longer wanted
             var p = pipe; pipe = null;
             if (p != null) p.Dispose();
             var w = wake; wake = new TaskCompletionSource<bool>(); w.TrySetResult(true);
             signInAsked = false; sharePid = 0;
-            lock (gate) channels.Clear();
-            Set(-1, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Guilds = new DiscordGuild[0]; });
+            Set(-1, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = s.LoadingGuilds = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Guilds = new DiscordGuild[0]; });
         }
 
         public void Dispose() { Changed = null; Stop(); old_dispose(); }
@@ -618,11 +619,11 @@ namespace BetterNotifications
                 if (DiscordPipe.LastRefusal.Length > 0) Set(gen, s => s.Status = DiscordStatus.Denied);
                 return false;
             }
-            if (gen != generation) { p.Dispose(); return false; }
+            lock (gate) { if (gen != generation) { p.Dispose(); return false; } joinSeq++; channelSeq++; guildsSeq++; channelLoadSeq++; }
             pipe = p;
             using (ct.Register(() => closed.TrySetResult(true)))
             {
-                Set(gen, s => s.Status = DiscordStatus.Connecting);
+                Set(gen, s => { s.Status = DiscordStatus.Connecting; s.Joining = ""; s.Join = JoinResult.None; s.LoadingGuilds = false; });
                 try
                 {
                     if (!await SignInWith(p, gen, closed, ct).ConfigureAwait(false) || gen != generation) return false;
@@ -636,8 +637,8 @@ namespace BetterNotifications
                 {
                     p.Dispose();
                     if (ReferenceEquals(pipe, p)) pipe = null;
-                    lock (gate) { if (gen == generation) channels.Clear(); }
-                    Set(gen, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Guilds = new DiscordGuild[0]; });
+                    lock (gate) { if (gen == generation) { channels.Clear(); channelLoads.Clear(); joinSeq++; channelSeq++; guildsSeq++; channelLoadSeq++; } }
+                    Set(gen, s => { s.InVoice = s.Muted = s.Deafened = s.Streaming = s.ShareKnown = s.LoadingGuilds = false; s.Channel = s.StreamName = s.ChannelId = s.GuildId = s.Joining = ""; s.StreamPid = 0; s.Join = JoinResult.None; s.Guilds = new DiscordGuild[0]; });
                 }
             }
         }
@@ -731,7 +732,7 @@ namespace BetterNotifications
             Set(gen, s => s.ShareKnown = share);
             var vs = await p.Call("GET_VOICE_SETTINGS", null).ConfigureAwait(false);
             if (vs.Ok) ReadVoice(gen, vs.Data);
-            await ReadChannel(p, gen).ConfigureAwait(false);
+            await ReadChannel(p, gen, 0).ConfigureAwait(false);
         }
 
         void ReadVoice(int gen, object data)
@@ -741,17 +742,31 @@ namespace BetterNotifications
             Set(gen, s => { s.Muted = mute; s.Deafened = deaf; });
         }
 
-        async Task ReadChannel(DiscordPipe p, int gen)
+        async Task ReadChannel(DiscordPipe p, int gen, int forJoin)
+        {
+            int seq;
+            lock (gate) { if (gen != generation) return; seq = ++channelSeq; }
+            await ReadChannel(p, gen, seq, forJoin).ConfigureAwait(false);
+        }
+
+        async Task ReadChannel(DiscordPipe p, int gen, int seq, int forJoin)
         {
             var c = await p.Call("GET_SELECTED_VOICE_CHANNEL", null).ConfigureAwait(false);
             if (!c.Ok) return;
             string name = c.Data == null ? null : (Json.Str(c.Data, "name") ?? ""), id = Json.Str(c.Data, "id") ?? "", guild = Json.Str(c.Data, "guild_id") ?? "";
-            Set(gen, s =>
+            bool changed = false;
+            lock (gate)
             {
-                s.InVoice = name != null; s.Channel = name ?? ""; s.ChannelId = name != null ? id : ""; s.GuildId = name != null ? guild : "";
-                s.Joining = ""; s.Join = JoinResult.None;
-                if (name == null) { s.Streaming = false; s.StreamName = ""; s.StreamPid = 0; }
-            });
+                if (gen != generation || seq != channelSeq) return;
+                if (forJoin > 0 && forJoin != joinSeq) return;
+                if (forJoin == 0 && name == null && state.Joining.Length > 0) return;
+                state.InVoice = name != null; state.Channel = name ?? ""; state.ChannelId = name != null ? id : ""; state.GuildId = name != null ? guild : "";
+                if (forJoin > 0 || (name != null && state.Joining == id)) state.Joining = "";
+                state.Join = JoinResult.None;
+                if (name == null) { state.Streaming = false; state.StreamName = ""; state.StreamPid = 0; }
+                changed = true;
+            }
+            if (changed) post(delegate { var h = Changed; if (h != null) h(); });
         }
 
         void OnEvent(int gen, string evt, object data)
@@ -760,10 +775,38 @@ namespace BetterNotifications
             {
                 case "VOICE_SETTINGS_UPDATE": ReadVoice(gen, data); break;
                 case "VOICE_CHANNEL_SELECT":
+                {
                     var p = pipe;
-                    if (Json.Str(data, "channel_id") == null) Set(gen, s => { s.InVoice = false; s.Channel = s.ChannelId = s.GuildId = ""; s.Joining = ""; s.Streaming = false; s.StreamName = ""; s.StreamPid = 0; });
-                    else if (p != null) Task.Run(() => ReadChannel(p, gen));
+                    if (Json.Str(data, "channel_id") == null)
+                    {
+                        bool changed = false;
+                        lock (gate)
+                        {
+                            if (gen != generation) break;
+                            channelSeq++;
+                            if (state.Joining.Length == 0)
+                            {
+                                state.InVoice = false; state.Channel = state.ChannelId = state.GuildId = ""; state.Join = JoinResult.None; state.Streaming = false; state.StreamName = ""; state.StreamPid = 0;
+                                changed = true;
+                            }
+                        }
+                        if (changed) post(delegate { var h = Changed; if (h != null) h(); });
+                    }
+                    else if (p != null)
+                    {
+                        int seq;
+                        bool cleared = false;
+                        lock (gate)
+                        {
+                            if (gen != generation) break;
+                            seq = ++channelSeq;
+                            if (state.Join != JoinResult.None) { state.Join = JoinResult.None; cleared = true; }
+                        }
+                        if (cleared) post(delegate { var h = Changed; if (h != null) h(); });
+                        Task.Run(() => ReadChannel(p, gen, seq, 0));
+                    }
                     break;
+                }
                 case "SCREENSHARE_STATE_UPDATE":
                     bool on = Json.Flag(data, false, "active");
                     int pid = Json.Int(data, 0, "pid");
@@ -823,48 +866,107 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ voice channels
 
+        /// <summary>Clears the line of a failed join so the real state shows again.</summary>
+        public void ClearJoin()
+        {
+            bool clear;
+            lock (gate) { clear = state.Join != JoinResult.None; state.Join = JoinResult.None; }
+            if (clear) post(delegate { var h = Changed; if (h != null) h(); });
+        }
+
         public DiscordChannel[] ChannelsOf(string guild) { lock (gate) { DiscordChannel[] c; return channels.TryGetValue(guild, out c) ? c : null; } }
 
         /// <summary>Read again every time the list is opened; one request, not one per server.</summary>
         public void LoadGuilds()
         {
-            var p = pipe; int gen = generation;
-            if (p == null || state.Status != DiscordStatus.Ready) return;
+            var p = pipe; int gen, seq;
+            lock (gate)
+            {
+                if (p == null || state.Status != DiscordStatus.Ready) return;
+                gen = generation;
+                seq = ++guildsSeq;
+                state.Join = JoinResult.None;
+                state.LoadingGuilds = true;
+            }
+            post(delegate { var h = Changed; if (h != null) h(); });
             Task.Run(async () =>
             {
                 try
                 {
                     var r = await p.Call("GET_GUILDS", null).ConfigureAwait(false);
-                    if (!r.Ok) { Log.Write("Servers could not be read: " + r.Code); if (Classify(r.Code) == JoinResult.NeedScope) Set(gen, s => s.Join = JoinResult.NeedScope); return; }
+                    if (!r.Ok)
+                    {
+                        Log.Write("Servers could not be read: " + r.Code);
+                        bool need = Classify(r.Code) == JoinResult.NeedScope, applied = false;
+                        lock (gate)
+                        {
+                            if (gen == generation && guildsSeq == seq) { state.LoadingGuilds = false; if (need) state.Join = JoinResult.NeedScope; applied = true; }
+                        }
+                        if (applied) post(delegate { var h = Changed; if (h != null) h(); });
+                        return;
+                    }
                     var list = new List<DiscordGuild>();
                     foreach (var o in Json.List(r.Data, "guilds")) { string id = Json.Str(o, "id"); if (!string.IsNullOrEmpty(id)) list.Add(new DiscordGuild { Id = id, Name = Json.Str(o, "name") ?? "" }); }
-                    Set(gen, s => s.Guilds = list.ToArray());
+                    var arr = list.ToArray();
+                    bool done = false;
+                    lock (gate) { if (gen == generation && guildsSeq == seq) { state.Guilds = arr; state.LoadingGuilds = false; done = true; } }
+                    if (done) post(delegate { var h = Changed; if (h != null) h(); });
                 }
-                catch (Exception ex) { Log.Write("Servers could not be read: " + ex.GetType().Name); }
+                catch (Exception ex)
+                {
+                    Log.Write("Servers could not be read: " + ex.GetType().Name);
+                    bool done = false;
+                    lock (gate) { if (gen == generation && guildsSeq == seq) { state.LoadingGuilds = false; done = true; } }
+                    if (done) post(delegate { var h = Changed; if (h != null) h(); });
+                }
             });
         }
 
         /// <summary>The voice and stage channels of one server, asked for only when that server is opened.</summary>
         public void LoadChannels(string guild)
         {
-            var p = pipe; int gen = generation;
-            if (p == null || state.Status != DiscordStatus.Ready || string.IsNullOrEmpty(guild)) return;
+            var p = pipe; int gen, seq;
+            lock (gate)
+            {
+                if (p == null || state.Status != DiscordStatus.Ready || string.IsNullOrEmpty(guild)) return;
+                gen = generation;
+                seq = ++channelLoadSeq;
+                channelLoads[guild] = seq;
+                DiscordChannel[] cur;
+                if (channels.TryGetValue(guild, out cur) && cur.Length == 0) channels.Remove(guild);
+            }
             Task.Run(async () =>
             {
                 try
                 {
                     var r = await p.Call("GET_CHANNELS", new Dictionary<string, object> { { "guild_id", guild } }).ConfigureAwait(false);
-                    if (!r.Ok) { Log.Write("Channels could not be read: " + r.Code); return; }
                     var list = new List<DiscordChannel>();
-                    foreach (var o in Json.List(r.Data, "channels"))
+                    if (!r.Ok) Log.Write("Channels could not be read: " + r.Code);
+                    else
+                        foreach (var o in Json.List(r.Data, "channels"))
+                        {
+                            var c = new DiscordChannel { Guild = guild, Id = Json.Str(o, "id") ?? "", Name = Json.Str(o, "name") ?? "", Type = Json.Int(o, -1, "type") };
+                            if (c.Id.Length > 0 && c.IsVoice) list.Add(c);
+                        }
+                    bool applied = false;
+                    lock (gate)
                     {
-                        var c = new DiscordChannel { Guild = guild, Id = Json.Str(o, "id") ?? "", Name = Json.Str(o, "name") ?? "", Type = Json.Int(o, -1, "type") };
-                        if (c.Id.Length > 0 && c.IsVoice) list.Add(c);
+                        int latest;
+                        if (gen == generation && channelLoads.TryGetValue(guild, out latest) && latest == seq) { channels[guild] = list.ToArray(); applied = true; }
                     }
-                    lock (gate) { if (gen == generation) channels[guild] = list.ToArray(); }
-                    Set(gen, s => { });
+                    if (applied) post(delegate { var h = Changed; if (h != null) h(); });
                 }
-                catch (Exception ex) { Log.Write("Channels could not be read: " + ex.GetType().Name); }
+                catch (Exception ex)
+                {
+                    Log.Write("Channels could not be read: " + ex.GetType().Name);
+                    bool applied = false;
+                    lock (gate)
+                    {
+                        int latest;
+                        if (gen == generation && channelLoads.TryGetValue(guild, out latest) && latest == seq) { channels[guild] = new DiscordChannel[0]; applied = true; }
+                    }
+                    if (applied) post(delegate { var h = Changed; if (h != null) h(); });
+                }
             });
         }
 
@@ -878,10 +980,18 @@ namespace BetterNotifications
         /// <summary>Only ever called for a click. If we are in another channel, the click is the approval to be moved, so it is forced.</summary>
         public void Join(string channelId)
         {
-            var p = pipe; int gen = generation;
-            if (p == null || state.Status != DiscordStatus.Ready || string.IsNullOrEmpty(channelId)) return;
-            bool force = state.InVoice && state.ChannelId != channelId;
-            Set(gen, s => { s.Joining = channelId; s.Join = JoinResult.None; });
+            var p = pipe; int gen, seq;
+            bool force;
+            lock (gate)
+            {
+                if (p == null || state.Status != DiscordStatus.Ready || string.IsNullOrEmpty(channelId)) return;
+                gen = generation;
+                seq = ++joinSeq;
+                force = state.InVoice && state.ChannelId != channelId;
+                state.Joining = channelId;
+                state.Join = JoinResult.None;
+            }
+            post(delegate { var h = Changed; if (h != null) h(); });
             var args = new Dictionary<string, object> { { "channel_id", channelId }, { "timeout", 15 } };
             if (force) args["force"] = true;
             Task.Run(async () =>
@@ -889,23 +999,59 @@ namespace BetterNotifications
                 try
                 {
                     var r = await p.Call("SELECT_VOICE_CHANNEL", args, null, 20000).ConfigureAwait(false);
-                    if (r.Ok) { await ReadChannel(p, gen).ConfigureAwait(false); Set(gen, s => s.Joining = ""); }
-                    else { Log.Write("Joining a channel failed: " + r.Code); var res = Classify(r.Code); Set(gen, s => { s.Joining = ""; s.Join = res; }); }
+                    bool current;
+                    lock (gate) current = gen == generation && seq == joinSeq;
+                    if (!current) return;
+                    if (r.Ok)
+                    {
+                        await ReadChannel(p, gen, seq).ConfigureAwait(false);
+                        ClearJoining(gen, seq);
+                    }
+                    else
+                    {
+                        Log.Write("Joining a channel failed: " + r.Code);
+                        var res = Classify(r.Code);
+                        bool applied = false;
+                        lock (gate)
+                        {
+                            if (gen == generation && seq == joinSeq) { state.Joining = ""; state.Join = res; applied = true; }
+                        }
+                        if (applied) post(delegate { var h = Changed; if (h != null) h(); });
+                    }
                 }
-                catch (Exception ex) { Log.Write("Joining a channel failed: " + ex.GetType().Name); Set(gen, s => s.Joining = ""); }
+                catch (Exception ex)
+                {
+                    Log.Write("Joining a channel failed: " + ex.GetType().Name);
+                    ClearJoining(gen, seq);
+                }
             });
+        }
+
+        void ClearJoining(int gen, int seq)
+        {
+            bool cleared = false;
+            lock (gate) { if (gen == generation && seq == joinSeq && state.Joining.Length > 0) { state.Joining = ""; cleared = true; } }
+            if (cleared) post(delegate { var h = Changed; if (h != null) h(); });
         }
 
         public void Leave()
         {
-            var p = pipe; int gen = generation;
-            if (p == null || state.Status != DiscordStatus.Ready) return;
+            var p = pipe; int gen;
+            lock (gate)
+            {
+                if (p == null || state.Status != DiscordStatus.Ready) return;
+                gen = generation;
+                joinSeq++;
+                state.Joining = "";
+                state.Join = JoinResult.None;
+            }
+            post(delegate { var h = Changed; if (h != null) h(); });
             Task.Run(async () =>
             {
                 try
                 {
                     var r = await p.Call("SELECT_VOICE_CHANNEL", new Dictionary<string, object> { { "channel_id", null } }).ConfigureAwait(false);
-                    if (r.Ok) await ReadChannel(p, gen).ConfigureAwait(false); else Log.Write("Leaving the channel failed: " + r.Code);
+                    if (r.Ok) await ReadChannel(p, gen, 0).ConfigureAwait(false); else Log.Write("Leaving the channel failed: " + r.Code);
                 }
                 catch (Exception ex) { Log.Write("Leaving the channel failed: " + ex.GetType().Name); }
             });

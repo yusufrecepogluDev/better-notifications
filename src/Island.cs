@@ -145,7 +145,7 @@ namespace BetterNotifications
         WinEventProc foregroundProc;
         MouseProc mouseProc;
 
-        /// <summary>One line of the list of voice channels: F favourite, R recent, G server, C channel, B back to the servers.</summary>
+        /// <summary>One line of the list of voice channels: F favourite, R recent, G server, C channel, B back to the servers, I status line.</summary>
         sealed class ChanRow { public char Kind; public string Text = "", Guild = "", Id = ""; public bool Star; }
 
         /// <summary>The island wants the settings window, on the page of this name.</summary>
@@ -584,7 +584,7 @@ namespace BetterNotifications
             using (var p = Round(r, radius)) using (var br = new SolidBrush(Color.FromArgb(alpha, 255, 255, 255))) g.FillPath(br, p);
         }
 
-        string DiscordLine()
+        internal string DiscordLine()
         {
             switch (ds.Status)
             {
@@ -640,12 +640,33 @@ namespace BetterNotifications
                 foreach (var c in memory.Channels) r.Add(new ChanRow { Kind = 'F', Text = c.Name, Guild = c.Guild, Id = c.Id, Star = true });
                 foreach (var c in memory.Recent) if (!memory.IsFavourite(c.Id)) r.Add(new ChanRow { Kind = 'R', Text = c.Name, Guild = c.Guild, Id = c.Id });
                 foreach (var g in ds.Guilds) r.Add(new ChanRow { Kind = 'G', Text = g.Name, Guild = g.Id });
+                if (ds.Guilds.Length == 0 && ds.LoadingGuilds && r.Count > 0) r.Add(new ChanRow { Kind = 'I', Text = Lang.T("island.d.loading") });
                 return r;
             }
             r.Add(new ChanRow { Kind = 'B', Text = GuildName(guildView) });
             var list = ChannelsFor(guildView);
-            if (list != null) foreach (var c in list) r.Add(new ChanRow { Kind = 'C', Text = c.Name, Guild = c.Guild, Id = c.Id, Star = memory.IsFavourite(c.Id) });
+            if (list == null) r.Add(new ChanRow { Kind = 'I', Text = Lang.T("island.d.loading") });
+            else if (list.Length == 0) r.Add(new ChanRow { Kind = 'I', Text = Lang.T("island.d.nochannels") });
+            else foreach (var c in list) r.Add(new ChanRow { Kind = 'C', Text = c.Name, Guild = c.Guild, Id = c.Id, Star = memory.IsFavourite(c.Id) });
             return r;
+        }
+
+        internal string EmptyLine()
+        {
+            return menu == IslandMenu.Channels ? Lang.T(ds.LoadingGuilds ? "island.d.loading" : "island.d.nochannels")
+                : menu == IslandMenu.Windows ? Lang.T("island.d.nowindows")
+                : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs")
+                : Lang.T("island.d.nosounds");
+        }
+
+        void BuildLayout()
+        {
+            rows = menu == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
+            layout = IslandLayout.Expanded(View(), k);
+            if (menu == IslandMenu.Channels)
+                foreach (var it in layout.Items)
+                    if ((it.Kind == Kind.ChannelRow || it.Kind == Kind.ChannelStar) && it.Index < rows.Count && rows[it.Index].Kind == 'I')
+                        it.Enabled = false;
         }
 
         IslandView View()
@@ -666,8 +687,7 @@ namespace BetterNotifications
         /// <summary>Works out the opened island again and moves to its size.</summary>
         void Rebuild()
         {
-            rows = menu == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
-            layout = IslandLayout.Expanded(View(), k);
+            BuildLayout();
             hot = null;
             if (expanded) { Retarget(); Kick(); }
         }
@@ -718,6 +738,7 @@ namespace BetterNotifications
                     {
                         if (it.Index >= rows.Count) break;
                         var cr = rows[it.Index];
+                        if (cr.Kind == 'I') { Label(g, cr.Text, new Rectangle(r.X + S(2), r.Y, r.Width - S(6), r.Height), 12, false, 150, false); break; }
                         bool here = cr.Id.Length > 0 && cr.Id == ds.ChannelId;
                         if (lit) Plate(g, r, 28, round); else if (here) Plate(g, r, 18, round);
                         Label(g, cr.Text, new Rectangle(r.X + S(2), r.Y, r.Width - (cr.Kind == 'G' ? S(24) : S(6)), r.Height), 12, cr.Kind == 'B', cr.Id.Length > 0 && cr.Id == ds.Joining ? 120 : 230, false);
@@ -823,7 +844,7 @@ namespace BetterNotifications
                         }
                         break;
                     }
-                    case Kind.Empty: Label(g, menu == IslandMenu.Channels ? Lang.T(guildView.Length > 0 && ChannelsFor(guildView) == null ? "island.d.loading" : "island.d.nochannels") : menu == IslandMenu.Windows ? Lang.T("island.d.nowindows") : menu == IslandMenu.Sounds && ds.Sounds.Length > 0 ? Lang.T("island.d.nofavs") : Lang.T("island.d.nosounds"), r, 12, false, 150, false); break;
+                    case Kind.Empty: Label(g, EmptyLine(), r, 12, false, 150, false); break;
                 }
             }
         }
@@ -914,11 +935,13 @@ namespace BetterNotifications
             if (page == IslandPage.Media) volTimer.Start();
         }
 
-        void Collapse()
+        internal void Collapse()
         {
             if (!expanded) return;
             expanded = false; hover = false;
             menu = IslandMenu.None;
+            Discord.ClearJoin();
+            ds.Join = JoinResult.None;
             closeTimer.Stop(); volTimer.Stop();
             fadeFrom = expA; fadeStart = DateTime.Now;
             dragging = Kind.Empty; Capture = false;
@@ -1182,7 +1205,7 @@ namespace BetterNotifications
                 case Kind.Leave: Discord.Leave(); break;
                 case Kind.Channels: case Kind.Join:
                     if (menu == IslandMenu.Channels) menu = IslandMenu.None;
-                    else { menu = IslandMenu.Channels; guildView = ""; scroll = 0; Discord.LoadGuilds(); }       // read again every time it is opened
+                    else { menu = IslandMenu.Channels; guildView = ""; scroll = 0; Discord.LoadGuilds(); ds = Discord.State; }       // read again every time it is opened
                     confirm = -1;
                     Rebuild();
                     break;
@@ -1190,10 +1213,11 @@ namespace BetterNotifications
                 {
                     if (it.Index >= rows.Count) break;
                     var cr = rows[it.Index];
+                    if (cr.Kind == 'I') break;
                     if (cr.Kind == 'G') { guildView = cr.Guild; scroll = 0; Discord.LoadChannels(cr.Guild); Rebuild(); }
                     else if (cr.Kind == 'B') { guildView = ""; scroll = 0; Rebuild(); }
                     else if (it.Kind == Kind.ChannelStar) { memory.ToggleChannel(new IslandMemory.ChannelRef { Guild = cr.Guild, Id = cr.Id, Name = cr.Text }); SaveMemory(); Rebuild(); }
-                    else { Discord.Join(cr.Id); menu = IslandMenu.None; Rebuild(); }       // only a click joins; if we are elsewhere, the click moves us
+                    else { Discord.Join(cr.Id); ds = Discord.State; menu = IslandMenu.None; Rebuild(); }       // only a click joins; if we are elsewhere, the click moves us
                     break;
                 }
                 case Kind.Setup: if (OpenSettings != null) OpenSettings("island"); Collapse(); break;
@@ -1271,8 +1295,7 @@ namespace BetterNotifications
             seekPending = false; dragging = Kind.Empty;
             media.Fake(info);
             windows = fake ?? new List<ShareWindow>();
-            rows = m == IslandMenu.Channels ? ChannelRows() : new List<ChanRow>();
-            layout = IslandLayout.Expanded(View(), k);
+            BuildLayout();
             cur = open ? layout.Size : IslandLayout.RestSize(cfg.Island, Playing, k, hovered);
             expA = open ? 1 : 0;
             return Compose((int)cur.Width, (int)cur.Height);
@@ -1283,5 +1306,7 @@ namespace BetterNotifications
 
         /// <summary>The place of every item on the opened island, for tests.</summary>
         public Layout CurrentLayout { get { return layout; } }
+
+        internal string[] ChannelRowLines { get { return rows.Select(r => r.Kind + ":" + r.Text).ToArray(); } }
     }
 }
