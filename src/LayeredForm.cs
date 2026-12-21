@@ -23,7 +23,7 @@ namespace BetterNotifications
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
             Text = "Better Notifications overlay";
-            topmost.Tick += delegate { BringTop(); };
+            topmost.Tick += delegate { BringTop(); StillShown(); };
         }
 
         protected override bool ShowWithoutActivation { get { return true; } }
@@ -89,6 +89,9 @@ namespace BetterNotifications
             topmost.Stop();
             if (IsHandleCreated) Native.ShowWindow(Handle, Native.SW_HIDE);
         }
+
+        /// <summary>Runs now and then while the window is on screen.</summary>
+        protected virtual void StillShown() { }
 
         void BringTop()
         {

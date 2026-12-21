@@ -125,7 +125,7 @@ namespace BetterNotifications
             {
                 using (var dib = new Dib(W, H))
                 {
-                    var props = new RenderTargetProps { Type = 0, Pixel = new PixelFormat2 { Format = 87, AlphaMode = 1 }, DpiX = 96, DpiY = 96 };
+                    var props = new RenderTargetProps { Type = 1 /* software: the default loads the whole graphics driver into this process */, Pixel = new PixelFormat2 { Format = 87, AlphaMode = 1 }, DpiX = 96, DpiY = 96 };
                     if (d2d.CreateDCRenderTarget(ref props, out rt) < 0) return null;
                     var r = new RECT { L = 0, T = 0, R = W, B = H };
                     if (rt.BindDC(dib.Dc, ref r) < 0) return null;

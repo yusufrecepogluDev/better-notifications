@@ -4,6 +4,7 @@ using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Drawing.Text;
 using System.Globalization;
+using System.Windows.Forms;
 
 namespace BetterNotifications
 {
@@ -22,6 +23,30 @@ namespace BetterNotifications
 
         public bool OnScreen { get; private set; }
 
+        /// <summary>The badge was clicked.</summary>
+        public event Action Clicked;
+
+        /// <summary>Whether clicks may open anything at all, as the user chose for the card.</summary>
+        public bool MayClick;
+
+        public BadgeForm() { Cursor = Cursors.Hand; }
+
+        /// <summary>A click meant for a game must reach it: over a fullscreen window the badge takes clicks only while the cursor is visible.</summary>
+        public static bool TakesClicks(bool allowed, bool fullscreen, bool cursorVisible) { return allowed && (!fullscreen || cursorVisible); }
+
+        protected override void StillShown()
+        {
+            Point at;
+            Clickable = TakesClicks(MayClick, Native.IsFullscreenForeground(), Native.VisibleCursor(out at));
+        }
+
+        protected override void OnMouseClick(MouseEventArgs e)
+        {
+            base.OnMouseClick(e);
+            var h = Clicked;
+            if (e.Button == MouseButtons.Left && OnScreen && h != null) h();
+        }
+
         /// <summary>Sets whether screen capture leaves the badge out.</summary>
         /// <returns>true if it is hidden from capture</returns>
         public bool Prepare(bool hide)
@@ -36,7 +61,7 @@ namespace BetterNotifications
         public void HideNow()
         {
             alpha = 0;
-            if (OnScreen) HideWindow();
+            if (OnScreen) { Clickable = false; HideWindow(); }
             OnScreen = false;
         }
 
@@ -62,7 +87,7 @@ namespace BetterNotifications
                 Present(image, x, y, (byte)(235 * alpha));
                 lastX = x; lastY = y; dirty = false;
             }
-            if (!OnScreen) { OnScreen = true; ShowNoActivate(); }
+            if (!OnScreen) { OnScreen = true; ShowNoActivate(); StillShown(); }
             return n <= 0 || alpha < 1;
         }
 

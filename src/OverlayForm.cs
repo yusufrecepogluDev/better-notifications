@@ -80,6 +80,9 @@ namespace BetterNotifications
         /// <summary>The card was clicked. It is already on its way out.</summary>
         public event Action<Toast> Clicked;
 
+        /// <summary>The unread badge was clicked.</summary>
+        public event Action BadgeClicked { add { badge.Clicked += value; } remove { badge.Clicked -= value; } }
+
         readonly BadgeForm badge = new BadgeForm();
         string badgeName = "";
         int pending;
@@ -383,6 +386,7 @@ namespace BetterNotifications
             if (n <= 0 && !badge.OnScreen) return false;
             if (screen.Width == 0) PickScreen();
             int y = BadgeTop(screen.Top + S(24), mode != Mode.Hidden && cfg.Position == CardPosition.TopRight, cardBottom, S(10));
+            badge.MayClick = baseCfg.ClickOpens;
             bool names = NameAllowed(baseCfg, badge.Prepare(baseCfg.HideFromCapture)) && badgeName.Length > 0;
             return badge.Step(n, names ? badgeName : null, scale, screen.Right - S(24), y) || (pending <= 0 && n > 0);
         }
@@ -627,13 +631,14 @@ namespace BetterNotifications
 
         static Bitmap GrabScreen(Rectangle r)
         {
+            Bitmap bmp = null;
             try
             {
-                var bmp = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
+                bmp = new Bitmap(r.Width, r.Height, PixelFormat.Format32bppRgb);
                 using (var g = Graphics.FromImage(bmp)) g.CopyFromScreen(r.X, r.Y, 0, 0, r.Size);
                 return bmp;
             }
-            catch { return null; }
+            catch { if (bmp != null) bmp.Dispose(); return null; }       // locked screen
         }
 
         // ------------------------------------------------------------------ output

@@ -107,9 +107,10 @@ namespace BetterNotifications
         /// <summary>The app's Start menu name, or null if Windows does not know the app.</summary>
         public static string NameOf(string id)
         {
+            object o = null;
             try
             {
-                var it = Item(id) as IShellItem;
+                var it = (o = Item(id)) as IShellItem;
                 IntPtr p;
                 if (it == null || it.GetDisplayName(0, out p) != 0) return null;
                 string s = Marshal.PtrToStringUni(p);
@@ -117,6 +118,7 @@ namespace BetterNotifications
                 return string.IsNullOrEmpty(s) ? null : s;
             }
             catch { return null; }
+            finally { if (o != null) Marshal.ReleaseComObject(o); }
         }
 
         static readonly Dictionary<string, Bitmap> icons = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
@@ -126,9 +128,10 @@ namespace BetterNotifications
         {
             Bitmap b;
             if (icons.TryGetValue(id, out b)) return b;
+            object o = null;
             try
             {
-                var f = Item(id) as IShellItemImageFactory;
+                var f = (o = Item(id)) as IShellItemImageFactory;
                 IntPtr h;
                 if (f != null && f.GetImage(new Native.SIZE(64, 64), 4 /* icon only */, out h) == 0)
                 {
@@ -136,6 +139,7 @@ namespace BetterNotifications
                 }
             }
             catch { b = null; }
+            finally { if (o != null) Marshal.ReleaseComObject(o); }
             icons[id] = b = b ?? RegisteredIcon(id);
             return b;
         }
