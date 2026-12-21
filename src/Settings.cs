@@ -12,6 +12,7 @@ namespace BetterNotifications
     enum CardStyle { Glass, Solid }
     enum AlertLevel { Full, CardAndSound, CardOnly }
     enum SoundKind { Off, Bell, Drop, Knock, Custom }
+    enum IslandMode { Off, Notch, Compact, Title }
 
     /// <summary>What to do with one app's notifications.</summary>
     class AppRule
@@ -60,6 +61,9 @@ namespace BetterNotifications
         public int Volume = 70;          // percent
         public string SoundFile = "";
         public List<string> Vip = new List<string>();
+        public IslandMode Island = IslandMode.Notch;     // the small bar at the top centre, see IslandForm
+        public bool IslandMedia = true, IslandDiscord = true;
+        public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
         public static string Dir
@@ -153,6 +157,10 @@ namespace BetterNotifications
                 case "volume": Volume = Int(v, Volume, 0, 100); break;
                 case "soundfile": SoundFile = v; break;
                 case "important": Vip = SplitNames(v); break;
+                case "island": Island = Enum_(v, Island); break;
+                case "islandmedia": IslandMedia = Bool(v, IslandMedia); break;
+                case "islanddiscord": IslandDiscord = Bool(v, IslandDiscord); break;
+                case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
             }
         }
 
@@ -193,6 +201,10 @@ namespace BetterNotifications
             sb.AppendLine("Volume=" + Volume);
             sb.AppendLine("SoundFile=" + SoundFile);
             sb.AppendLine("Important=" + string.Join(", ", Vip));
+            sb.AppendLine("Island=" + Island);
+            sb.AppendLine("IslandMedia=" + B(IslandMedia));
+            sb.AppendLine("IslandDiscord=" + B(IslandDiscord));
+            sb.AppendLine("DiscordId=" + DiscordId);
             foreach (var a in Apps.Values)
             {
                 sb.AppendLine();

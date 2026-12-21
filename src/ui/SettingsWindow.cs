@@ -28,6 +28,11 @@ namespace BetterNotifications.Ui
         event Action StatusChanged;
         event Action AppsChanged;
         event Action SoundFailed;      // the user's sound file could not be played
+        DiscordStatus Discord { get; }
+        bool DiscordSecret { get; }
+        void DiscordConnect(string secret);
+        void DiscordDisconnect();
+        event Action DiscordChanged;
     }
 
     /// <summary>
@@ -36,9 +41,9 @@ namespace BetterNotifications.Ui
     /// </summary>
     class SettingsWindow : Window
     {
-        static readonly string[] Pages = { "apps", "card", "alert", "game", "general", "about" };
-        static readonly string[] Glyphs = { "\uE80A", "\uE8BD", "\uE767", "\uE7FC", "\uE713", "\uE946" };
-        static readonly uint[] Tints = { 0xFF3B30, 0x34C759, 0xFF2D55, 0xFF9500, 0x8E8E93, 0x5856D6 };
+        static readonly string[] Pages = { "apps", "card", "alert", "game", "island", "general", "about" };
+        static readonly string[] Glyphs = { "\uE80A", "\uE8BD", "\uE767", "\uE7FC", "\uE7F6", "\uE713", "\uE946" };
+        static readonly uint[] Tints = { 0xFF3B30, 0x34C759, 0xFF2D55, 0xFF9500, 0x30B0C7, 0x8E8E93, 0x5856D6 };
 
         readonly IApp app;
         Settings S { get { return app.Settings; } }
@@ -76,8 +81,9 @@ namespace BetterNotifications.Ui
             app.StatusChanged += UpdateStatus;
             app.AppsChanged += OnAppsChanged;
             app.SoundFailed += OnFileFailed;
+            app.DiscordChanged += OnDiscordChanged;
             Closing += delegate { Commit(); };
-            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SoundFailed -= OnFileFailed; };
+            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; };
             Build();
         }
 
@@ -276,7 +282,7 @@ namespace BetterNotifications.Ui
             commits.Clear();
             page = p;
             previews.Clear();
-            pauseBox = null; group = null; fileHelp = null;
+            pauseBox = null; group = null; fileHelp = null; linkHelp = secretHelp = null;
             column.Children.Clear();
             header.Child = null;
             switch (p)
@@ -285,6 +291,7 @@ namespace BetterNotifications.Ui
                 case "card": CardPage(); break;
                 case "alert": AlertPage(); break;
                 case "game": GamePage(); break;
+                case "island": IslandSettingsPage(); break;
                 case "general": GeneralPage(); break;
                 default: AboutPage(); break;
             }
@@ -729,6 +736,60 @@ namespace BetterNotifications.Ui
             Switch("game.hide", () => S.HideFromCapture, v => S.HideFromCapture = v);
             Group(null);
             Act("game.windows", Lang.T("open"), () => { TrayApp.Open("ms-settings:notifications"); return null; });
+        }
+
+        void IslandSettingsPage()
+        {
+            Heading(Lang.T("page.island"), null, false, false);
+            Group(null);
+            Choice("island.mode", Options("island.mode", "off", "notch", "compact", "title"), () => (int)S.Island, n => S.Island = (IslandMode)n);
+            Switch("island.media", () => S.IslandMedia, v => S.IslandMedia = v);
+            Switch("island.discord", () => S.IslandDiscord, v => S.IslandDiscord = v);
+
+            Group(Lang.T("island.setup"));
+            var steps = new StackPanel { Margin = new Thickness(14, 12, 14, 6) };
+            for (int i = 1; i <= 4; i++)
+            {
+                var t = Soft(i + ". " + Lang.T("island.step" + i), 12.5);
+                t.Margin = new Thickness(0, 0, 0, 6);
+                steps.Children.Add(t);
+            }
+            AddRow(steps, 14);
+            Act("island.portal", Lang.T("open"), () => { TrayApp.Open("https://discord.com/developers/applications"); return null; });
+
+            string last = S.DiscordId;
+            var box = new TextBox { Text = last, Tag = last, Width = 240, MaxLength = 22, VerticalAlignment = VerticalAlignment.Center };
+            Action commit = () => { string v = box.Text.Trim(); if (v == last) return; box.Tag = last = v; S.DiscordId = v; Changed(); };
+            box.LostKeyboardFocus += delegate { commit(); };
+            box.KeyDown += (s, e) => { if (e.Key == Key.Enter) commit(); else if (e.Key == Key.Escape) { box.Text = last; e.Handled = true; } };
+            commits.Add(commit);
+            AutomationProperties.SetName(box, Lang.T("island.id"));
+            Row(Lang.T("island.id"), Lang.T("island.id.help"), box);
+
+            var secret = new PasswordBox { Width = 240, MaxLength = 200, VerticalAlignment = VerticalAlignment.Center };
+            AutomationProperties.SetName(secret, Lang.T("island.secret"));
+            secretHelp = Row(Lang.T("island.secret"), Lang.T(app.DiscordSecret ? "island.secret.saved" : "island.secret.help"), secret);
+
+            var buttons = new StackPanel { Orientation = Orientation.Horizontal };
+            var connect = new Button { Content = Lang.T("island.connect"), Margin = new Thickness(0, 0, 8, 0) };
+            var disconnect = new Button { Content = Lang.T("island.disconnect") };
+            connect.Click += delegate { Commit(); app.DiscordConnect(secret.Password); secret.Clear(); };
+            disconnect.Click += delegate { app.DiscordDisconnect(); };
+            buttons.Children.Add(connect); buttons.Children.Add(disconnect);
+            linkHelp = Row(Lang.T("island.link"), DiscordText(), buttons);
+        }
+
+        TextBlock linkHelp, secretHelp;
+
+        string DiscordText() { return Lang.T("island.state." + app.Discord.ToString().ToLowerInvariant()); }
+
+        void OnDiscordChanged()
+        {
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (linkHelp != null) linkHelp.Text = DiscordText();
+                if (secretHelp != null) secretHelp.Text = Lang.T(app.DiscordSecret ? "island.secret.saved" : "island.secret.help");
+            }));
         }
 
         void GeneralPage()

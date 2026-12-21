@@ -39,7 +39,7 @@ Write-Host "Built $exe"
 
 if ($Test) {
   $testExe = Join-Path $out 'Tests.exe'
-  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs")
+  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs" + "$root\tests\IslandTests.cs")
   & $testExe "$root\src\lang"
   $code = $LASTEXITCODE
   Remove-Item $testExe

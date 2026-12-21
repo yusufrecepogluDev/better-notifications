@@ -15,6 +15,7 @@ namespace BetterNotifications
 
         readonly NotifyIcon tray = new NotifyIcon();
         readonly OverlayForm overlay;
+        readonly IslandForm island;
         readonly HazeEffect haze = new HazeEffect();
         readonly NotificationWatcher watcher;
         readonly CallWindow calls = new CallWindow();     // WhatsApp's own ring window
@@ -40,6 +41,9 @@ namespace BetterNotifications
             Settings.MigrateAutostart();
             overlay = new OverlayForm(Settings.Clone());
             GC.KeepAlive(overlay.Handle);       // create the window now; it stays hidden
+            island = new IslandForm(Settings.Clone(), OnUi);
+            island.OpenSettings += page => OpenSettings(page);
+            island.Discord.Changed += TellDiscord;
             link = new Link(Got);
             Chime.FileFailed += () => OnUi(() => Tell(Note.SoundFailed, ""));
 
@@ -86,6 +90,7 @@ namespace BetterNotifications
             Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             watcher.Start();
             calls.Start();
+            island.Update(Settings.Clone());
             tray.Visible = true;
             Status();
             Log.Write("Started, version " + Version + ". Hidden from capture: " + overlay.CaptureProtected);
@@ -94,7 +99,7 @@ namespace BetterNotifications
 
         public static string Version { get { return typeof(TrayApp).Assembly.GetName().Version.ToString(3); } }
 
-        public void OpenFromOtherThread() { OnUi(OpenSettings); }
+        public void OpenFromOtherThread() { OnUi(() => OpenSettings()); }
 
         void OnUi(Action a)
         {
@@ -234,6 +239,7 @@ namespace BetterNotifications
             overlay.Update(c);
             calls.HideRing = c.HideCallWindow;
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
+            island.Update(c);
             UpdateBadge();
             watcher.Update(c);
             saveTimer.Stop(); saveTimer.Start();
@@ -256,17 +262,17 @@ namespace BetterNotifications
             Tell(Note.Settings, Settings.Serialize());
         }
 
-        public void OpenSettings()
+        public void OpenSettings(string page = null)
         {
             if (ui != null && !ui.HasExited)
             {
                 Native.AllowSetForegroundWindow(ui.Id);
-                Tell(Note.Show, "");
+                Tell(Note.Show, page ?? "");
                 return;
             }
             if (ui != null) ui.Dispose();
             uiLink = IntPtr.Zero;
-            try { ui = Process.Start(new ProcessStartInfo(Application.ExecutablePath, Ui.SettingsProcess.ArgumentsFor(link)) { UseShellExecute = false }); }
+            try { ui = Process.Start(new ProcessStartInfo(Application.ExecutablePath, Ui.SettingsProcess.ArgumentsFor(link, page)) { UseShellExecute = false }); }
             catch (Exception ex) { ui = null; Log.Write("Settings could not be opened: " + ex.GetType().Name); }
         }
 
@@ -281,6 +287,7 @@ namespace BetterNotifications
                     uiLink = (IntPtr)long.Parse(text);
                     Tell(Note.Settings, Settings.Serialize());
                     TellStatus();
+                    TellDiscord();
                     break;
                 case Note.Change:
                     Settings = Settings.Parse(text);
@@ -291,8 +298,16 @@ namespace BetterNotifications
                 case Note.Test: OnUi(Test); break;
                 case Note.TestSound: OnUi(() => Chime.Play(Settings, false)); break;
                 case Note.Pause: if (paused != (text == "1")) TogglePause(); break;
+                case Note.DiscordConnect:
+                    if (text.Length > 0) island.Discord.SetSecret(text);      // kept encrypted in its own file, never in the settings
+                    island.Discord.SignIn();
+                    TellDiscord();
+                    break;
+                case Note.DiscordDisconnect: island.Discord.SignOut(); TellDiscord(); break;
             }
         }
+
+        void TellDiscord() { Tell(Note.DiscordState, (int)island.Discord.State.Status + " " + (island.Discord.HasSecret ? "1" : "0")); }
 
         void TellStatus() { Tell(Note.Status, (paused ? "1 " : "0 ") + (int)watcher.State + " " + pending); }
 
@@ -373,6 +388,7 @@ namespace BetterNotifications
             calls.Dispose();        // puts WhatsApp's window back if it is hidden
             tray.Visible = false;
             tray.Dispose();
+            island.Dispose();
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();

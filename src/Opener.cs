@@ -232,6 +232,20 @@ namespace BetterNotifications
             [PreserveSig] int ActivateApplication([MarshalAs(UnmanagedType.LPWStr)] string appId, [MarshalAs(UnmanagedType.LPWStr)] string args, int options, out uint pid);
         }
 
+        /// <summary>Starts an app by its AppUserModelID, or brings it forward if it runs. Only for apps Windows knows. <paramref name="done"/> is called on a worker thread.</summary>
+        public static void StartApp(string appId, Action<bool> done)
+        {
+            AllowSetForegroundWindow(-1);       // the click was ours, so we may pass the right on
+            var th = new Thread(() =>
+            {
+                bool ok = false;
+                try { ok = App(appId) != null; } catch (Exception ex) { Log.Write("App could not be started: " + ex.GetType().Name); }
+                if (done != null) done(ok);
+            }) { IsBackground = true, Name = "Opener" };
+            th.SetApartmentState(ApartmentState.STA);
+            th.Start();
+        }
+
         static string App(string appId)
         {
             if (appId.IndexOf('!') > 0)
