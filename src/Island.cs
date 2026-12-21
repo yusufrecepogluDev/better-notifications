@@ -131,6 +131,10 @@ namespace BetterNotifications
         readonly Dictionary<string, Bitmap> windowIcons = new Dictionary<string, Bitmap>();
         Item hot, pressed;
         Kind dragging = Kind.Empty;         // the slider being dragged
+        // The island can be pushed sideways when it is in the way. Only for this run: it starts in the middle again.
+        int shift;                          // pixels from the centre of the screen
+        bool moving, moved;                 // the left button is down on the island itself; it has gone far enough to be a move
+        int moveFromX, moveFromShift;
         TimeSpan seekDrag, seekTarget, seekBasePos;
         DateTime seekBaseAt, seekSentAt;
         string seekBaseKey = "", seekDragKey = "";
@@ -176,7 +180,7 @@ namespace BetterNotifications
             Discord = new DiscordLink(post, vaultPath, "discord-ipc-");
             Discord.Changed += OnDiscord;
             anim.Tick += delegate { Frame(); };
-            closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty) Collapse(); };
+            closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty && !moving) Collapse(); };
             volTimer.Tick += delegate
             {
                 if (dragging != Kind.Empty) return;
@@ -308,6 +312,7 @@ namespace BetterNotifications
         void HideIsland()
         {
             if (expanded) Collapse();
+            moving = moved = false;
             shown = false;
             anim.Stop(); closeTimer.Stop(); volTimer.Stop();
             reservedBottom = 0;
@@ -322,6 +327,7 @@ namespace BetterNotifications
         void UpdateScreen()
         {
             var ps = Screen.PrimaryScreen;
+            if (ps.Bounds != screen) shift = 0;      // another screen or resolution: back to the middle
             screen = ps.Bounds; work = ps.WorkingArea;
             try
             {
@@ -415,6 +421,7 @@ namespace BetterNotifications
             if (g == hiddenByGame) return;
             hiddenByGame = g;
             Decide();
+            if (shown) { marqueeStart = DateTime.Now; Kick(); }      // over a game the island stops moving; back on the desktop it moves again
         }
 
         // ------------------------------------------------------------------ what is shown
@@ -464,11 +471,21 @@ namespace BetterNotifications
         void Draw()
         {
             int w = Math.Max(2, (int)Math.Round(cur.Width)), h = Math.Max(2, (int)Math.Round(cur.Height));
-            int x = screen.Left + (screen.Width - w) / 2, y = Math.Max(work.Top, screen.Top) + S(Gap);
+            int x = PlaceX(screen.Left, screen.Width, w, shift), y = Math.Max(work.Top, screen.Top) + S(Gap);
             bounds = new Rectangle(x, y, w, h);
             using (var bmp = Compose(w, h)) Present(bmp, x, y, 255);
             reservedBottom = y + h; reservedScreen = screen;
         }
+
+        /// <summary>Where the island starts: the middle of the screen moved by <paramref name="shift"/>, never past an edge.</summary>
+        public static int PlaceX(int left, int width, int w, int shift)
+        {
+            int x = left + (width - w) / 2 + shift;
+            return Math.Max(left, Math.Min(left + width - w, x));
+        }
+
+        /// <summary>A press turns into a move only after the mouse went this far sideways, so a plain click still opens the island.</summary>
+        public static bool IsMove(int from, int now, float k) { return Math.Abs(now - from) >= Math.Max(4, (int)Math.Round(5 * k)); }
 
         static Graphics Smooth(Image b)
         {
@@ -541,7 +558,7 @@ namespace BetterNotifications
             if (cfg.Island == IslandMode.Compact)
             {
                 var r = Flip(IslandLayout.RestBars(size, k), size.Width);
-                double t = Environment.TickCount / 1000.0;
+                double t = hiddenByGame ? 0 : Environment.TickCount / 1000.0;     // over a game it stands still
                 float[] speed = { 6.1f, 8.3f, 5.2f, 7.4f };
                 using (var br = new SolidBrush(Color.FromArgb(230, 255, 255, 255)))
                     for (int i = 0; i < 4; i++)
@@ -550,7 +567,7 @@ namespace BetterNotifications
                         float bw = r.Width / 4f - S(1), bh = r.Height * v, bx = r.X + i * r.Width / 4f;
                         using (var p = Round(new RectangleF(bx, r.Bottom - bh, bw, bh), bw / 2)) g.FillPath(br, p);
                     }
-                wantTick = 150;
+                wantTick = hiddenByGame ? 0 : 150;
                 return;
             }
             var area = Flip(IslandLayout.RestText(size, k), size.Width);
@@ -559,14 +576,14 @@ namespace BetterNotifications
                 var run = TextRun.Make(m.Title.Length > 0 ? m.Title : m.Artist, f, 600, Color.FromArgb(240, 255, 255, 255), 4000, 0);
                 float y = area.Y + (area.Height - 12.5f * k * 1.34f) / 2;
                 if (run.Width <= area.Width) { run.Draw(g, Lang.RightToLeft ? area.Right - run.Width : area.X, y); return; }
-                bool moving; double wait;
-                float off = Marquee.Offset((DateTime.Now - marqueeStart).TotalMilliseconds, run.Width, area.Width, k, out moving, out wait);
+                bool moving = false; double wait = 0;
+                float off = hiddenByGame ? 0 : Marquee.Offset((DateTime.Now - marqueeStart).TotalMilliseconds, run.Width, area.Width, k, out moving, out wait);
                 var st = g.Save();
                 g.SetClip(area, CombineMode.Intersect);
                 run.Draw(g, area.X + off, y);
                 if (moving) run.Draw(g, area.X + off + Marquee.Period(run.Width, k), y);
                 g.Restore(st);
-                wantTick = moving ? 33 : (int)Math.Max(60, Math.Min(2600, wait));
+                wantTick = hiddenByGame ? 0 : moving ? 33 : (int)Math.Max(60, Math.Min(2600, wait));
             }
         }
 
@@ -1023,7 +1040,7 @@ namespace BetterNotifications
             ds.Join = JoinResult.None;
             closeTimer.Stop(); volTimer.Stop();
             fadeFrom = expA; fadeStart = DateTime.Now;
-            dragging = Kind.Empty; Capture = false;
+            dragging = Kind.Empty; moving = moved = false; Capture = false;
             if (hookMouse != IntPtr.Zero) { UnhookWindowsHookEx(hookMouse); hookMouse = IntPtr.Zero; }
             DropVolumes();
             CloseIcons();
@@ -1146,7 +1163,7 @@ namespace BetterNotifications
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
-            if (dragging != Kind.Empty) return;
+            if (dragging != Kind.Empty || moving) return;
             SetHot(null);
             if (expanded) closeTimer.Start();
             else if (hover) { hover = false; Retarget(); Kick(); }
@@ -1166,6 +1183,19 @@ namespace BetterNotifications
         protected override void OnMouseMove(MouseEventArgs e)
         {
             base.OnMouseMove(e);
+            if (moving)
+            {
+                int now = Cursor.Position.X;
+                if (!moved && IsMove(moveFromX, now, k)) { moved = true; Cursor = Cursors.SizeWE; }
+                if (moved)
+                {
+                    int w = bounds.Width;
+                    int max = Math.Max(0, (screen.Width - w) / 2);          // as far as an edge, and no further
+                    shift = Math.Max(-max, Math.Min(max, moveFromShift + now - moveFromX));
+                    Draw();
+                }
+                return;
+            }
             if (!expanded) { Cursor = Cursors.Hand; return; }
             if (dragging != Kind.Empty) { Drag(e.X); return; }
             var it = layout.At(ToLayout(e.Location));
@@ -1175,8 +1205,16 @@ namespace BetterNotifications
         protected override void OnMouseDown(MouseEventArgs e)
         {
             base.OnMouseDown(e);
-            if (e.Button != MouseButtons.Left || !expanded) return;
-            var it = layout.At(ToLayout(e.Location));
+            if (e.Button != MouseButtons.Left) return;
+            var it = expanded ? layout.At(ToLayout(e.Location)) : null;
+            if (!expanded || it == null)
+            {
+                // On the island itself rather than a button: this may become a move
+                // Start from where it is drawn: a wide island near an edge sits less far out than the shift asks for
+                moving = true; moved = false; moveFromX = Cursor.Position.X; moveFromShift = bounds.X - (screen.Left + (screen.Width - bounds.Width) / 2);
+                Capture = true;
+                if (!expanded) return;
+            }
             pressed = it;
             if (it != null && it.Enabled && (it.Kind == Kind.VolApp || it.Kind == Kind.VolPc || it.Kind == Kind.Seek) && !(it.Kind == Kind.VolApp && !appOk))
             {
@@ -1191,6 +1229,12 @@ namespace BetterNotifications
         {
             base.OnMouseUp(e);
             if (e.Button != MouseButtons.Left) return;
+            if (moving)
+            {
+                bool wasMove = moved;
+                EndMove();
+                if (wasMove) { pressed = null; return; }      // a move is not a click
+            }
             if (dragging != Kind.Empty)
             {
                 Kind done = dragging;
@@ -1211,11 +1255,28 @@ namespace BetterNotifications
                 if (!ClientRectangle.Contains(e.Location)) closeTimer.Start();
                 return;
             }
-            if (!expanded) { if (ClientRectangle.Contains(e.Location)) Expand(); return; }
+            if (!expanded) { if (bounds.Contains(Cursor.Position)) Expand(); return; }
             var it = layout.At(ToLayout(e.Location));
             var was = pressed;
             pressed = null;
             if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Index == was.Index) Activate(it);
+        }
+
+        /// <summary>Ends a press on the island. While it lasted, leaving the island was not acted on, so that is done now.</summary>
+        void EndMove()
+        {
+            if (!moving) return;
+            moving = moved = false;
+            if (Capture) Capture = false;
+            Cursor = expanded ? Cursors.Default : Cursors.Hand;
+            if (!bounds.Contains(Cursor.Position)) { SetHot(null); if (expanded) closeTimer.Start(); else if (hover) { hover = false; Retarget(); Kick(); } }
+        }
+
+        /// <summary>Another window took the mouse (Alt+Tab, a dialog): a move must not go on with no button held.</summary>
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (moving && !Capture) EndMove();
         }
 
         protected override void OnMouseWheel(MouseEventArgs e)
@@ -1409,7 +1470,7 @@ namespace BetterNotifications
                 if (msg == 0x201 || msg == 0x204 || msg == 0x207)
                 {
                     var p = new Point(Marshal.ReadInt32(l), Marshal.ReadInt32(l, 4));
-                    if (!bounds.Contains(p)) post(delegate { if (expanded && dragging == Kind.Empty) Collapse(); });
+                    if (!bounds.Contains(p)) post(delegate { if (expanded && dragging == Kind.Empty && !moving) Collapse(); });
                 }
             }
             return CallNextHookEx(IntPtr.Zero, code, w, l);
