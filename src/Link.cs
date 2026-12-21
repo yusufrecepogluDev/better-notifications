@@ -7,9 +7,9 @@ namespace BetterNotifications
     enum Note
     {
         // from the settings window to the tray
-        Hello, Change, Test, TestSound, Pause,
+        Hello, Change, Test, TestSound, Pause, DiscordConnect, DiscordDisconnect,
         // from the tray to the settings window
-        Settings, Status, Show, SoundFailed, Close
+        Settings, Status, Show, SoundFailed, Close, DiscordState
     }
 
     /// <summary>
