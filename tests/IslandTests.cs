@@ -1,0 +1,579 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.IO;
+using System.IO.Pipes;
+using System.Linq;
+using System.Text;
+using System.Threading;
+
+namespace BetterNotifications
+{
+    /// <summary>Tests of the island, the media keys, the volume mapping and the Discord connection. Nothing real is touched: Discord is a fake server on a pipe of its own.</summary>
+    static partial class Tests
+    {
+        static bool Until(Func<bool> done, int ms)
+        {
+            for (int waited = 0; waited < ms; waited += 20) { if (done()) return true; Thread.Sleep(20); }
+            return done();
+        }
+
+        static Dictionary<string, object> Dict(params object[] kv)
+        {
+            var d = new Dictionary<string, object>();
+            for (int i = 0; i + 1 < kv.Length; i += 2) d[(string)kv[i]] = kv[i + 1];
+            return d;
+        }
+
+        sealed class Err { public int Code; public string Message = ""; }
+
+        /// <summary>Stands in for the Discord app: a named pipe with the same frames, and answers we choose.</summary>
+        sealed class FakeDiscord : IDisposable
+        {
+            public readonly string Prefix;
+            public readonly List<string> Commands = new List<string>();
+            public readonly List<object> Args = new List<object>();
+            public Func<string, object, object> Answer = (c, a) => null;
+            public string ClientId = "";
+            public bool Refuse, PongSeen, ClientGone;
+            readonly NamedPipeServerStream pipe;
+            readonly object write = new object();
+
+            public FakeDiscord(string prefix)
+            {
+                Prefix = prefix ?? ("bn-test-" + Guid.NewGuid().ToString("N").Substring(0, 10) + "-");
+                pipe = new NamedPipeServerStream(Prefix + "0", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);      // a pipe that is read in the background can only be closed from outside if it is asynchronous
+                new Thread(Run) { IsBackground = true }.Start();
+            }
+
+            bool Fill(byte[] b, int n)
+            {
+                try { for (int got = 0; got < n; ) { int r = pipe.ReadAsync(b, got, n - got).GetAwaiter().GetResult(); if (r <= 0) return false; got += r; } }
+                catch (Exception) { return false; }
+                return true;
+            }
+
+            Ipc.Packet Next()
+            {
+                var h = new byte[8];
+                int op, len;
+                if (!Fill(h, 8) || !Ipc.Header(h, out op, out len)) return null;
+                var body = new byte[len];
+                return Fill(body, len) ? new Ipc.Packet { Op = op, Text = Encoding.UTF8.GetString(body) } : null;
+            }
+
+            public void Send(int op, object message)
+            {
+                var bytes = Ipc.Encode(op, Json.Write(message));
+                lock (write) { try { pipe.Write(bytes, 0, bytes.Length); pipe.Flush(); } catch (Exception) { } }
+            }
+
+            public void Push(string evt, object data) { Send(Ipc.Frame, Dict("cmd", "DISPATCH", "data", data, "evt", evt, "nonce", null)); }
+            public void Ping() { Send(Ipc.Ping, Dict("x", 1)); }
+            public void Drop() { try { pipe.Dispose(); } catch (Exception) { } }
+            public void Dispose() { Drop(); }
+
+            void Run()
+            {
+                try
+                {
+                    pipe.WaitForConnection();
+                    var hs = Next();
+                    if (hs == null) { ClientGone = true; return; }
+                    ClientId = Json.Str(Json.Parse(hs.Text), "client_id") ?? "";
+                    if (Refuse) { Send(Ipc.Close, Dict("code", 4000, "message", "Invalid Client ID")); return; }
+                    Send(Ipc.Frame, Dict("cmd", "DISPATCH", "data", Dict("v", 1), "evt", "READY", "nonce", null));
+                    while (true)
+                    {
+                        var p = Next();
+                        if (p == null) break;
+                        if (p.Op == Ipc.Pong) { PongSeen = true; continue; }
+                        var d = Json.Parse(p.Text);
+                        string cmd = Json.Str(d, "cmd"), nonce = Json.Str(d, "nonce");
+                        object args = Json.At(d, "args");
+                        lock (Commands) { Commands.Add(cmd + (Json.Str(d, "evt") != null ? ":" + Json.Str(d, "evt") : "")); Args.Add(args); }
+                        object data = Answer(cmd, args);
+                        var err = data as Err;
+                        if (err != null) Send(Ipc.Frame, Dict("cmd", cmd, "evt", "ERROR", "data", Dict("code", err.Code, "message", err.Message), "nonce", nonce));
+                        else Send(Ipc.Frame, Dict("cmd", cmd, "data", data, "evt", null, "nonce", nonce));
+                    }
+                }
+                catch (Exception) { }
+                ClientGone = true;
+            }
+
+            public bool Saw(string cmd) { lock (Commands) return Commands.Any(c => c == cmd || c.StartsWith(cmd + ":")); }
+            public object ArgsOf(string cmd) { lock (Commands) { int i = Commands.FindIndex(c => c == cmd || c.StartsWith(cmd + ":")); return i < 0 ? null : Args[i]; } }
+        }
+
+        /// <summary>A stream that hands out one byte per read, like a slow pipe.</summary>
+        sealed class Trickle : Stream
+        {
+            readonly Stream inner;
+            public Trickle(byte[] data) { inner = new MemoryStream(data); }
+            public override int Read(byte[] b, int o, int c) { return inner.Read(b, o, Math.Min(1, c)); }
+            public override bool CanRead { get { return true; } }
+            public override bool CanSeek { get { return false; } }
+            public override bool CanWrite { get { return false; } }
+            public override long Length { get { return inner.Length; } }
+            public override long Position { get { return inner.Position; } set { } }
+            public override void Flush() { }
+            public override long Seek(long o, SeekOrigin s) { return 0; }
+            public override void SetLength(long v) { }
+            public override void Write(byte[] b, int o, int c) { }
+        }
+
+        static void Island()
+        {
+            Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
+            Step("places", IslandPlaces); Step("title scroll", TitleScroll); Step("pictures", IslandPictures);
+            Step("fake Discord", DiscordWithFakeApp); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
+        }
+
+        /// <summary>A test that waits for something that never comes must fail, not hang the whole run.</summary>
+        static void Step(string name, Action test)
+        {
+            Exception error = null;
+            var t = new Thread(() => { try { test(); } catch (Exception ex) { error = ex; } }) { IsBackground = true };
+            t.Start();
+            if (!t.Join(120000)) { failed++; Console.WriteLine("FAIL " + name + ": stuck"); return; }
+            if (error != null) { failed++; Console.WriteLine("FAIL " + name + ": " + error); }
+        }
+
+        // ------------------------------------------------------------------ Discord's frames
+
+        static void IpcFraming()
+        {
+            string json = "{\"cmd\":\"x\",\"data\":\"é🔥\"}";
+            var bytes = Ipc.Encode(Ipc.Frame, json);
+            Eq(8 + Encoding.UTF8.GetByteCount(json), bytes.Length, "frame length counts bytes, not letters");
+            Eq(1, BitConverter.ToInt32(bytes, 0), "frame operation comes first");
+            Eq(Encoding.UTF8.GetByteCount(json), BitConverter.ToInt32(bytes, 4), "frame size comes second");
+            int op, len;
+            Eq(true, Ipc.Header(bytes, out op, out len), "good header");
+            Eq(false, Ipc.Header(new byte[] { 9, 0, 0, 0, 1, 0, 0, 0 }, out op, out len), "unknown operation refused");
+            Eq(false, Ipc.Header(new byte[] { 1, 0, 0, 0, 255, 255, 255, 127 }, out op, out len), "huge size refused");
+            Eq(false, Ipc.Header(new byte[] { 1, 0, 0, 0, 255, 255, 255, 255 }, out op, out len), "negative size refused");
+
+            var p = Ipc.Read(new Trickle(bytes)).Result;
+            Eq(json, p.Text, "frame read one byte at a time");
+            Eq(Ipc.Frame, p.Op, "frame operation read back");
+            Eq(null, Ipc.Read(new Trickle(bytes.Take(bytes.Length - 3).ToArray())).Result, "a frame cut short is not a frame");
+            Eq(null, Ipc.Read(new Trickle(new byte[] { 1, 0, 0, 0, 255, 255, 255, 127 })).Result, "a frame with a huge size is dropped before anything is allocated");
+            Eq(null, Ipc.Read(new Trickle(new byte[0])).Result, "an empty pipe");
+        }
+
+        static void DiscordMessages()
+        {
+            var sounds = DiscordLink.ReadSounds(Json.Parse("[{\"guild_id\":\"0\",\"sound_id\":\"7\",\"name\":\"Quack\",\"emoji_name\":\"🦆\"},{\"sound_id\":8},{\"name\":\"no id\"}]"));
+            Eq(2, sounds.Length, "sounds without an id are left out");
+            Eq("0:7", sounds[0].Key, "sound key");
+            Eq("🦆 Quack", sounds[0].Name, "sound name with its emoji");
+            Eq("0:8", sounds[1].Key, "a number as sound id, no guild means the default sounds");
+            Eq(0, DiscordLink.ReadSounds(null).Length, "no sounds");
+            Eq(0, DiscordLink.ReadSounds(Json.Parse("{\"x\":1}")).Length, "an object is not a list of sounds");
+            Eq("a", Json.Str(Json.Parse("{\"a\":{\"b\":\"a\"}}"), "a", "b"), "nested value");
+            Eq(null, Json.Str(Json.Parse("{\"a\":1}"), "a", "b", "c"), "missing path");
+            Eq(null, Json.Parse("{broken"), "broken JSON");
+            Eq(true, DiscordLink.ValidId("123456789012345678"), "application id");
+            foreach (var bad in new[] { "", "12345", "12345678901234567890123", "1234567890123456a", " 123456789012345678", "client" }) Eq(false, DiscordLink.ValidId(bad), "not an application id: " + bad);
+        }
+
+        // ------------------------------------------------------------------ signing in
+
+        static void DiscordSignIn()
+        {
+            // The example from RFC 7636
+            Eq("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM", DiscordAuth.Challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"), "PKCE challenge");
+            string v = DiscordAuth.NewVerifier(), w = DiscordAuth.NewVerifier();
+            Eq(true, v.Length >= 43 && v.Length <= 128 && v.All(c => char.IsLetterOrDigit(c) || c == '-' || c == '_'), "verifier is long enough and url safe");
+            Eq(true, v != w, "verifiers differ");
+
+            string body = DiscordAuth.ExchangeBody("111", "c o/d+e", "ver", "");
+            Eq(true, body.Contains("grant_type=authorization_code") && body.Contains("code=c%20o%2Fd%2Be") && body.Contains("code_verifier=ver") && body.Contains("client_id=111"), "exchange body");
+            Eq(true, body.Contains("redirect_uri=http%3A%2F%2F127.0.0.1") && !body.Contains("client_secret"), "no secret is sent when there is none");
+            Eq(true, DiscordAuth.ExchangeBody("111", "c", "ver", "s3").Contains("client_secret=s3"), "secret is sent when there is one");
+            Eq(false, DiscordAuth.RefreshBody("111", "r", "").Contains("client_secret"), "refresh without a secret");
+            Eq(true, DiscordAuth.RefreshBody("111", "r", "s").Contains("grant_type=refresh_token&refresh_token=r"), "refresh body");
+
+            var vault = new DiscordVault { Refresh = "old" };
+            var now = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            Eq(true, DiscordAuth.ReadTokens("{\"access_token\":\"a\",\"refresh_token\":\"r\",\"expires_in\":604800}", vault, now), "tokens read");
+            Eq("a r " + now.AddDays(7).Ticks, vault.Access + " " + vault.Refresh + " " + vault.Expires.Ticks, "tokens stored with their expiry");
+            Eq(false, DiscordAuth.ReadTokens("{\"error\":\"invalid_grant\"}", vault, now), "an error is not a token");
+            Eq(false, DiscordAuth.ReadTokens("", vault, now), "no answer");
+            Eq("https://discord.com/api/oauth2/token", DiscordAuth.TokenUrl, "the one address the app signs in at");
+        }
+
+        static void DiscordVaultFile()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), path = Path.Combine(dir, "d.dat");
+            try
+            {
+                Eq("", DiscordVault.Load(path).Access, "nothing stored yet");
+                new DiscordVault { ClientId = "111", Access = "tok-A-123", Refresh = "tok-R-456", Secret = "sec-S-789", Expires = new DateTime(2031, 5, 5, 0, 0, 0, DateTimeKind.Utc) }.Save(path);
+                var back = DiscordVault.Load(path);
+                Eq("111 tok-A-123 tok-R-456 sec-S-789 " + new DateTime(2031, 5, 5, 0, 0, 0, DateTimeKind.Utc).Ticks, back.ClientId + " " + back.Access + " " + back.Refresh + " " + back.Secret + " " + back.Expires.Ticks, "tokens and secret survive");
+                string raw = Encoding.UTF8.GetString(File.ReadAllBytes(path)) + Encoding.Unicode.GetString(File.ReadAllBytes(path));
+                Eq(false, raw.Contains("tok-A") || raw.Contains("sec-S") || raw.Contains("tok-R"), "the file does not hold them in the clear");
+                File.WriteAllBytes(path, new byte[] { 1, 2, 3, 4 });
+                Eq("", DiscordVault.Load(path).Access, "a damaged file is no sign-in");
+                DiscordVault.Delete(path);
+                Eq(false, File.Exists(path), "sign out removes the file");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void IslandSettings()
+        {
+            var s = new Settings { Island = IslandMode.Title, IslandMedia = false, IslandDiscord = true, DiscordId = "123456789012345678" };
+            var back = Settings.Parse(s.Serialize());
+            Eq("Title False True 123456789012345678", back.Island + " " + back.IslandMedia + " " + back.IslandDiscord + " " + back.DiscordId, "island settings survive save and load");
+            Eq(s.Serialize(), back.Serialize(), "island settings round trip");
+            Eq("Notch True True ", new Settings().Island + " " + new Settings().IslandMedia + " " + new Settings().IslandDiscord + " " + new Settings().DiscordId, "island defaults: notch, both pages, no Discord application");
+            Eq(IslandMode.Notch, Settings.Parse("Island=Sideways").Island, "unknown island mode keeps the default");
+            Eq("", Settings.Parse("DiscordId=not-a-number").DiscordId, "an application id that is not one is dropped");
+            Eq(false, s.Serialize().ToLowerInvariant().Contains("secret") || s.Serialize().ToLowerInvariant().Contains("token"), "the settings file has no place for a secret or token");
+
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), path = Path.Combine(dir, "i.ini");
+            try
+            {
+                var m = new IslandMemory { Page = IslandPage.Discord };
+                m.Sounds.AddRange(new[] { "0:1", "55:66" });
+                m.Save(path);
+                var b = IslandMemory.Load(path);
+                Eq("Discord 0:1,55:66", b.Page + " " + string.Join(",", b.Sounds), "open page and favourites are remembered");
+                File.WriteAllText(path, "Sounds=" + string.Join("|", Enumerable.Range(1, 20).Select(i => "0:" + i)) + "\r\nPage=Nonsense");
+                var many = IslandMemory.Load(path);
+                Eq("8 Media", many.Sounds.Count + " " + many.Page, "no more than eight favourites; a bad page is the media page");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        // ------------------------------------------------------------------ which app is making the sound
+
+        static void AudioMapping()
+        {
+            Eq("opera", string.Join(",", AppSound.Programs("OperaSoftware.OperaGXWebBrowser.1792134948")), "Opera GX plays through opera.exe");
+            Eq("chrome", string.Join(",", AppSound.Programs("Chrome._crx_nngceckbapebfimnlniiiahkandclblb")), "a Chrome web app belongs to chrome.exe");
+            Eq("chrome", string.Join(",", AppSound.Programs("Chrome")), "Chrome");
+            Eq("msedge", string.Join(",", AppSound.Programs("MSEdge")), "Edge");
+            Eq("firefox", string.Join(",", AppSound.Programs("308046B0AF4A39CB")), "Firefox");
+            Eq("spotify", string.Join(",", AppSound.Programs("Spotify.exe")), "a classic program by its file name");
+            Eq("Discord".ToLowerInvariant(), string.Join(",", AppSound.Programs("com.squirrel.Discord.Discord")), "a Squirrel app");
+            foreach (var unknown in new[] { "", null, "SomeVendor.SomeApp", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "App", "com.example.thing.other.more" })
+                Eq(0, AppSound.Programs(unknown).Length, "no guess for " + (unknown ?? "null"));
+            Eq("Microsoft.ZuneMusic_8wekyb3d8bbwe", AppSound.Family("Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic"), "a Store app is found by its package family");
+            Eq(null, AppSound.Family("Chrome"), "no family for a classic app");
+            Eq(null, AppSound.Family("OperaSoftware.OperaGXWebBrowser.1"), "no family without an exclamation mark");
+            Eq(null, AppSound.Family("a!b_c"), "underscore must come before the exclamation mark");
+        }
+
+        // ------------------------------------------------------------------ places on the island
+
+        static IslandView View(IslandPage page, bool both = true, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false)
+        {
+            return new IslandView { Page = page, Both = both, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, AppVolume = true, Discord = discord, InVoice = voice, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+        }
+
+        static void IslandPlaces()
+        {
+            Eq(new Size(46, 13), IslandLayout.RestSize(IslandMode.Notch, false, 1f, false), "notch size at 100 %");
+            Eq(new Size(46, 13), IslandLayout.RestSize(IslandMode.Notch, true, 1f, false), "the notch does not grow when something plays");
+            Eq(new Size(46, 13), IslandLayout.RestSize(IslandMode.Compact, false, 1f, false), "compact bar is the notch while nothing plays");
+            Eq(new Size(120, 26), IslandLayout.RestSize(IslandMode.Compact, true, 1f, false), "compact bar size at 100 %");
+            Eq(true, IslandLayout.RestSize(IslandMode.Title, true, 1f, false).Width > 120, "the bar with the title is a little larger");
+            Eq(new Size(180, 39), IslandLayout.RestSize(IslandMode.Compact, true, 1.5f, false), "compact bar at 150 %");
+            Eq(true, IslandLayout.RestSize(IslandMode.Compact, true, 1f, true).Width > 120, "hovering grows it a little");
+            Eq(true, IslandLayout.RestSize(IslandMode.Compact, true, 1f, true).Width < 140, "but only a little");
+
+            var rest = IslandLayout.RestSize(IslandMode.Title, true, 1f, false);
+            var cover = IslandLayout.RestCover(rest, 1f);
+            var text = IslandLayout.RestText(rest, 1f);
+            Eq(true, cover.Right < text.Left && text.Right <= rest.Width && cover.Left >= 0 && cover.Bottom <= rest.Height, "cover and title sit inside the small bar, side by side");
+
+            var kinds = new List<IslandView>();
+            foreach (var rtl in new[] { false, true })
+                foreach (var both in new[] { false, true })
+                {
+                    kinds.Add(View(IslandPage.Media, both, rtl));
+                    kinds.Add(View(IslandPage.Media, both, rtl, media: false));
+                    kinds.Add(View(IslandPage.Discord, both, rtl));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, voice: false));
+                    foreach (var st in new[] { DiscordStatus.NoSetup, DiscordStatus.SignIn, DiscordStatus.Waiting, DiscordStatus.Connecting, DiscordStatus.Denied }) kinds.Add(View(IslandPage.Discord, both, rtl, discord: st));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Sounds, favs: 0));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Sounds, favs: 5, sounds: 9));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Sounds, favs: 8, sounds: 30));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Edit, sounds: 30, scroll: 7));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Edit, sounds: 0));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Windows, windows: 2));
+                    kinds.Add(View(IslandPage.Discord, both, rtl, menu: IslandMenu.Windows, windows: 24, scroll: 99));
+                }
+            foreach (float k in new[] { 1f, 1.25f, 2f })
+                foreach (var v in kinds)
+                {
+                    var l = IslandLayout.Expanded(v, k);
+                    string what = v.Page + "/" + v.Menu + "/" + v.Discord + " rtl=" + v.Rtl + " both=" + v.Both + " k=" + k;
+                    var all = new Rectangle(Point.Empty, l.Size);
+                    Eq(true, l.Items.All(i => all.Contains(i.Rect)), "everything is inside the island: " + what);
+                    Eq(300 * k, (float)l.Size.Width, "island is 300 wide: " + what);
+                    Eq(true, l.Size.Height <= 200 * k, "island stays small: " + what);
+                    var hit = l.Items.Where(i => i.Kind != Kind.Cover).ToList();
+                    bool overlap = false;
+                    for (int a = 0; a < hit.Count; a++) for (int b = a + 1; b < hit.Count; b++) if (hit[a].Rect.IntersectsWith(hit[b].Rect)) overlap = true;
+                    Eq(false, overlap, "nothing lies on something else: " + what);
+                    Eq(v.Both, l.Find(Kind.PageMedia) != null && l.Find(Kind.PageDiscord) != null, "page switch only with two pages: " + what);
+                }
+
+            var m = IslandLayout.Expanded(View(IslandPage.Media), 1f);
+            Eq(300, m.Size.Width, "media page width");
+            Eq(true, m.Size.Height >= 80 && m.Size.Height <= 100, "media page is about 90 high");
+            var play = m.Find(Kind.Play);
+            Eq(Kind.Play, m.At(new Point(play.Rect.X + 3, play.Rect.Y + 3)).Kind, "a click on the play key lands on it");
+            Eq(null, m.At(new Point(2, m.Size.Height - 2)), "no key in the corner");
+            Eq(null, m.At(new Point(m.Find(Kind.Title).Rect.X + 4, m.Find(Kind.Title).Rect.Y + 4)), "text is not a key");
+            Eq(true, m.Find(Kind.VolApp).Rect.Right < m.Find(Kind.MutePc).Rect.Left, "app volume left of computer volume");
+            var noKeys = IslandLayout.Expanded(new IslandView { Page = IslandPage.Media, HasMedia = true, CanToggle = true }, 1f);
+            Eq("False True False", noKeys.Find(Kind.Prev).Enabled + " " + noKeys.Find(Kind.Play).Enabled + " " + noKeys.Find(Kind.Next).Enabled, "keys the player does not support are off");
+            Eq(false, noKeys.Find(Kind.VolApp).Enabled || noKeys.Find(Kind.MuteApp).Enabled, "app volume is off when the app cannot be told");
+            Eq(true, noKeys.Find(Kind.VolPc).Enabled, "computer volume is always there");
+
+            var rtlMedia = IslandLayout.Expanded(View(IslandPage.Media, rtl: true), 1f);
+            Eq(true, rtlMedia.Find(Kind.Cover).Rect.X > 150, "cover on the right in a right-to-left language");
+            Eq(true, rtlMedia.Find(Kind.Prev).Rect.X < rtlMedia.Find(Kind.Play).Rect.X && rtlMedia.Find(Kind.Play).Rect.X < rtlMedia.Find(Kind.Next).Rect.X, "keys keep their order in a right-to-left language");
+            Eq(true, rtlMedia.Find(Kind.Prev).Rect.X < rtlMedia.Find(Kind.Cover).Rect.X, "keys sit under the title, beside the cover");
+            Eq(true, rtlMedia.Find(Kind.PageMedia).Rect.X < 100, "page switch on the left in a right-to-left language");
+
+            var d = IslandLayout.Expanded(View(IslandPage.Discord), 1f);
+            Eq("Mic Deaf Sounds Share", string.Join(" ", new[] { Kind.Mic, Kind.Deaf, Kind.Sounds, Kind.Share }.OrderBy(x => d.Find(x).Rect.X)), "buttons in a row: mute, deafen, soundboard, share");
+            Eq("True True True True", string.Join(" ", new[] { Kind.Mic, Kind.Deaf, Kind.Sounds, Kind.Share }.Select(x => d.Find(x).Enabled.ToString())), "in a voice channel everything works");
+            var out_ = IslandLayout.Expanded(View(IslandPage.Discord, voice: false), 1f);
+            Eq("True True False False", string.Join(" ", new[] { Kind.Mic, Kind.Deaf, Kind.Sounds, Kind.Share }.Select(x => out_.Find(x).Enabled.ToString())), "outside a voice channel, soundboard and sharing are off");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, voice: false, streaming: true), 1f).Find(Kind.Share).Enabled, "a stream can always be stopped");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.Setup) != null, "not set up: a button to the settings");
+            Eq(null, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.Mic), "not set up: no controls");
+            Eq(null, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.Waiting), 1f).Find(Kind.Setup), "Discord not running: nothing to set up");
+
+            var grid = IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Sounds, favs: 8, sounds: 30), 1f);
+            Eq(8, grid.Items.Count(i => i.Kind == Kind.Sound), "at most eight sounds on the grid");
+            Eq(2, grid.Items.Where(i => i.Kind == Kind.Sound).Select(i => i.Rect.Y).Distinct().Count(), "in two rows");
+            Eq(1, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Sounds, favs: 3, sounds: 30), 1f).Items.Where(i => i.Kind == Kind.Sound).Select(i => i.Rect.Y).Distinct().Count(), "a few sounds fit in one row");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Sounds, favs: 0), 1f).Find(Kind.Empty) != null, "no favourites yet: a hint");
+            var edit = IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Edit, sounds: 30, scroll: 7), 1f);
+            Eq("7 8 9 10 11", string.Join(" ", edit.Items.Where(i => i.Kind == Kind.SoundRow).Select(i => i.Index.ToString())), "five sounds at a time, from where it is scrolled to");
+            Eq("25 26 27 28 29", string.Join(" ", IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Windows, windows: 30, scroll: 500), 1f).Items.Where(i => i.Kind == Kind.WindowRow).Select(i => i.Index.ToString())), "scrolling stops at the end of the list");
+            Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Windows, windows: 2), 1f).Size.Height < IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Windows, windows: 20), 1f).Size.Height, "a short list is a short island");
+            Eq(true, grid.Find(Kind.EditToggle) != null && edit.Find(Kind.EditToggle) != null, "edit button on both sound pages");
+        }
+
+        static void TitleScroll()
+        {
+            bool moving; double wait;
+            Eq(0f, Marquee.Offset(5000, 80, 100, 1f, out moving, out wait), "a title that fits stays");
+            Eq(false, moving, "a title that fits does not move");
+            Eq(0f, Marquee.Offset(100, 300, 100, 1f, out moving, out wait), "a long title waits first");
+            Eq("False 2400", moving + " " + (int)wait, "and says how long");
+            float x = Marquee.Offset(Marquee.PauseMs + 1000, 300, 100, 1f, out moving, out wait);
+            Eq(true, moving && x < 0 && x > -300, "then slides to the left");
+            Eq(true, Math.Abs(x + (float)Marquee.Speed) < .01f, "at a steady speed");
+            Eq(true, Math.Abs(Marquee.Offset(Marquee.PauseMs + 1000, 300, 100, 2f, out moving, out wait) + (float)Marquee.Speed * 2) < .01f, "faster on a bigger screen");
+            double run = (300 + Marquee.Gap) / Marquee.Speed * 1000;
+            float end = Marquee.Offset(Marquee.PauseMs + run - 1, 300, 100, 1f, out moving, out wait);
+            Eq(true, Math.Abs(end + Marquee.Period(300, 1f)) < 1f, "one pass ends when the second copy is where the first began");
+            Eq(0f, Marquee.Offset(Marquee.PauseMs + run + 10, 300, 100, 1f, out moving, out wait), "and then it pauses again");
+            Eq(false, moving, "pausing between passes");
+        }
+
+        static void IslandPictures()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Eq(0, IslandForm.Reserved(new Rectangle(0, 0, 1920, 1080)), "nothing is reserved while the island is not on screen");
+                var info = new MediaInfo { AppId = "Fake.Player", Title = "Song \U0001F338 name", Artist = "Band", Playing = true, CanToggle = true, CanNext = true, Cover = new Bitmap(96, 96) };
+                var ready = new DiscordState { Status = DiscordStatus.Ready, InVoice = true, Channel = "Squad", Sounds = new[] { new DiscordSound { Id = "1", Name = "Quack" } } };
+                var windows = new List<ShareWindow> { new ShareWindow { Pid = 1, Title = "Notes" } };
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, a => a(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                {
+                    foreach (float k in new[] { 1f, 1.5f, 2f })
+                    {
+                        using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, k, .5f, .5f, false))
+                        {
+                            Eq(IslandLayout.RestSize(IslandMode.Compact, true, k, false), b.Size, "compact picture has the size of the layout, k=" + k);
+                            Eq(0, b.GetPixel(0, 0).A, "corner of the pill is see-through, so clicks go through, k=" + k);
+                            Eq(true, b.GetPixel(b.Width / 2, b.Height / 2).A > 200, "middle of the pill is solid, k=" + k);
+                        }
+                        using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, k, .5f, .5f, false))
+                        {
+                            Eq(f.CurrentLayout.Size, b.Size, "opened picture has the size of the layout, k=" + k);
+                            Eq(0, b.GetPixel(0, 0).A, "corner of the opened island is see-through, k=" + k);
+                        }
+                    }
+                    foreach (var menu in new[] { IslandMenu.None, IslandMenu.Sounds, IslandMenu.Edit, IslandMenu.Windows })
+                        using (var b = f.Preview(true, IslandPage.Discord, menu, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 300, "Discord page " + menu + " draws");
+                    using (var b = f.Preview(true, IslandPage.Discord, IslandMenu.None, new DiscordState { Status = DiscordStatus.NoSetup }, info, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "not set up draws");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, null, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "nothing playing draws");
+                    Lang.Use("ar");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
+                    using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 120, "compact bar right to left draws");
+                    Lang.Use("en");
+
+                    // Drawing again and again must not leave anything behind
+                    GC.Collect(); GC.WaitForPendingFinalizers();
+                    using (var me = System.Diagnostics.Process.GetCurrentProcess())
+                    {
+                        int start = GetGuiResources(me.Handle, 0);
+                        for (int i = 0; i < 150; i++)
+                        {
+                            info.Title = "Song " + i;
+                            using (var b = f.Preview(i % 2 == 0, i % 3 == 0 ? IslandPage.Discord : IslandPage.Media, IslandMenu.None, ready, info, windows, 1.25f, .4f, .6f, false)) { }
+                        }
+                        GC.Collect(); GC.WaitForPendingFinalizers();
+                        Eq(true, GetGuiResources(me.Handle, 0) - start <= 5, "150 pictures of the island leave no graphics objects behind");
+                    }
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        // ------------------------------------------------------------------ the connection to Discord, against a fake Discord
+
+        static void DiscordWithFakeApp()
+        {
+            const string id = "123456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            var server = new FakeDiscord(null);
+            string prefix = server.Prefix;
+            FakeDiscord second = null;
+            try
+            {
+                new DiscordVault { ClientId = id, Access = "tok-access", Refresh = "tok-refresh", Expires = DateTime.UtcNow.AddDays(3) }.Save(vault);
+                bool muted = true;
+                server.Answer = (cmd, args) =>
+                {
+                    switch (cmd)
+                    {
+                        case "AUTHENTICATE": return Json.Str(args, "access_token") == "tok-access" ? (object)Dict("user", Dict("id", "1")) : new Err { Code = 4004, Message = "bad token" };
+                        case "GET_VOICE_SETTINGS": return Dict("mute", muted, "deaf", false);
+                        case "GET_SELECTED_VOICE_CHANNEL": return Dict("id", "5", "name", "General");
+                        case "SET_VOICE_SETTINGS": if (args != null && Json.At(args, "mute") != null) muted = Json.Flag(args, false, "mute"); return Dict("mute", muted, "deaf", Json.Flag(args, false, "deaf"));
+                        case "GET_SOUNDBOARD_SOUNDS": return new object[] { Dict("guild_id", "0", "sound_id", "9", "name", "Quack", "emoji_name", "\U0001F986") };
+                        default: return null;
+                    }
+                };
+                using (var link = new DiscordLink(a => a(), vault, prefix))
+                {
+                    Eq(DiscordStatus.Off, link.State.Status, "starts off");
+                    link.Configure(true, id);
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready && link.State.InVoice, 8000), "signs in with the stored token and is ready");
+                    Eq(id, server.ClientId, "the handshake names the user's own application");
+                    var st = link.State;
+                    Eq("True False General", st.Muted + " " + st.Deafened + " " + st.Channel, "the real state is read when connecting");
+                    Eq(true, server.Saw("SUBSCRIBE:VOICE_SETTINGS_UPDATE") && server.Saw("SUBSCRIBE:VOICE_CHANNEL_SELECT") && server.Saw("SUBSCRIBE:SCREENSHARE_STATE_UPDATE"), "it listens for changes instead of asking again and again");
+                    Eq(false, server.Saw("AUTHORIZE"), "it never asks Discord for permission by itself");
+
+                    link.SetMuted(false);
+                    Eq(true, Until(() => !link.State.Muted && server.Saw("SET_VOICE_SETTINGS"), 4000), "unmuting goes through, and the state is what Discord answered");
+                    Eq(false, Json.Flag(server.ArgsOf("SET_VOICE_SETTINGS"), true, "mute"), "the command carries the new value");
+                    server.Push("VOICE_SETTINGS_UPDATE", Dict("mute", false, "deaf", true));
+                    Eq(true, Until(() => link.State.Deafened, 4000), "a change made in Discord shows up");
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", null, "guild_id", null));
+                    Eq(true, Until(() => !link.State.InVoice, 4000), "leaving the voice channel shows up");
+                    server.Push("VOICE_CHANNEL_SELECT", Dict("channel_id", "5", "guild_id", "6"));
+                    Eq(true, Until(() => link.State.InVoice && link.State.Channel == "General", 4000), "joining one shows up, with its name");
+
+                    link.LoadSounds();
+                    Eq(true, Until(() => link.State.Sounds.Length == 1, 4000), "soundboard is read");
+                    Eq("0:9 \U0001F986 Quack", link.State.Sounds[0].Key + " " + link.State.Sounds[0].Name, "sound id and name");
+                    link.Play(link.State.Sounds[0]);
+                    Eq(true, Until(() => server.Saw("PLAY_SOUNDBOARD_SOUND"), 4000), "a sound is played");
+                    Eq("0 9", Json.Str(server.ArgsOf("PLAY_SOUNDBOARD_SOUND"), "guild_id") + " " + Json.Str(server.ArgsOf("PLAY_SOUNDBOARD_SOUND"), "sound_id"), "with its guild and id");
+
+                    link.ToggleShare(4321);
+                    Eq(true, Until(() => server.Saw("TOGGLE_SCREENSHARE"), 4000), "sharing a window is asked for");
+                    Eq("4321", Json.Str(server.ArgsOf("TOGGLE_SCREENSHARE"), "pid"), "by program, so Discord does not show its own picker");
+                    Eq(false, link.State.Streaming, "the island does not claim a stream that Discord has not confirmed");
+                    server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", true, "pid", 4321, "application", Dict("name", "Game")));
+                    Eq(true, Until(() => link.State.Streaming, 4000), "a stream that started shows up");
+                    Eq("4321 Game", link.State.StreamPid + " " + link.State.StreamName, "with what is shared");
+                    server.Push("SCREENSHARE_STATE_UPDATE", Dict("active", false, "pid", null, "application", null));
+                    Eq(true, Until(() => !link.State.Streaming && link.State.StreamPid == 0, 4000), "and one that ended");
+
+                    server.Ping();
+                    Eq(true, Until(() => server.PongSeen, 4000), "pings are answered");
+
+                    // Discord restarts
+                    server.Drop();
+                    Eq(true, Until(() => link.State.Status != DiscordStatus.Ready, 4000), "Discord went away");
+                    Eq(false, link.State.InVoice || link.State.Muted, "nothing from before is shown any more");
+                    second = new FakeDiscord(prefix) { Answer = server.Answer };
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Ready, 15000), "it reconnects by itself, quietly");
+                    Eq(false, second.Saw("AUTHORIZE"), "without asking for permission again");
+                }
+                Eq(true, Until(() => second.ClientGone, 4000), "closing the link closes the pipe");
+            }
+            finally { server.Dispose(); if (second != null) second.Dispose(); try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void DiscordWithoutToken()
+        {
+            const string id = "223456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            using (var server = new FakeDiscord(null))
+            try
+            {
+                server.Answer = (cmd, args) => cmd == "AUTHORIZE" ? new Err { Code = 4000, Message = "invalid scope" } : null;
+                using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                {
+                    link.Configure(true, id);
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.SignIn, 6000), "no token: waits for the user");
+                    Thread.Sleep(300);
+                    Eq(false, server.Saw("AUTHORIZE"), "and does not pop up a request in Discord by itself");
+                    link.SignIn();
+                    Eq(true, Until(() => link.State.Status == DiscordStatus.Denied, 6000), "Connect asks, and a refusal is shown");
+                    lock (server.Commands)
+                    {
+                        var asks = Enumerable.Range(0, server.Commands.Count).Where(i => server.Commands[i] == "AUTHORIZE").ToList();
+                        Eq(2, asks.Count, "it tries the owner's scope first and then the single scopes");
+                        var a = server.Args[asks[0]]; var b = server.Args[asks[1]];
+                        Eq("rpc", string.Join(",", Json.List(a, "scopes").Select(x => Convert.ToString(x))), "first request: rpc");
+                        Eq(true, Json.List(b, "scopes").Select(x => Convert.ToString(x)).Contains("rpc.voice.write") && Json.List(b, "scopes").Select(x => Convert.ToString(x)).Contains("rpc.screenshare.write"), "second request: the single scopes");
+                        Eq("S256 " + id, Json.Str(a, "code_challenge_method") + " " + Json.Str(a, "client_id"), "PKCE, and the user's own application");
+                        Eq(43, (Json.Str(a, "code_challenge") ?? "").Length, "a code challenge is sent, no secret needed");
+                        Eq(true, Json.Str(a, "code_challenge") != Json.Str(b, "code_challenge"), "each request has its own challenge");
+                        Eq(null, Json.Str(a, "client_secret"), "no secret goes to Discord's app");
+                    }
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+
+            using (var server = new FakeDiscord(null) { Refuse = true })
+            using (var link = new DiscordLink(a => a(), Path.Combine(dir, "x.dat"), server.Prefix))
+            {
+                link.Configure(true, id);
+                Eq(true, Until(() => link.State.Status == DiscordStatus.Denied, 6000), "Discord refuses the application: shown, and no retry storm");
+                Eq(id, server.ClientId, "refused after the handshake");
+            }
+        }
+
+        static void DiscordNotThere()
+        {
+            string prefix = "bn-test-none-" + Guid.NewGuid().ToString("N").Substring(0, 8) + "-";
+            string vault = Path.Combine(Path.GetTempPath(), "bn-test-none-" + Guid.NewGuid().ToString("N") + ".dat");
+            using (var link = new DiscordLink(a => a(), vault, prefix))
+            {
+                link.Configure(true, "");
+                Eq(DiscordStatus.NoSetup, link.State.Status, "no application id: not set up");
+                link.Configure(true, "123456789012345678");
+                Eq(true, Until(() => link.State.Status == DiscordStatus.Waiting, 4000), "Discord not running: waiting, quietly");
+                link.Configure(false, "123456789012345678");
+                Eq(DiscordStatus.Off, link.State.Status, "switched off");
+                link.SetMuted(true); link.Play(new DiscordSound { Id = "1" }); link.ToggleShare(1); link.LoadSounds();
+                Eq(DiscordStatus.Off, link.State.Status, "commands without a connection do nothing");
+                link.SignIn();
+                Eq(DiscordStatus.Off, link.State.Status, "Connect while switched off does nothing");
+            }
+            Eq(null, DiscordPipe.Open(prefix, "1", null).Result, "no pipe, no connection");
+        }
+    }
+}

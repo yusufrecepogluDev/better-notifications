@@ -8,7 +8,7 @@ using System.Text;
 namespace BetterNotifications
 {
     /// <summary>Plain console tests, run with: build.ps1 -Test. All names are made up.</summary>
-    static class Tests
+    static partial class Tests
     {
         static int failed, passed;
         const string WA = AppCatalog.WhatsAppId, DC = "com.squirrel.Discord.Discord", OP = "OperaSoftware.OperaGXWebBrowser.1";
@@ -33,7 +33,7 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint();
+            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); Island();
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }

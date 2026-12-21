@@ -59,6 +59,7 @@ namespace BetterNotifications
         public static void Run(string[] a)
         {
             if (a[0] == "--make-icon") { Mark.SaveIco(a[1]); return; }
+            if (a[0] == "--make-island") { IslandShots.Make(a[1], null); return; }
             string lang = a.Length > 2 ? a[2] : "en";
             Lang.Use(lang);
             if (a[0] == "--make-card") Card(a[1]);
@@ -141,6 +142,10 @@ namespace BetterNotifications
             public event Action StatusChanged { add { } remove { } }
             public event Action AppsChanged { add { } remove { } }
             public event Action SoundFailed { add { } remove { } }
+            public DiscordStatus Discord { get { return DiscordStatus.Ready; } }
+            public bool DiscordSecret { get { return false; } }
+            public void DiscordConnect(string secret) { } public void DiscordDisconnect() { }
+            public event Action DiscordChanged { add { } remove { } }
         }
 
         static void Window(string path, string page, string open, string theme, string size)

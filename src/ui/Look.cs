@@ -169,6 +169,14 @@ namespace BetterNotifications.Ui
     <ControlTemplate.Triggers><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='ring' Property='Opacity' Value='.45'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
 </Style>
 
+<Style TargetType='PasswordBox'>
+  <Setter Property='Foreground' Value='{DynamicResource Text}'/><Setter Property='CaretBrush' Value='{DynamicResource Text}'/><Setter Property='SelectionBrush' Value='{DynamicResource Accent}'/><Setter Property='FocusVisualStyle' Value='{x:Null}'/>
+  <Setter Property='Template'><Setter.Value><ControlTemplate TargetType='PasswordBox'>
+    <Grid><Border x:Name='ring' Margin='-3' CornerRadius='9' BorderThickness='3' BorderBrush='{DynamicResource Accent}' Opacity='0'/>
+      <Border Background='{DynamicResource Field}' BorderBrush='{DynamicResource FieldLine}' BorderThickness='1' CornerRadius='6' Padding='6,4,6,5'><ScrollViewer x:Name='PART_ContentHost' VerticalAlignment='Center'/></Border></Grid>
+    <ControlTemplate.Triggers><Trigger Property='IsKeyboardFocused' Value='True'><Setter TargetName='ring' Property='Opacity' Value='.45'/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter>
+</Style>
+
 <!-- Slider -->
 <Style TargetType='Slider'>
   <Setter Property='FocusVisualStyle' Value='{StaticResource Focus}'/><Setter Property='VerticalAlignment' Value='Center'/>

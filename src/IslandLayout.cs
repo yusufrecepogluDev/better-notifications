@@ -1,0 +1,188 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+
+namespace BetterNotifications
+{
+    enum IslandPage { Media, Discord }
+    enum IslandMenu { None, Sounds, Edit, Windows }
+    enum Kind
+    {
+        Cover, Title, Artist, Line, Prev, Play, Next, MuteApp, VolApp, MutePc, VolPc, PageMedia, PageDiscord,
+        Mic, Deaf, Sounds, Share, Setup, EditToggle, Sound, SoundRow, WindowRow, Empty,
+    }
+
+    sealed class Item
+    {
+        public Kind Kind;
+        public Rectangle Rect;
+        public bool Enabled = true;
+        public int Index;
+        public bool Mirror = true;       // right-to-left languages swap the sides, except for the transport keys
+    }
+
+    sealed class Layout
+    {
+        public Size Size;
+        public readonly List<Item> Items = new List<Item>();
+
+        public Item At(Point p)
+        {
+            for (int i = Items.Count - 1; i >= 0; i--) if (Items[i].Rect.Contains(p) && Items[i].Kind != Kind.Title && Items[i].Kind != Kind.Artist && Items[i].Kind != Kind.Line && Items[i].Kind != Kind.Cover && Items[i].Kind != Kind.Empty) return Items[i];
+            return null;
+        }
+
+        public Item Find(Kind k) { foreach (var i in Items) if (i.Kind == k) return i; return null; }
+    }
+
+    /// <summary>Everything that decides what the opened island looks like.</summary>
+    sealed class IslandView
+    {
+        public IslandPage Page;
+        public bool Both;                       // two pages: the switch is shown
+        public bool Rtl;
+        public bool HasMedia, CanPrev, CanNext, CanToggle, AppVolume;
+        public DiscordStatus Discord;
+        public bool InVoice, Streaming;
+        public IslandMenu Menu;
+        public int FavCount, SoundCount, WindowCount, Scroll;
+    }
+
+    /// <summary>Sizes and places of everything on the island, in pixels. No drawing here, so it can be tested.</summary>
+    static class IslandLayout
+    {
+        public const int Width = 300, Rows = 5, RowHeight = 22, Cells = 8, Columns = 4;
+
+        static int S(float v, float k) { return (int)Math.Round(v * k); }
+        /// <summary>Both edges are rounded, not the size, so rows that touch at 100 % still touch at 125 %.</summary>
+        static Rectangle R(float x, float y, float w, float h, float k) { int x0 = S(x, k), y0 = S(y, k); return new Rectangle(x0, y0, S(x + w, k) - x0, S(y + h, k) - y0); }
+
+        /// <summary>The notch, the compact bar or the one with the title. Playing media only changes the last two.</summary>
+        public static Size RestSize(IslandMode mode, bool playing, float k, bool hover)
+        {
+            float w = 46, h = 13;
+            if (playing && mode == IslandMode.Compact) { w = 120; h = 26; }
+            else if (playing && mode == IslandMode.Title) { w = 196; h = 28; }
+            if (hover) { w *= 1.12f; h *= 1.12f; }
+            return new Size(S(w, k), S(h, k));
+        }
+
+        public static int Radius(Size s) { return s.Height / 2; }
+
+        /// <summary>Where the cover and the text go on the compact bar and the one with the title.</summary>
+        public static Rectangle RestCover(Size s, float k) { int c = s.Height - S(8, k); return new Rectangle(S(5, k), (s.Height - c) / 2, c, c); }
+        public static Rectangle RestBars(Size s, float k) { return new Rectangle(s.Width - S(5 + 14, k), S(7, k), S(14, k), s.Height - S(14, k)); }
+        public static Rectangle RestText(Size s, float k) { int x = S(5, k) + s.Height - S(8, k) + S(7, k); return new Rectangle(x, 0, s.Width - x - S(12, k), s.Height); }
+
+        public static Layout Expanded(IslandView v, float k)
+        {
+            var l = new Layout();
+            var items = l.Items;
+            int h;
+            if (v.Page == IslandPage.Media) h = MediaItems(v, k, items);
+            else h = DiscordItems(v, k, items);
+            if (v.Both)
+            {
+                items.Add(new Item { Kind = Kind.PageMedia, Rect = R(Width - 10 - 48, 8, 24, 18, k) });
+                items.Add(new Item { Kind = Kind.PageDiscord, Rect = R(Width - 10 - 24, 8, 24, 18, k) });
+            }
+            l.Size = new Size(S(Width, k), S(h, k));
+            if (v.Rtl)
+                foreach (var i in items)
+                    if (i.Mirror) i.Rect = new Rectangle(l.Size.Width - i.Rect.Right, i.Rect.Y, i.Rect.Width, i.Rect.Height);
+            return l;
+        }
+
+        static int MediaItems(IslandView v, float k, List<Item> items)
+        {
+            if (!v.HasMedia)
+            {
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, v.Both ? 220 : 280, 20, k) });
+                AddVolumes(v, k, items, 40);
+                return 40 + 18 + 8;
+            }
+            int textW = v.Both ? 170 : 220;
+            items.Add(new Item { Kind = Kind.Cover, Rect = R(10, 10, 52, 52, k) });
+            items.Add(new Item { Kind = Kind.Title, Rect = R(70, 8, textW, 18, k) });
+            items.Add(new Item { Kind = Kind.Artist, Rect = R(70, 26, textW, 16, k) });
+            // The keys keep their usual order in every language, but sit under the text, which is on the other side
+            float x = (v.Rtl ? Width - 70 - textW : 70) + (textW - 84) / 2f;
+            items.Add(new Item { Kind = Kind.Prev, Rect = R(x, 44, 24, 22, k), Enabled = v.CanPrev, Mirror = false });
+            items.Add(new Item { Kind = Kind.Play, Rect = R(x + 28, 42, 28, 26, k), Enabled = v.CanToggle, Mirror = false });
+            items.Add(new Item { Kind = Kind.Next, Rect = R(x + 60, 44, 24, 22, k), Enabled = v.CanNext, Mirror = false });            AddVolumes(v, k, items, 70);
+            return 70 + 18 + 4;
+        }
+
+        static void AddVolumes(IslandView v, float k, List<Item> items, int y)
+        {
+            items.Add(new Item { Kind = Kind.MuteApp, Rect = R(10, y, 18, 18, k), Enabled = v.AppVolume });
+            items.Add(new Item { Kind = Kind.VolApp, Rect = R(32, y, 108, 18, k), Enabled = v.AppVolume });
+            items.Add(new Item { Kind = Kind.MutePc, Rect = R(158, y, 18, 18, k) });
+            items.Add(new Item { Kind = Kind.VolPc, Rect = R(180, y, 110, 18, k) });
+        }
+
+        static int DiscordItems(IslandView v, float k, List<Item> items)
+        {
+            if (v.Discord != DiscordStatus.Ready)
+            {
+                int w = v.Both ? 220 : 280;
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 12, w, 18, k) });
+                bool setup = v.Discord == DiscordStatus.NoSetup || v.Discord == DiscordStatus.SignIn || v.Discord == DiscordStatus.Denied;
+                if (setup) items.Add(new Item { Kind = Kind.Setup, Rect = R(10, 38, 140, 26, k) });
+                return setup ? 74 : 42;
+            }
+            bool voice = v.InVoice;
+            for (int i = 0; i < 4; i++)
+            {
+                var kind = i == 0 ? Kind.Mic : i == 1 ? Kind.Deaf : i == 2 ? Kind.Sounds : Kind.Share;
+                bool on = i < 2 || voice || (kind == Kind.Share && v.Streaming);
+                items.Add(new Item { Kind = kind, Rect = R(10 + i * 54, 10, 46, 34, k), Enabled = on });
+            }
+            int bottom = 50;
+            if (v.Menu == IslandMenu.None)
+            {
+                items.Add(new Item { Kind = Kind.Line, Rect = R(10, 52, 280, 17, k) });
+                return 76;
+            }
+            items.Add(new Item { Kind = Kind.Line, Rect = R(10, 52, 240, 17, k) });
+            if (v.Menu == IslandMenu.Sounds || v.Menu == IslandMenu.Edit) items.Add(new Item { Kind = Kind.EditToggle, Rect = R(262, 50, 28, 20, k) });
+            bottom = 74;
+            if (v.Menu == IslandMenu.Sounds)
+            {
+                int n = Math.Min(Cells, v.FavCount), rows = Math.Max(1, (n + Columns - 1) / Columns);
+                if (n == 0) items.Add(new Item { Kind = Kind.Empty, Rect = R(10, bottom, 280, 28, k) });
+                for (int i = 0; i < n; i++)
+                    items.Add(new Item { Kind = Kind.Sound, Index = i, Rect = R(10 + (i % Columns) * 70, bottom + (i / Columns) * 32, 66, 28, k) });
+                return bottom + rows * 32 + 8;
+            }
+            int count = v.Menu == IslandMenu.Edit ? v.SoundCount : v.WindowCount, shown = Math.Max(1, Math.Min(Rows, count));
+            if (count == 0) items.Add(new Item { Kind = Kind.Empty, Rect = R(10, bottom, 280, 28, k) });
+            int first = Math.Max(0, Math.Min(v.Scroll, count - Rows));
+            for (int i = 0; i < Math.Min(Rows, count); i++)
+                items.Add(new Item { Kind = v.Menu == IslandMenu.Edit ? Kind.SoundRow : Kind.WindowRow, Index = first + i, Rect = R(10, bottom + i * RowHeight, 280, RowHeight, k) });
+            return bottom + (count == 0 ? 28 : shown * RowHeight) + 8;
+        }
+    }
+
+    /// <summary>Slides a long title past, with a pause between passes. Pure, so the timing can be tested.</summary>
+    static class Marquee
+    {
+        public const double PauseMs = 2500, Speed = 40, Gap = 32;     // pixels per second and pixels, at 100 %
+
+        /// <param name="ms">since the pause before this pass began</param>
+        /// <param name="wait">how long until the picture changes again (for a pause: how long it lasts)</param>
+        /// <returns>how far to the left the text is drawn; a second copy follows after textWidth + gap</returns>
+        public static float Offset(double ms, float textWidth, float viewWidth, float k, out bool moving, out double wait)
+        {
+            moving = false; wait = 0;
+            if (textWidth <= viewWidth) return 0;
+            double travel = textWidth + Gap * k, run = travel / (Speed * k) * 1000, cycle = PauseMs + run;
+            ms = ms % cycle;
+            if (ms < PauseMs) { wait = PauseMs - ms; return 0; }
+            moving = true;
+            return (float)-((ms - PauseMs) / 1000 * Speed * k);
+        }
+
+        public static float Period(float textWidth, float k) { return (float)(textWidth + Gap * k); }
+    }
+}

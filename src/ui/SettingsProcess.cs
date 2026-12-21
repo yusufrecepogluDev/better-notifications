@@ -19,12 +19,14 @@ namespace BetterNotifications.Ui
         public Settings Settings { get; private set; }
         public WatcherState State { get; private set; }
         public bool Paused { get { return paused; } }
-        public event Action StatusChanged, AppsChanged, SoundFailed;
+        public DiscordStatus Discord { get; private set; }
+        public bool DiscordSecret { get; private set; }
+        public event Action StatusChanged, AppsChanged, SoundFailed, DiscordChanged;
 
         // ------------------------------------------------------------------ start
 
-        public static string ArgumentsFor(Link tray) { return Argument + " " + tray.Handle + " " + Process.GetCurrentProcess().Id; }
-        public static bool IsFor(string[] args) { return args.Length == 3 && args[0] == Argument; }
+        public static string ArgumentsFor(Link tray, string page = null) { return Argument + " " + tray.Handle + " " + Process.GetCurrentProcess().Id + (page != null ? " " + page : ""); }
+        public static bool IsFor(string[] args) { return (args.Length == 3 || args.Length == 4) && args[0] == Argument; }
 
         public static void Run(string[] args)
         {
@@ -40,6 +42,7 @@ namespace BetterNotifications.Ui
                 parent.Exited += delegate { wpf.Dispatcher.BeginInvoke(new Action(wpf.Shutdown)); };
                 app.AddKnownApps();
                 app.window = new SettingsWindow(app);
+                if (args.Length == 4) app.window.ShowPage(args[3]);
                 wpf.Run(app.window);
             }
             app.link.Dispose();
@@ -64,9 +67,15 @@ namespace BetterNotifications.Ui
                     Later(() => StatusChanged);
                     break;
                 case Note.SoundFailed: Later(() => SoundFailed); break;
+                case Note.DiscordState:
+                    var d = text.Split(' ');
+                    Discord = (DiscordStatus)int.Parse(d[0]); DiscordSecret = d[1] == "1";
+                    Later(() => DiscordChanged);
+                    break;
                 case Note.Show:
                     if (window == null) break;
                     if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+                    if (text.Length > 0) window.ShowPage(text);
                     window.Activate();
                     break;
                 case Note.Close: if (window != null) window.Close(); break;      // sends a name that is still being typed
@@ -100,6 +109,8 @@ namespace BetterNotifications.Ui
         public void Test() { Tell(Note.Test, ""); }
         public void TestSound() { Tell(Note.TestSound, ""); }
         public void TogglePause() { paused = !paused; Tell(Note.Pause, paused ? "1" : "0"); }
+        public void DiscordConnect(string secret) { Tell(Note.DiscordConnect, secret ?? ""); }
+        public void DiscordDisconnect() { Tell(Note.DiscordDisconnect, ""); }
 
         public void ResetSettings()
         {

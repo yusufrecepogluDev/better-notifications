@@ -365,7 +365,7 @@ namespace BetterNotifications
             bool top = cfg.Position <= CardPosition.TopRight;
             int side = (int)cfg.Position % 3, margin = S(24), W = f.Card.Width, H = f.Card.Height, sh = f.Card.X;
             int x = side == 0 ? screen.Left + margin : side == 1 ? screen.Left + (screen.Width - W) / 2 : screen.Right - W - margin;
-            int yEnd = top ? screen.Top + margin : screen.Bottom - H - S(56);
+            int yEnd = top ? Math.Max(screen.Top + margin, side == 1 ? IslandForm.Reserved(screen) + S(10) : 0) : screen.Bottom - H - S(56);      // the island sits at the top centre
             int yStart = top ? screen.Top - H - sh : screen.Bottom + sh;
             int y = (int)Math.Round(yStart + (yEnd - yStart) * slide);
             cardBottom = y + H;

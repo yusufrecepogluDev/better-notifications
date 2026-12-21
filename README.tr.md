@@ -27,6 +27,7 @@ Windows, oyun oynarken bildirimlerini gizler. Better Notifications onları oyunu
 - **Kimin geçeceğini sen seçersin.** Her uygulamayı, siteyi, kişiyi ve grubu ayrı ayrı açıp kapatabilirsin.
 - **Kullandığın uygulamalarla çalışır.** WhatsApp, Discord, Telegram, tarayıcılar ve Windows bildirimi gönderen her şey.
 - **Hafiftir.** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez.
+- **Üstte küçük bir ada.** İstersen çalanı gösterir ve Discord denetimlerini sunar. Bkz. *Ada*.
 
 ## Oyun içinde
 
@@ -61,8 +62,25 @@ Uygulama saatin yanında, zil simgesinin altında çalışmaya devam eder. Ayarl
 | **Kartı değiştir** | **Ses ve efekt seç** |
 | ![Koyu görünümde kart sayfası](assets/window-card-tr.png) | ![Koyu görünümde ses ve efekt sayfası](assets/window-sound-tr.png) |
 
-## Bilmende fayda var
+## Ada
 
+Ana ekranının üst ortasında küçük, koyu bir çubuk; telefonların ön kamera çentiği gibi. Odağı hiç almaz, bir oyun ya da video ekranı kaplayınca gizlenir, küçük şeklinin dışındaki tıklamalar altındaki pencereye gider. Ayarlarda *Ada* sayfasından görünümünü seç: *Sadece çentik*, *Kompakt* (bir şey çalarken kapak ve küçük ses çubukları) ya da *Şarkı adıyla* (isim uzunsa kayar).
+
+Açmak için tıkla. Fare ayrılınca ya da başka bir yere tıklayınca kapanır. Aynı anda tek sayfa gösterir; sağ üstteki küçük anahtarla ikisi arasında geçersin.
+
+- **Medya:** kapak, şarkı adı ve sanatçı, önceki, oynat/duraklat ve sonraki; ayrıca iki ses çubuğu: biri çalan uygulama için (tarayıcıda bu bütün tarayıcıdır), biri bütün bilgisayar için. Sessize almak için hoparlöre tıkla. Uygulama diğerlerinden ayırt edilemiyorsa çubuğu kapalı kalır; böylece yanlışlıkla başka bir şeyin sesi kısılmaz.
+- **Discord:** sessize alma, sağırlaştırma, ses paneli ve pencere paylaşımı; hepsi Discord'u açmadan. Ses paneli kalemle seçtiğin en fazla 8 favoriyi gösterir. Paylaşım açık pencerelerini listeler, tek tıkla başlar. Ses paneli ve paylaşım için bir ses kanalında olmak gerekir.
+
+Discord bir uygulamanın kendisini denetlemesine yalnızca o uygulamayı yapan kişi için izin verir; bu yüzden herkes kendi uygulamasını bir kez oluşturur. Ücretsizdir ve iki dakika sürer:
+
+1. [Discord geliştirici sayfasını](https://discord.com/developers/applications) aç ve yeni bir uygulama oluştur.
+2. *Application ID* değerini (*General Information* altında) ayarlardaki *Ada* sayfasına yapıştır.
+3. *OAuth2* altında `http://127.0.0.1` yönlendirmesini ekle ve *Public Client*'ı aç. Kaydet.
+4. Ayarlarda *Bağlan*'a bas ve Discord'da çıkan isteği onayla.
+
+Uygulamanın içinde hazır bir Discord istemci kimliği ya da sırrı yoktur. 4. adımdan sonra Discord yeniden başlasa bile kendiliğinden bağlanır. Giriş bilgisi Windows hesabın için şifrelenerek `%APPDATA%\BetterNotifications\discord.dat` dosyasında durur, ayar dosyasına asla yazılmaz. *Bağlantıyı kes* onu siler.
+
+## Bilmende fayda var
 - **Hangi oyunlar?** Kenarlıksız, pencereli ve çoğu tam ekran oyun. Eski tip *exclusive* tam ekran üstüne hiçbir şey çizdirmez, orada yalnızca sesi duyarsın.
 - **Kart çıkmıyor mu?** Uygulamanın kendisi Windows bildirimi göndermeli. WhatsApp'ta veya Discord'da sessize aldığın sohbetler bildirim göndermez.
 - **WhatsApp hiç bildirim göndermiyor mu?** Kullanıcı Hesabı Denetimi tamamen kapalıysa gönderemez. Tekrar aç ve bilgisayarını yeniden başlat.
@@ -71,7 +89,7 @@ Uygulama saatin yanında, zil simgesinin altında çalışmaya devam eder. Ayarl
 
 ## Gizlilik
 
-Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. Uygulamanın indirdiği tek şey, yazan kişinin WhatsApp profil fotoğrafıdır; o da WhatsApp'ın kendi sunucusundan gelir.
+Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. Uygulama yalnızca iki durumda internete çıkar. Yazan kişinin WhatsApp profil fotoğrafını WhatsApp'ın kendi sunucusundan indirir. Discord'u kurarsan da, *Bağlan*'a bastığında giriş için ve sonra ara sıra bu girişi yenilemek için discord.com ile konuşur. Bilgisayarından başka hiçbir şey çıkmaz: medya denetimleri yalnızca Windows ile, Discord denetimleri yalnızca bilgisayarındaki Discord uygulamasıyla konuşur.
 
 ## Geliştiriciler için
 
