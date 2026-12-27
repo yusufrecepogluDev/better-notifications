@@ -141,7 +141,7 @@ namespace BetterNotifications.Ui
         }
 
         /// <summary>The defaults. The internet switch and the weather place are not undone by this: nothing would say so.</summary>
-        internal static Settings Reset(Settings old) { return new Settings { Internet = old.Internet, Weather = old.Weather }; }
+        internal static Settings Reset(Settings old) { return new Settings { Internet = old.Internet, InternetDamaged = old.InternetDamaged, Weather = old.Weather }; }
 
         /// <summary>Adds apps that Windows knows have sent notifications before.</summary>
         void AddKnownApps()

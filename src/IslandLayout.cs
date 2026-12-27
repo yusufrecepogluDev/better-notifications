@@ -37,6 +37,7 @@ namespace BetterNotifications
         public readonly List<Item> Items = new List<Item>();
         public PanelLayout Panel;               // for a page in a file of its own
         public Rectangle[] Picker;              // the places of all pages, also those out of sight; null: no picker
+        public Rectangle PickerRow;             // only an icon that is whole inside it is drawn and can be clicked
         public bool PickerScrolls;
         public int PickerTop;
 
@@ -146,12 +147,9 @@ namespace BetterNotifications
             bool more;
             l.Picker = IslandPicker.Place(v.Pages, v.Current, v.NameWidth, l.PickerTop, k, v.Rtl, out more);
             l.PickerScrolls = more;
-            var row = IslandPicker.Row(l.PickerTop, k);
+            l.PickerRow = IslandPicker.Window(v.Pages, l.PickerTop, k);
             for (int i = 0; i < l.Picker.Length; i++)
-            {
-                var seen = Rectangle.Intersect(row, l.Picker[i]);
-                if (seen.Width >= S(10, k)) items.Add(new Item { Kind = Kind.Page, Index = i, Rect = seen });
-            }
+                if (IslandPicker.Whole(l.Picker[i], l.PickerRow)) items.Add(new Item { Kind = Kind.Page, Index = i, Rect = l.Picker[i] });
             return l;
         }
 
@@ -269,40 +267,120 @@ namespace BetterNotifications
         }
     }
 
-    /// <summary>The row of pages at the bottom: icons, the open one as a pill with its name. If they do not fit, the row is moved so that the open one is in the middle.</summary>
+    /// <summary>
+    /// The row of pages at the bottom: icons, the open one as a pill with its name. When they do not fit, the icons move
+    /// closer, then the name is shortened, then left out. Only with more pages than can be shown at once the row scrolls.
+    /// </summary>
     static class IslandPicker
     {
-        public const float Height = 40, PillHeight = 28, Cell = 34, Icon = 16;
-        const float NameMost = 130;
+        public const float Height = 40, PillHeight = 28, Cell = 34, Icon = 16, Mark = 12;
+        /// <summary>The narrowest a button gets: Comfort while there is a name that can give way, Least after that.</summary>
+        public const float Comfort = 28, Least = 24;
+        public const float Chrome = 12 + Icon + 7 + 13;                 // of the pill, around its name
+        const float NameMost = 130, NameKept = 64, NameLeast = 32, Side = 12;
+        // NameKept: the icons move closer than Comfort to leave the name this much. Side: how close to the edge a full row may come
 
-        /// <summary>The part of the island the row may use.</summary>
-        public static Rectangle Row(int top, float k) { var r = IslandLayout.R(IslandLayout.Margin, 0, IslandLayout.Width - 2 * IslandLayout.Margin, PillHeight, k); r.Y = top; return r; }
+        /// <summary>The part of the island the row usually uses.</summary>
+        public static Rectangle Row(int top, float k) { return Span(IslandLayout.Margin, top, k); }
+
+        static Rectangle Span(float side, int top, float k) { var r = IslandLayout.R(side, 0, IslandLayout.Width - 2 * side, PillHeight, k); r.Y = top; return r; }
+
+        /// <summary>The part it uses for this many pages: a little more when that avoids scrolling; when it scrolls, less, for the marks.</summary>
+        public static Rectangle Window(int count, int top, float k)
+        {
+            const float usual = IslandLayout.Width - 2 * IslandLayout.Margin, most = IslandLayout.Width - 2 * Side;
+            return count * Least <= usual ? Row(top, k) : Span(count * Least <= most ? Side : Side + Mark, top, k);
+        }
+
+        /// <summary>An icon is never shown in part.</summary>
+        public static bool Whole(RectangleF place, Rectangle window) { return place.Left >= window.Left - .5f && place.Right <= window.Right + .5f; }
 
         /// <param name="nameWidth">pixels</param>
-        /// <param name="more">not all of them fit; some of the places are then outside the row</param>
+        /// <param name="more">not all of them fit; some of the places are then outside the window</param>
         public static Rectangle[] Place(int count, int current, float nameWidth, int top, float k, bool rtl, out bool more)
         {
-            var row = Row(top, k);
-            float name = Math.Min(nameWidth, NameMost * k), pill = name + (12 + Icon + 7 + 13) * k, cell = Cell * k, total = (count - 1) * cell + pill;
-            more = total > row.Width;
-            float x = row.X + (row.Width - total) / 2;
-            if (more) x = Math.Max(row.Right - total, Math.Min(row.X, row.X + row.Width / 2f - current * cell - pill / 2));
+            var window = Window(count, top, k);
+            float name = Math.Min(nameWidth, NameMost * k), chrome = Chrome * k, cell = Cell * k, pill = name + chrome, x;
+            more = count * Least > IslandLayout.Width - 2 * Side;
+            if (more)
+            {
+                // Whole buttons only, all alike, the open one in the middle
+                int seen = (int)((IslandLayout.Width - 2 * (Side + Mark)) / Least);
+                cell = pill = window.Width / (float)seen;
+                x = window.X - Math.Max(0, Math.Min(count - seen, current - seen / 2)) * cell;
+            }
+            else
+            {
+                if ((count - 1) * cell + pill > window.Width)
+                {
+                    float room = window.Width - pill, kept = Math.Min(name, NameKept * k) + chrome;
+                    cell = room / (count - 1);
+                    if (cell < Comfort * k) { cell = Comfort * k; pill = window.Width - (count - 1) * cell; }
+                    if (pill < kept) { pill = kept; cell = (window.Width - pill) / (count - 1); }
+                    if (cell < Least * k) { cell = Least * k; pill = window.Width - (count - 1) * cell; }
+                    if (pill < Math.Min(name, NameLeast * k) + chrome - .5f) cell = pill = window.Width / (float)count;       // no room for a name worth reading
+                }
+                x = window.X + (window.Width - (count - 1) * cell - pill) / 2;
+            }
             var res = new Rectangle[count];
             for (int i = 0; i < count; i++)
             {
                 float w = i == current ? pill : cell;
                 int a = (int)Math.Round(x), b = (int)Math.Round(x + w);
-                res[i] = new Rectangle(rtl ? row.X + row.Right - b : a, top, b - a, row.Height);
+                res[i] = new Rectangle(rtl ? window.X + window.Right - b : a, top, b - a, window.Height);
                 x += w;
             }
             return res;
         }
 
-        /// <summary>How visible an icon is: near an end with more behind it, it fades.</summary>
-        public static float Fade(Rectangle place, Rectangle row, float k)
+        /// <summary>Where a button is while the row changes from one page to another; now: 0..1.</summary>
+        public static RectangleF Between(Rectangle from, Rectangle to, float now) { return new RectangleF(from.X + (to.X - from.X) * now, to.Y, from.Width + (to.Width - from.Width) * now, to.Height); }
+
+        /// <summary>The label with a page's name: above its button, inside the island, clear of the row.</summary>
+        public static Rectangle Label(RectangleF place, float textWidth, int islandWidth, float k)
         {
-            float c = place.X + place.Width / 2f, d = Math.Min(c - row.X, row.Right - c), a = Math.Min(place.Width / 2f, 17 * k);
-            return Math.Max(0, Math.Min(1, (d + a * .3f) / (a * 1.3f)));
+            int edge = IslandLayout.S(8, k), h = IslandLayout.S(20, k), w = Math.Min(islandWidth - 2 * edge, (int)Math.Ceiling(textWidth + 16 * k));
+            int x = Math.Max(edge, Math.Min(islandWidth - edge - w, (int)Math.Round(place.X + (place.Width - w) / 2)));
+            return new Rectangle(x, (int)place.Y - h - IslandLayout.S(2, k), w, h);
+        }
+    }
+
+    /// <summary>Which page's name is shown for a resting mouse. Pure: the time is given.</summary>
+    sealed class PickerTip
+    {
+        public const double Ms = 450;
+        int over = -1;
+        double since;
+        bool shown, done;       // done: a click or another page put it away until the mouse comes to another button
+
+        public int Shown { get { return shown ? over : -1; } }
+
+        /// <summary>The mouse is on this button, or on none (-1).</summary>
+        /// <returns>true if a label went away</returns>
+        public bool Over(int index, double now)
+        {
+            if (index == over) return false;
+            bool was = shown;
+            over = index; since = now; shown = done = false;
+            return was;
+        }
+
+        /// <returns>true if the label appears now</returns>
+        public bool Due(double now)
+        {
+            if (Wait(now) != 0) return false;
+            return shown = true;
+        }
+
+        /// <summary>Milliseconds until it appears; -1: no timer is needed.</summary>
+        public double Wait(double now) { return over < 0 || shown || done ? -1 : Math.Max(0, since + Ms - now); }
+
+        /// <returns>true if a label went away</returns>
+        public bool Dismiss()
+        {
+            bool was = shown;
+            shown = false; done = true;
+            return was;
         }
     }
 
