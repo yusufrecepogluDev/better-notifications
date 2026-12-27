@@ -74,7 +74,7 @@ namespace BetterNotifications
                 Net.Switch(true);
                 Net.Transport = async (r, ct) => { lock (Asked) Asked.Add(r.Url); await Task.Delay(Delay, ct).ConfigureAwait(false); return FakeWeb.Ok(Answer(r.Url)); };
                 if (overlayReady) GC.KeepAlive(Overlay.Handle);
-                Service = new WeatherService(OnUi, p => { Settings.Weather = p; Service.Use(Settings); Form.Update(Settings.Clone()); }, () => TimeSpan.FromMilliseconds(Recent.Ticks()) + Later);
+                Service = new WeatherService(OnUi, p => { Settings.Weather = p; Service.Use(Settings); Form.Update(Settings.Clone()); }, () => TimeSpan.FromMilliseconds(Recent.Ticks()) + Later, () => "TR");       // the made-up weather is in degrees Celsius, wherever this runs
                 Form = new IslandForm(Settings.Clone(), OnUi, Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat"), World);
                 World.Island = Form;
                 Form.Complain = Said.Add;
