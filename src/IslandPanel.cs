@@ -25,6 +25,7 @@ namespace BetterNotifications
         public static readonly PanelInfo[] All =
         {
             new PanelInfo("media", IslandPage.Media, Glyph.Note),
+            new PanelInfo("lyrics", false, () => new LyricsPanel()),
             new PanelInfo("notifications", true, () => new RecentPanel()),
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
@@ -132,6 +133,9 @@ namespace BetterNotifications
         public virtual void DropFiles(string[] paths) { }
         /// <summary>For items with DragsOut, once the mouse has pulled one: the files to drag, or null.</summary>
         public virtual string[] DragOut(Item it) { return null; }
+
+        /// <summary>The page shows what plays: it is laid out again, and TickMs asked again, when that or its place changes.</summary>
+        public virtual bool FollowsMedia { get { return false; } }
 
         /// <summary>While the page is open, Tick runs this often. 0: never.</summary>
         public virtual int TickMs { get { return 0; } }

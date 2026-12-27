@@ -12,7 +12,8 @@ namespace BetterNotifications
     /// <summary>What is playing now.</summary>
     sealed class MediaInfo
     {
-        public string AppId = "", Title = "", Artist = "";
+        public string AppId = "", Title = "", Artist = "", Album = "";
+        public bool Video;           // Windows was told it is a video
         public bool Playing, CanToggle, CanPrev, CanNext, CanSeek;
         public TimeSpan Position, Length, StartTime;
         public DateTime PositionAt;
@@ -219,9 +220,11 @@ namespace BetterNotifications
             info.CanNext = c.IsNextEnabled;
             info.CanSeek = c.IsPlaybackPositionEnabled;
             info.PlaybackRate = pb.PlaybackRate.HasValue && pb.PlaybackRate.Value > 0 ? pb.PlaybackRate.Value : 1;
+            info.Video = pb.PlaybackType == Windows.Media.MediaPlaybackType.Video;
             var p = await Await(picked.TryGetMediaPropertiesAsync());
             if (disposed || manager == null) return;
             info.Title = p.Title ?? "";
+            info.Album = p.AlbumTitle ?? "";
             info.Artist = !string.IsNullOrEmpty(p.Artist) ? p.Artist : (p.AlbumArtist ?? "");
             if (info.Title.Length == 0 && info.Artist.Length == 0) { Set(null); return; }
             // The picture is read on every change and compared with the one shown: Windows may deliver it after the title
@@ -246,7 +249,7 @@ namespace BetterNotifications
             if (old == null) return;
             var info = new MediaInfo
             {
-                AppId = old.AppId, Title = old.Title, Artist = old.Artist,
+                AppId = old.AppId, Title = old.Title, Artist = old.Artist, Album = old.Album, Video = old.Video,
                 Playing = old.Playing, CanToggle = old.CanToggle, CanPrev = old.CanPrev, CanNext = old.CanNext,
                 CanSeek = old.CanSeek, PlaybackRate = old.PlaybackRate,
                 Cover = old.Cover,

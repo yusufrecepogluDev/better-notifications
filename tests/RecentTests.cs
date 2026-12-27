@@ -401,7 +401,7 @@ namespace BetterNotifications
         static void RecentPage()
         {
             var info = IslandPanels.Find("notifications");
-            Eq("media notifications discord", string.Join(" ", IslandPanels.All.Take(3).Select(p => p.Key)), "the page comes after media");
+            Eq("media lyrics notifications discord", string.Join(" ", IslandPanels.All.Take(4).Select(p => p.Key)), "the page comes after media and its lyrics");
             Eq(true, info.OnByDefault && new Settings().PageOn(info), "and is on");
 
             string lang = Lang.Code;

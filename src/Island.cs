@@ -93,7 +93,7 @@ namespace BetterNotifications
     /// Nothing runs while it is at rest, except what Windows tells it (events), a timer once a minute for the time and, while a
     /// bar is playing or a long title slides, a light timer.
     /// </summary>
-    sealed class IslandForm : LayeredForm, IIslandHost
+    sealed class IslandForm : LayeredForm, IIslandHost, IMediaSource
     {
         const int Gap = 8, OpenFadeMs = 300, CloseFadeMs = 170, PageFadeMs = 200, CloseDelayMs = 650;
         const float Corner = 22;
@@ -363,7 +363,7 @@ namespace BetterNotifications
         {
             cfg = s;
             bool on = cfg.Island != IslandMode.Off;
-            if (on && cfg.IslandMedia) media.Start(); else media.Stop();
+            if (on && (cfg.IslandMedia || cfg.PageOn(IslandPanels.Find("lyrics")))) media.Start(); else media.Stop();
             Discord.Configure(on && cfg.IslandDiscord, cfg.DiscordId);
             SyncPages(on, true);
             if (on) Enable(); else Disable();
@@ -1150,6 +1150,7 @@ namespace BetterNotifications
         void Rebuild()
         {
             BuildLayout();
+            if (FollowingPage) Pace(panel);       // what it waits for is known once it has seen what plays
             if (expanded) { Retarget(opening ? IslandMotion.Move.Open : IslandMotion.Move.Glide); Kick(); }
         }
 
@@ -1581,9 +1582,24 @@ namespace BetterNotifications
         void OnTimeline()
         {
             ClearSeekIfUpdated(media.Current);
-            if (!shown || !expanded || page != IslandPage.Media) return;
-            Rebuild();
+            if (!shown || !expanded) return;
+            if (page == IslandPage.Media || FollowingPage) Rebuild();
         }
+
+        bool FollowingPage { get { bool yes = false; if (page == IslandPage.Panel && panel != null) Ask(panel, "FollowsMedia", () => yes = panel.FollowsMedia); return yes; } }
+
+        MediaInfo IMediaSource.Media { get { return media.Current; } }
+        TimeSpan IMediaSource.MediaPosition
+        {
+            get
+            {
+                var m = media.Current;
+                if (seekPending && DateTime.UtcNow - seekSentAt > TimeSpan.FromSeconds(3)) seekPending = false;     // the player ignored it
+                return m == null ? TimeSpan.Zero : DisplayedPosition(m);
+            }
+        }
+        void IMediaSource.SeekTo(TimeSpan t) { var m = media.Current; if (m != null && m.HasTimeline && m.CanSeek) CommitSeek(m, t); }
+        bool IMediaSource.MediaMotion { get { return motion; } }
 
         void OnDiscord()
         {
