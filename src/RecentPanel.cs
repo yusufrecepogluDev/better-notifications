@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -37,7 +38,10 @@ namespace BetterNotifications
         public override void SettingsChanged(Settings s) { content = s.Content; hide = s.HideFromCapture; store.Sift(s); }
         public override void Opened() { Listen(true); ToTop(); }
         public override void Closed() { Listen(false); ToTop(); held = false; }
-        public override bool NothingToShow { get { return store.Rows.Count == 0; } }
+        public override bool NothingToShow { get { return Listed().Count == 0; } }
+
+        /// <summary>What a new layout shows. A row being opened is not in it: an app that never answers must not leave a blank for ever.</summary>
+        List<Recent.Entry> Listed() { return store.Rows.FindAll(e => !e.Launching); }
 
         void ToTop() { first = 0; atTop = true; slots = null; }
 
@@ -55,9 +59,10 @@ namespace BetterNotifications
         void Follow()
         {
             if (slots == null) return;
+            var list = Listed();
             foreach (var e in slots)
             {
-                int i = store.Rows.IndexOf(e);
+                int i = list.IndexOf(e);
                 if (i >= 0) { first = i; return; }
             }
         }
@@ -89,7 +94,8 @@ namespace BetterNotifications
 
         public override float Build(PanelLayout l)
         {
-            int count = store.Rows.Count;
+            var list = Listed();
+            int count = list.Count;
             laid = Math.Max(1, Math.Min(Shown, (int)((l.MostHeight - Top) / High)));
             // Under the mouse the places of the last layout stay, and with them the height
             if (!held || slots == null)
@@ -97,13 +103,13 @@ namespace BetterNotifications
                 if (!held && atTop) first = 0;
                 first = Math.Max(0, Math.Min(first, count - Math.Min(count, laid)));
                 slots = new Recent.Entry[Math.Min(laid, count - first)];
-                for (int i = 0; i < slots.Length; i++) slots[i] = store.Rows[first + i];
+                for (int i = 0; i < slots.Length; i++) slots[i] = list[first + i];
             }
-            if (count > 0 && IsOpen && Array.IndexOf(slots, store.Rows[0]) >= 0 && !store.Rows[0].Launching) store.Look();      // the newest is in sight
+            if (count > 0 && IsOpen && Array.IndexOf(slots, list[0]) >= 0) store.Look();      // the newest is in sight
             int above = 0;
-            if (slots.Length > 0) foreach (var e in store.Rows) if (e.Number > slots[0].Number && store.IsNew(e)) above++;
+            if (slots.Length > 0) foreach (var e in list) if (e.Number > slots[0].Number && store.IsNew(e)) above++;
             float height = slots.Length == 0 ? High : Top + slots.Length * High;
-            if (count == 0) { l.Text(EmptyId, 0, 0, 0, PanelLayout.Width, height); return height; }
+            if (store.Rows.Count == 0 || slots.Length == 0 && count == 0) { l.Text(EmptyId, 0, 0, 0, PanelLayout.Width, height); return height; }
             if (slots.Length == 0)
             {
                 l.Text(AboveId, 0, 0, 0, 60, High).Tag = count;       // they came while the empty list was under the mouse
@@ -222,7 +228,8 @@ namespace BetterNotifications
         {
             if (held) Follow();
             // The user's own wheel also lays out a held list afresh
-            if (!Scroll(ref first, store.Rows.Count, laid, steps) && !(held && store.Rows.Count > 0)) return false;
+            int count = Listed().Count;
+            if (!Scroll(ref first, count, laid, steps) && !(held && count > 0)) return false;
             atTop = first == 0;
             slots = null;
             return true;

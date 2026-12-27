@@ -300,6 +300,27 @@ namespace BetterNotifications
             now[0] += 4000; s.Add(twice); s.Add(again); later.Clear(); s.Open(twice); later.ForEach(a => a());
             Eq("Mert", string.Join(" ", s.Rows.Select(e => e.Toast.Title)), "also when Windows published it twice");
 
+            // A launch that never answers: a hung app must not leave a blank row for ever
+            s.Clear(); later.Clear();
+            arrive("Deniz", "one"); arrive("Mert", "two");
+            var silent = new List<Action<bool>>(); s.Launch = (t, done) => silent.Add(done);
+            Func<string> fresh = () =>
+            {
+                page.Closed(); page.IsOpen = true; page.Opened();
+                var l = new PanelLayout(1f, false); float high = page.Build(l);
+                return high + " " + string.Join(" ", l.Items.Where(i => i.Id == RecentPanel.RowId).Select(i => ((Recent.Entry)i.Tag).Toast.Title + "@" + i.Rect.Y));
+            };
+            string both = fresh();
+            s.Open(s.Rows[0].Toast);
+            string one = fresh();
+            Eq(true, one.StartsWith("72 Deniz@") && !one.Contains("Mert") && !page.NothingToShow, "a new layout leaves it out: " + one);
+            s.Open(s.Rows[1].Toast);
+            Eq("44 ", fresh(), "all of them on the way: the empty list");
+            Eq(true, page.NothingToShow, "and nothing to show");
+            silent.ForEach(d => d(false)); later.ForEach(a => a()); later.Clear();
+            Eq(both, fresh(), "a launch that failed brings its row back");
+            page.Closed(); page.IsOpen = false;
+
             // Read means seen: not while the newest is scrolled out of sight
             s.Clear(); for (int i = 0; i < 8; i++) arrive("P" + i, "m");
             page.IsOpen = true; page.Opened();
