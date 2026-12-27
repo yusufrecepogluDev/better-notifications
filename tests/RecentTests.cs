@@ -140,7 +140,7 @@ namespace BetterNotifications
                     f.Wheel_(rows().First(), -9);
                     var picker = f.CurrentLayout.Items.First(i => i.Kind == Kind.Page);
                     f.Move_(picker); arrive("I");
-                    Eq("H", names().Substring(0, 1), "over the picker nothing moves either: it would move the picker");
+                    Eq("H", names().Substring(0, 1), "over the picker nothing moves either");
                     f.Leave_();
                     Eq("I H", names().Substring(0, 3), "only leaving the island lets the list go");
                 }

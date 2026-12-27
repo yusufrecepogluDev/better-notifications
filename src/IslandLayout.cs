@@ -39,14 +39,14 @@ namespace BetterNotifications
         public Rectangle[] Picker;              // the places of all pages, also those out of sight; null: no picker
         public Rectangle PickerRow;             // only an icon that is whole inside it is drawn and can be clicked
         public bool PickerScrolls;
-        public int PickerTop;
+        public int Top, Bottom;                 // between these the page has its content; the row of pages is above
 
         public Item At(Point p)
         {
             for (int i = Items.Count - 1; i >= 0; i--)
             {
                 var it = Items[i];
-                if (!it.Rect.Contains(p) || it.Quiet || it.Kind == Kind.Panel && p.Y >= PickerTop) continue;       // what did not fit is not drawn, so it cannot be clicked
+                if (!it.Rect.Contains(p) || it.Quiet || it.Kind == Kind.Panel && (p.Y < Top || p.Y >= Bottom)) continue;       // what did not fit is not drawn, so it cannot be clicked
                 if (it.Kind == Kind.Line || it.Kind == Kind.Empty || it.Kind == Kind.Elapsed || it.Kind == Kind.Length) continue;
                 if (!it.Enabled && (it.Kind == Kind.Title || it.Kind == Kind.Artist || it.Kind == Kind.Cover || it.Kind == Kind.Seek)) continue;
                 return it;
@@ -128,26 +128,28 @@ namespace BetterNotifications
         {
             var l = new Layout();
             var items = l.Items;
-            float h;
+            const float Foot = 6;           // below the 8 to 10 that every page leaves under its last line
+            float h, above = v.Pages < 2 ? 0 : IslandPicker.Height;
+            int down = S(above, k);
             if (v.Page == IslandPage.Panel)
             {
-                const float Around = Margin + 10 + IslandPicker.Height;
-                var p = l.Panel = new PanelLayout(k, v.Rtl) { MostHeight = Math.Max(80, v.Room - Around) };
+                var p = l.Panel = new PanelLayout(k, v.Rtl) { Down = down, MostHeight = Math.Max(80, v.Room - above - Margin - 10 - Foot) };
                 float want = v.Build(p);
                 h = Margin + (want > 0 ? Math.Min(want, p.MostHeight) : 0) + 10;       // also what is not a number is 0
             }
             else h = v.Page == IslandPage.Media ? MediaItems(v, k, items) : v.Page == IslandPage.Hub ? HubItems(v, k, items) : DiscordItems(v, k, items);
-            if (v.Rtl)
-                foreach (var i in items)
-                    if (i.Mirror) i.Rect = new Rectangle(S(Width, k) - i.Rect.Right, i.Rect.Y, i.Rect.Width, i.Rect.Height);
-            if (l.Panel != null) items.AddRange(l.Panel.Items);       // mirrored already
-            l.PickerTop = S(h, k);
-            if (v.Pages < 2) { l.Size = new Size(S(Width, k), S(h + 6, k)); return l; }
-            l.Size = new Size(S(Width, k), S(h + IslandPicker.Height, k));
+            foreach (var i in items)
+                i.Rect = new Rectangle(v.Rtl && i.Mirror ? S(Width, k) - i.Rect.Right : i.Rect.X, i.Rect.Y + down, i.Rect.Width, i.Rect.Height);
+            if (l.Panel != null) items.AddRange(l.Panel.Items);       // moved and mirrored already
+            l.Bottom = down + S(h, k);
+            l.Size = new Size(S(Width, k), S(above + h + Foot, k));
+            if (v.Pages < 2) return l;
             bool more;
-            l.Picker = IslandPicker.Place(v.Pages, v.Current, v.NameWidth, l.PickerTop, k, v.Rtl, out more);
+            int top = S(IslandPicker.Top, k);
+            l.Picker = IslandPicker.Place(v.Pages, v.Current, v.NameWidth, top, k, v.Rtl, out more);
             l.PickerScrolls = more;
-            l.PickerRow = IslandPicker.Window(v.Pages, l.PickerTop, k);
+            l.PickerRow = IslandPicker.Window(v.Pages, top, k);
+            l.Top = l.PickerRow.Bottom;
             for (int i = 0; i < l.Picker.Length; i++)
                 if (IslandPicker.Whole(l.Picker[i], l.PickerRow)) items.Add(new Item { Kind = Kind.Page, Index = i, Rect = l.Picker[i] });
             return l;
@@ -268,12 +270,13 @@ namespace BetterNotifications
     }
 
     /// <summary>
-    /// The row of pages at the bottom: icons, the open one as a pill with its name. When they do not fit, the icons move
+    /// The row of pages at the top, at the same place whatever the page below it: icons, the open one as a pill with its name. When they do not fit, the icons move
     /// closer, then the name is shortened, then left out. Only with more pages than can be shown at once the row scrolls.
     /// </summary>
     static class IslandPicker
     {
-        public const float Height = 40, PillHeight = 28, Cell = 34, Icon = 16, Mark = 12;
+        public const float Top = 10, Height = 34;                       // of the row; how much further down a page begins because of it
+        public const float PillHeight = 28, Cell = 34, Icon = 16, Mark = 12;
         /// <summary>The narrowest a button gets: Comfort while there is a name that can give way, Least after that.</summary>
         public const float Comfort = 28, Least = 24;
         public const float Chrome = 12 + Icon + 7 + 13;                 // of the pill, around its name
@@ -336,12 +339,12 @@ namespace BetterNotifications
         /// <summary>Where a button is while the row changes from one page to another; now: 0..1.</summary>
         public static RectangleF Between(Rectangle from, Rectangle to, float now) { return new RectangleF(from.X + (to.X - from.X) * now, to.Y, from.Width + (to.Width - from.Width) * now, to.Height); }
 
-        /// <summary>The label with a page's name: above its button, inside the island, clear of the row.</summary>
+        /// <summary>The label with a page's name: below its button, over the page, inside the island.</summary>
         public static Rectangle Label(RectangleF place, float textWidth, int islandWidth, float k)
         {
             int edge = IslandLayout.S(8, k), h = IslandLayout.S(20, k), w = Math.Min(islandWidth - 2 * edge, (int)Math.Ceiling(textWidth + 16 * k));
             int x = Math.Max(edge, Math.Min(islandWidth - edge - w, (int)Math.Round(place.X + (place.Width - w) / 2)));
-            return new Rectangle(x, (int)place.Y - h - IslandLayout.S(2, k), w, h);
+            return new Rectangle(x, (int)Math.Ceiling(place.Bottom) + IslandLayout.S(4, k), w, h);
         }
     }
 
