@@ -25,6 +25,7 @@ namespace BetterNotifications
         public static readonly PanelInfo[] All =
         {
             new PanelInfo("media", IslandPage.Media, Glyph.Note),
+            new PanelInfo("notifications", true, () => new RecentPanel()),
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
         };

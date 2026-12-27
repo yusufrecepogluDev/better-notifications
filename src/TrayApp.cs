@@ -46,6 +46,7 @@ namespace BetterNotifications
             island.OpenSettings += page => OpenSettings(page);
             island.Discord.Changed += TellDiscord;
             link = new Link(Got);
+            Recent.Shared.Open = OpenToast;
             Chime.FileFailed += () => OnUi(() => Tell(Note.SoundFailed, ""));
 
             iconIdle = Mark.TrayIcon(false, false);
@@ -64,7 +65,7 @@ namespace BetterNotifications
             overlay.Clicked += t =>
             {
                 if (t.FromWindow) calls.Reveal(t.Id);       // there is nothing to open: the call is in WhatsApp's own window
-                else Opener.Open(t, ok => { if (ok && t.Id != 0) watcher.Remove(t.Id); });
+                else OpenToast(t);
             };
             overlay.BadgeClicked += OpenCenter;
             overlay.Acted += (t, answer) => { if (t.FromWindow) calls.Act(t.Id, answer, ok => { }); };
@@ -119,6 +120,8 @@ namespace BetterNotifications
         /// <returns>false if nothing was shown</returns>
         bool Show(Toast t)
         {
+            // Before the quiet states: what they hold back is what the island's list is most useful for
+            Recent.Shared.Add(t, Settings.HideFromCapture && !overlay.CaptureProtected);
             if (paused) return false;
             if (!t.Important && Settings.IsQuiet(DateTime.Now)) { Log.Write("Not shown: quiet hours."); return false; }
             if (Settings.OnlyInGame && !Native.IsFullscreenForeground()) return false;
@@ -187,6 +190,9 @@ namespace BetterNotifications
         int bad;
         public static int NextBad(int bad, bool ok) { return ok ? 0 : bad + 1; }
 
+        /// <summary>What a click on a card does, also one on a row of the island's list.</summary>
+        void OpenToast(Toast t) { Opener.Open(t, ok => { if (ok && t.Id != 0) watcher.Remove(t.Id); }); }
+
         void CallOver()
         {
             testCall.Stop();
@@ -212,7 +218,7 @@ namespace BetterNotifications
             var pic = t.AppId.Length > 0 ? Avatars.GetNow(t) : null;
             overlay.ShowToast(t, pic, test);
             if (s.Content != CardContent.AppOnly && Avatars.NeedsDownload(t))
-                Avatars.Download(t, b => OnUi(() => overlay.PictureArrived(t, b)));
+                Avatars.Download(t, b => OnUi(() => { Recent.Shared.Picture(t, b); overlay.PictureArrived(t, b); }));
             // In old exclusive fullscreen the sound is the only thing that gets through, so it plays twice
             if (t.Alert != AlertLevel.CardOnly || exclusive) Chime.Play(s, s.SoundFor(t.AppId), exclusive);
         }
