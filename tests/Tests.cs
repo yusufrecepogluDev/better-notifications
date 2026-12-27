@@ -65,6 +65,7 @@ namespace BetterNotifications
             if (part == "" || part == "net") NetTests(args.Length > 0 ? args[0] : "src\\lang");
             if (part == "" || part == "weather") WeatherTests();
             if (part == "" || part == "lyrics") LyricsTests();
+            if (part == "" || part == "quick") QuickTests();
             if (part == "" || part == "notespage") NotesPageTests();
             if (part == "" || part == "calendar") CalendarPageTests();
             int link;

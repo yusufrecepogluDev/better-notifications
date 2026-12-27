@@ -233,6 +233,10 @@ namespace BetterNotifications
         public string Id = "", Name = "";
         public float Level;
         public bool Muted;
+        // For the quick page, which also writes
+        public virtual void SetLevel(float level) { }
+        public virtual void SetMuted(bool muted) { }
+        public virtual bool ReadNow(out float level, out bool muted) { level = Level; muted = Muted; return false; }
         public virtual void Dispose() { }
     }
 
@@ -350,6 +354,10 @@ namespace BetterNotifications
             public Volume.IAudioEndpointVolume Control;
             VolumeEvents events;                // held here so it lives as long as Windows may call it
             IntPtr callback;
+
+            public override void SetLevel(float level) { Volume.SetOwn(Control, level); }
+            public override void SetMuted(bool muted) { Volume.SetOwn(Control, muted); }
+            public override bool ReadNow(out float level, out bool muted) { Control.GetMasterVolumeLevelScalar(out level); Control.GetMute(out muted); return true; }
 
             public void Listen(VolumeEvents e)
             {
@@ -489,7 +497,9 @@ namespace BetterNotifications
         internal Func<int, bool?> ReadOwn = Own;                // null unless it is certain
         internal Func<bool> ShiftOff = ShiftTurnsCapsOff;
 
-        public StatusWatch(Action<Action> post) : this(post, () => new CoreSound()) { }
+        internal static ISound MakeSound() { return new CoreSound(); }
+
+        public StatusWatch(Action<Action> post) : this(post, MakeSound) { }
 
         internal StatusWatch(Action<Action> post, Func<ISound> sound) { this.post = post; makeSound = sound; }
 
@@ -810,7 +820,7 @@ namespace BetterNotifications
         }
 
         /// <summary>In a class of its own, so System.Management is only loaded when this is used.</summary>
-        sealed class BrightnessEvents : IDisposable
+        internal sealed class BrightnessEvents : IDisposable
         {
             System.Management.ManagementEventWatcher watcher;
 

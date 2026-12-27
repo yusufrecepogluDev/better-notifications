@@ -109,6 +109,7 @@ namespace BetterNotifications
             StartNotes();
             StartPages();
             StartWeather();
+            StartQuick();
             island.Update(Settings.Clone());
             popups.Update(Settings);
             tray.Visible = true;
@@ -272,6 +273,7 @@ namespace BetterNotifications
             bool back = c.Internet && !Net.Enabled;
             Net.Switch(c.Internet);
             weather.Use(c);
+            ApplyQuick();
             island.Update(c);
             if (back) island.Discord.Reconnect();       // a sign-in that waited for it
             popups.Update(c);
@@ -421,6 +423,7 @@ namespace BetterNotifications
             pauseEnd = end;
             if (paused) { testCall.Stop(); waiting = null; haze.Stop(); overlay.HideNow(); } else UpdateBadge();
             Status();
+            if (quickPause != null) quickPause.Tell();
         }
 
         void BuildMenu()
@@ -495,6 +498,7 @@ namespace BetterNotifications
             tray.Dispose();
             popups.Dispose();
             island.Dispose();
+            quick.Dispose();
             reminders.Dispose();
             notes.Dispose();
             StopPages();
