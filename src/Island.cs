@@ -1714,7 +1714,7 @@ namespace BetterNotifications
             Point at;
             if (expanded || moving || !cfg.IslandHover || !Native.VisibleCursor(out at) || !bounds.Contains(at)) return;      // in a game the hidden cursor may be anywhere
             Expand();
-            if (expanded) hoverOpened = Environment.TickCount | 1;
+            if (expanded) hoverOpened = Mark(Environment.TickCount);
         }
 
         protected override void OnMouseLeave(EventArgs e)
@@ -1877,7 +1877,7 @@ namespace BetterNotifications
                 string before = pageKey;
                 var spot = OnScreenAt(e.Location);       // before the island changes under it
                 Activate(it);
-                if (it.Kind == Kind.Page && pageKey != before) { turnedAt = Environment.TickCount | 1; turnedSpot = spot; }
+                if (it.Kind == Kind.Page && pageKey != before) { turnedAt = Mark(Environment.TickCount); turnedSpot = spot; }
             }
         }
 
