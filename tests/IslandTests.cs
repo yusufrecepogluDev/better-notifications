@@ -581,7 +581,7 @@ namespace BetterNotifications
                 var info = new MediaInfo { AppId = "Fake.Player", Title = "Song \U0001F338 name", Artist = "Band", Playing = true, CanToggle = true, CanNext = true, Cover = new Bitmap(96, 96) };
                 var ready = new DiscordState { Status = DiscordStatus.Ready, InVoice = true, Channel = "Squad", Sounds = new[] { new DiscordSound { Id = "1", Name = "Quack" } } };
                 var windows = new List<ShareWindow> { new ShareWindow { Pid = 1, Title = "Notes" } };
-                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, a => a(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     foreach (float k in new[] { 1f, 1.5f, 2f })
                     {
@@ -1460,7 +1460,7 @@ namespace BetterNotifications
                     }
                 };
                 using (var link = new DiscordLink(a => a(), vault, server.Prefix))
-                using (var form = new IslandForm(new Settings { Island = IslandMode.Compact }, a => a(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d2.dat")))
+                using (var form = new IslandForm(new Settings { Island = IslandMode.Compact }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d2.dat")))
                 {
                     link.Configure(true, id);
                     Eq(true, Until(() => link.State.Status == DiscordStatus.Ready && link.State.ChannelId == "101", 8000), "ready in voice");

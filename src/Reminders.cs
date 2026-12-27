@@ -80,7 +80,7 @@ namespace BetterNotifications
         readonly Stopwatch since = new Stopwatch();      // the oldest change not yet saved
         Func<Dictionary<string, object>, bool, bool> read;
         int tries;
-        bool dirty, disposed;
+        bool dirty, disposed, forget;
         volatile bool blocked;
 
         /// <summary>Not read yet: something else holds the file.</summary>
@@ -161,6 +161,9 @@ namespace BetterNotifications
             }
         }
 
+        /// <summary>The next save leaves no older content in the .bak either: it becomes a copy of the new file.</summary>
+        public void ForgetBackup() { lock (state) forget = true; }
+
         /// <summary>Saves now what is waiting, for the end of the Windows session.</summary>
         /// <returns>false when it could not; it is tried again later</returns>
         public bool Flush()
@@ -186,7 +189,8 @@ namespace BetterNotifications
                     blocked = false;
                     late = true;
                 }
-                lock (state) { if (!dirty) return true; dirty = false; }
+                bool clean;
+                lock (state) { if (!dirty) return true; dirty = false; clean = forget; forget = false; }
                 bool saved = false;
                 try
                 {
@@ -200,13 +204,14 @@ namespace BetterNotifications
                     }
                     if (File.Exists(path)) File.Replace(tmp, path, path + ".bak", true);
                     else File.Move(tmp, path);
+                    if (clean) File.Copy(path, path + ".bak", true);
                     saved = true;
                 }
                 catch (IOException) { }
                 catch (UnauthorizedAccessException) { }
                 finally
                 {
-                    if (!saved) lock (state) { dirty = true; since.Restart(); if (!disposed) timer.Change(5000, Timeout.Infinite); }      // busy or full: again later
+                    if (!saved) lock (state) { forget |= clean; dirty = true; since.Restart(); if (!disposed) timer.Change(5000, Timeout.Infinite); }      // busy or full: again later
                 }
                 return saved;
             }

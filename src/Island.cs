@@ -1703,7 +1703,7 @@ namespace BetterNotifications
                 if (!expanded) return;
             }
             pressed = it;
-            if (typing != null && (it == null || it.Field == null || !it.Enabled)) StopTyping();
+            if (typing != null && (it == null || !it.Enabled || it.Field == null && !it.KeepsTyping)) StopTyping();
             if (it != null && it.Enabled && it.Field != null) { pressed = null; if (moving) EndMove(); StartTyping(it, ToLayout(e.Location).X); return; }
             if (it != null && it.Enabled && it.CanDrag && panel != null)
             {

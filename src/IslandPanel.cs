@@ -29,6 +29,8 @@ namespace BetterNotifications
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
             new PanelInfo("reminders", true, () => new ReminderPanel()),
+            new PanelInfo("notes", true, () => new NotesPanel()),
+            new PanelInfo("calendar", true, () => new CalendarPanel()),
             new PanelInfo("clipboard", false, () => new ClipPanel()),
             new PanelInfo("shelf", true, () => new ShelfPanel()),
         };
@@ -73,6 +75,9 @@ namespace BetterNotifications
     /// </summary>
     abstract class IslandPanel : IDisposable
     {
+        internal static Func<int> DoubleClickTime = () => System.Windows.Forms.SystemInformation.DoubleClickTime;
+        /// <summary>How long after rows have moved a click is taken for the second of a double click, and ignored.</summary>
+        protected static TimeSpan SettleTime { get { return TimeSpan.FromMilliseconds(Math.Max(400, DoubleClickTime())); } }
         IIslandHost host;
         /// <summary>The island. Not there yet in the constructor: use Start, Opened or a later call.</summary>
         internal IIslandHost Host

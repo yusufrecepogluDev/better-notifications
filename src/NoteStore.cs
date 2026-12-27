@@ -22,6 +22,8 @@ namespace BetterNotifications
         readonly List<Todo> todos = new List<Todo>();
         List<KeyValuePair<int, Todo>> deleted;      // the last delete, each with its place
         string note = "";
+        readonly string[] drafts = { "", "" };
+        static readonly string[] DraftKeys = { "todoDraft", "noteDraft" };
 
         public event Action Changed;
 
@@ -40,6 +42,29 @@ namespace BetterNotifications
                 lock (gate) { if (note == (value ?? "")) return; note = value ?? ""; }
                 Touch();
             }
+        }
+
+        /// <summary>Reads, changes and writes the note as one step, also against the loading on another thread.</summary>
+        /// <param name="change">gets the note and gives the new one, or null to leave it</param>
+        public bool ChangeNote(Func<string, string> change)
+        {
+            lock (gate)
+            {
+                var next = change(note);
+                if (next == null || next == note) return false;
+                note = next;
+            }
+            Touch();
+            return true;
+        }
+
+        /// <summary>What is typed and not yet submitted, 0 for a to-do and 1 for a note: kept over an exit. Nobody is told.</summary>
+        public string Draft(int which) { lock (gate) return drafts[which]; }
+        public void SetDraft(int which, string text)
+        {
+            lock (gate) { if (drafts[which] == (text ?? "")) return; drafts[which] = text ?? ""; }
+            if (string.IsNullOrEmpty(text)) file.ForgetBackup();      // what was deleted must not live on there
+            file.Changed();
         }
 
         /// <summary>The saved note and to-dos are not in yet, because something holds their file. What is typed meanwhile is kept.</summary>
@@ -144,6 +169,8 @@ namespace BetterNotifications
                 return new Dictionary<string, object>
                 {
                     { "note", note },
+                    { DraftKeys[0], drafts[0] },
+                    { DraftKeys[1], drafts[1] },
                     { "todos", todos.Select(t => new Dictionary<string, object> { { "id", t.Id }, { "text", t.Text }, { "done", t.Done },
                         { "day", t.Day.HasValue ? t.Day.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "" } }).ToList() }
                 };
@@ -165,6 +192,17 @@ namespace BetterNotifications
                     DateTime day;
                     bool has = DateTime.TryParseExact(Json.Str(o, "day") ?? "", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
                     if (!todos.Any(t => t.Id == id) && !read.Any(t => t.Id == id)) read.Add(new Todo { Id = id, Text = text, Done = Json.Flag(o, false, "done"), Day = has ? day : (DateTime?)null });
+                }
+                // What has been typed while the file could not be read stays in the box; the saved draft then becomes a line
+                for (int i = 0; merge && i < 2; i++)
+                {
+                    var old = Json.At(data, DraftKeys[i]) as string;
+                    if (string.IsNullOrEmpty(old)) continue;
+                    if (drafts[i].Length == 0) { drafts[i] = old; continue; }
+                    if (drafts[i].StartsWith(old, StringComparison.Ordinal)) continue;
+                    if (i == 0) read.Add(new Todo { Id = Guid.NewGuid().ToString("N"), Text = old });
+                    else note = note.Length == 0 ? old : note + "\n" + old;
+                    file.Changed();
                 }
                 // the saved ones first, then what was added meanwhile
                 if (merge) todos.InsertRange(0, read);

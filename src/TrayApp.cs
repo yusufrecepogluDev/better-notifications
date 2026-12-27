@@ -104,6 +104,7 @@ namespace BetterNotifications
             watcher.Start();
             calls.Start();
             StartReminders();
+            StartNotes();
             StartPages();
             island.Update(Settings.Clone());
             popups.Update(Settings);
@@ -213,7 +214,7 @@ namespace BetterNotifications
             overlay.SetPending(allowed ? pending : 0);
         }
 
-        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); FlushPages(); }
+        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); notes.Flush(); FlushPages(); }
 
         void Alert(Toast t, Settings test)
         {
@@ -263,6 +264,7 @@ namespace BetterNotifications
             calls.HideRing = c.HideCallWindow;
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
             ApplyReminders();
+            ApplyNotes();
             ApplyPages();
             island.Update(c);
             popups.Update(c);
@@ -455,6 +457,7 @@ namespace BetterNotifications
             popups.Dispose();
             island.Dispose();
             reminders.Dispose();
+            notes.Dispose();
             StopPages();
             overlay.HideNow();
             overlay.Dispose();

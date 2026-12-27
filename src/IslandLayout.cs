@@ -26,6 +26,7 @@ namespace BetterNotifications
         public bool CanDrag;
         public bool DragsOut;            // can be pulled out of the island as a file, see IslandPanel.DragOut
         public IslandTextField Field;    // a text box
+        public bool KeepsTyping;         // a button that belongs to the text box: a click on it leaves the keyboard there
         public object Tag = null;               // free for the panel
         public bool Mirror = true;       // right-to-left languages swap the sides, except for the transport keys
     }
