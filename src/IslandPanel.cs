@@ -29,6 +29,8 @@ namespace BetterNotifications
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
             new PanelInfo("reminders", true, () => new ReminderPanel()),
+            new PanelInfo("notes", true, () => new NotesPanel()),
+            new PanelInfo("calendar", true, () => new CalendarPanel()),
         };
 
         public static PanelInfo Find(string key) { return Array.Find(All, p => p.Key == key); }
