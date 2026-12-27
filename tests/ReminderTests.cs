@@ -292,6 +292,7 @@ report friday 10am => 01-01 10:00
                 Eq(false, rs.Flush(), "nothing written over a file not yet read");
                 foreach (var h in hold) h.Dispose();
                 for (int i = 0; i < 200 && (rs.Loading || n.Loading); i++) Thread.Sleep(30);
+                for (int i = 0; i < 100; i++) { lock (rang) if (rang.Count > 0) break; Thread.Sleep(30); }      // told on another thread
                 Thread.Sleep(50);
                 Eq("False False", rs.Loading + " " + n.Loading, "loaded once let go");
                 Eq("old,later,new", string.Join(",", rs.All.Select(r => r.Text)), "merged");
