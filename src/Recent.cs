@@ -22,16 +22,18 @@ namespace BetterNotifications
         {
             public Toast Toast;
             public Bitmap Picture;          // small; rows of the same person share it
-            public bool NameHidden;         // the island could not be hidden from capture when it came
             public long At;                 // of Clock
+            internal bool Tried;            // to read the picture
             internal long Number;
         }
 
         /// <summary>Newest first.</summary>
         public readonly List<Entry> Rows = new List<Entry>();
         public event Action Changed;
-        /// <summary>Does what a click on the card does. Set by the app.</summary>
-        public Action<Toast> Open;
+        /// <summary>Opens the chat or app and says, on any thread, whether there was something to open. Set by the app.</summary>
+        public Action<Toast, Action<bool>> Launch;
+        /// <summary>Runs on the UI thread. Set by the app.</summary>
+        public Action<Action> Post = a => a();
         /// <summary>Milliseconds that go on while the computer sleeps and that nobody can set.</summary>
         public Func<long> Clock = Ticks;
         /// <summary>The picture that is there right away, or null. The store disposes it.</summary>
@@ -46,34 +48,57 @@ namespace BetterNotifications
         /// <summary>Something newer than the last look at the page.</summary>
         public bool Unread { get { return Rows.Count > 0 && Rows[0].Number > seen; } }
         public void Look() { seen = number; }
+        public bool IsNew(Entry e) { return e.Number > seen; }
 
-        public void Add(Toast t, bool nameHidden)
+        public void Add(Toast t)
         {
             if (!on || t.Skip || t.Ringing || t.FromWindow) return;      // a ringing call is not something to read later; a missed one is
-            long now = Clock();
-            var e = new Entry { Toast = t, NameHidden = nameHidden, At = now - (long)(Math.Max(0, t.AgeSeconds) * 1000), Number = ++number };
-            var same = Rows.Find(x => x.Toast.CountKey == t.CountKey && x.Toast.Body == t.Body && x.Toast.Sender == t.Sender && Math.Abs(e.At - x.At) < Twice);
-            if (!nameHidden && t.AppId.Length > 0)
-            {
-                var had = Rows.Find(x => x.Picture != null && x.Toast.CountKey == t.CountKey && x.Toast.ImageSrc == t.ImageSrc);
-                if (had != null) e.Picture = had.Picture;
-                else
-                    try { using (var b = Pictures(t)) e.Picture = Small(b); }
-                    catch (Exception) { }       // initials then
-            }
-            Rows.Insert(0, e);
-            if (same != null) Drop(same);
+            long at = Clock() - (long)(Math.Max(0, t.AgeSeconds) * 1000);
+            // The first one stays: it is the one the card shows
+            if (Rows.Exists(x => x.Toast.CountKey == t.CountKey && x.Toast.Body == t.Body && x.Toast.Sender == t.Sender && Math.Abs(at - x.At) < Twice)) return;
+            Rows.Insert(0, new Entry { Toast = t, At = at, Number = ++number });
             while (Rows.Count > Most) Drop(Rows[Rows.Count - 1]);
             Told();
         }
 
-        /// <summary>The card's picture was downloaded. <paramref name="b"/> stays the caller's.</summary>
+        /// <summary>
+        /// Reads the picture of a row that is about to show one, once. Those that had a card got theirs from it, see Picture,
+        /// so nothing is read for rows nobody looks at.
+        /// </summary>
+        public void Load(Entry e)
+        {
+            if (e.Tried || e.Picture != null) return;
+            e.Tried = true;
+            var t = e.Toast;
+            var had = Rows.Find(x => x.Picture != null && x.Toast.CountKey == t.CountKey && x.Toast.ImageSrc == t.ImageSrc);
+            if (had != null) e.Picture = had.Picture;
+            else if (t.AppId.Length > 0)
+                try { using (var b = Pictures(t)) e.Picture = Small(b); }
+                catch (Exception) { }       // initials then
+        }
+
+        /// <summary>The picture of a card, at hand or just downloaded. <paramref name="b"/> stays the caller's.</summary>
         public void Picture(Toast t, Bitmap b)
         {
-            var mine = Rows.FindAll(x => !x.NameHidden && x.Toast.CountKey == t.CountKey);
+            var mine = Rows.FindAll(x => x.Toast.CountKey == t.CountKey);
             if (mine.Count == 0) return;
             var small = Small(b);
             foreach (var e in mine) { var old = e.Picture; e.Picture = small; Let(old); }
+            Told();
+        }
+
+        /// <summary>A click on a card or a row: its row goes once something was really opened.</summary>
+        public void Open(Toast t)
+        {
+            if (Launch != null) Launch(t, ok => { if (ok) Post(() => { var e = Rows.Find(x => x.Toast == t); if (e != null) Remove(e); }); });
+        }
+
+        /// <summary>What the filters would block now does not stay in the list.</summary>
+        public void Sift(Settings s)
+        {
+            var blocked = Rows.FindAll(e => Filter.Check(s, e.Toast) != null);
+            if (blocked.Count == 0) return;
+            foreach (var e in blocked) Drop(e);
             Told();
         }
 

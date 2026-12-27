@@ -8,12 +8,14 @@ namespace BetterNotifications
     /// <summary>The island's page of recent notifications, to read them after their cards are gone. See Recent.</summary>
     sealed class RecentPanel : IslandPanel
     {
-        public const int RowId = 1, DropId = 2, ClearId = 3, EmptyId = 4;
+        public const int RowId = 1, DropId = 2, ClearId = 3, EmptyId = 4, AboveId = 5;
         const int Shown = 5, High = 44, Top = 28, LongestText = 200;
 
         Recent store;
         CardContent content = CardContent.Sender;
-        bool started, listening;
+        bool started, listening, hide, held;       // held: the mouse is over the page
+        bool atTop = true;                          // where the user left the list
+        Recent.Entry anchor;                        // the first row on screen
         int first, laid = Shown;           // laid: rows on screen, fewer on a low one
 
         public RecentPanel() : this(Recent.Shared) { }
@@ -32,9 +34,20 @@ namespace BetterNotifications
         }
 
         public override void Start() { started = true; store.On = true; }
-        public override void SettingsChanged(Settings s) { content = s.Content; }
-        public override void Opened() { Listen(true); store.Look(); }
-        public override void Closed() { Listen(false); first = 0; }
+        public override void SettingsChanged(Settings s) { content = s.Content; hide = s.HideFromCapture; store.Sift(s); }
+        public override void Opened() { Listen(true); ToTop(); }
+        public override void Closed() { Listen(false); ToTop(); held = false; }
+        public override bool NothingToShow { get { return store.Rows.Count == 0; } }
+
+        void ToTop() { first = 0; atTop = true; anchor = null; }
+
+        public override void MouseOver(bool over)
+        {
+            held = over;
+            if (over || !atTop || first == 0) return;
+            ToTop();
+            OnChanged();
+        }
         public override void Dispose()
         {
             Listen(false);
@@ -48,7 +61,19 @@ namespace BetterNotifications
             if (on) store.Changed += More; else store.Changed -= More;
         }
 
-        void More() { store.Look(); OnChanged(); }
+        // Under the mouse, or scrolled away from the top: what is on screen stays where it is
+        void More()
+        {
+            if (held || !atTop)
+            {
+                int i = store.Rows.IndexOf(anchor);
+                if (i >= 0) first = i;
+            }
+            OnChanged();
+        }
+
+        /// <summary>Names and faces, only where the card would show them now.</summary>
+        bool Names { get { return content != CardContent.AppOnly && (!hide || Host.CaptureProtected); } }
 
         /// <summary>Only while the page is on screen: the ages move on.</summary>
         public override int TickMs { get { return 15000; } }
@@ -56,19 +81,25 @@ namespace BetterNotifications
         public override float Build(PanelLayout l)
         {
             int count = store.Rows.Count;
-            if (count == 0) { l.Text(EmptyId, 0, 0, 0, PanelLayout.Width, High); return High; }
+            if (count == 0) { ToTop(); l.Text(EmptyId, 0, 0, 0, PanelLayout.Width, High); return High; }
             float clear = IslandCanvas.TextWidth(Lang.T("island.notifications.clear"), IslandCanvas.Small, false, l.K) / l.K + 20;
             clear = Math.Min(PanelLayout.Width, clear);
             l.Add(ClearId, 0, PanelLayout.Width - clear, 0, clear, 22);
-            int n = Math.Min(count, Math.Max(1, Math.Min(Shown, (int)((l.MostHeight - Top) / High))));
-            laid = n;
-            first = Math.Max(0, Math.Min(first, count - n));
+            laid = Math.Max(1, Math.Min(Shown, (int)((l.MostHeight - Top) / High)));
+            if (!held && atTop) first = 0;
+            first = Math.Max(0, Math.Min(first, held ? count - 1 : count - Math.Min(count, laid)));
+            int n = Math.Min(laid, count - first);
+            anchor = store.Rows[first];
+            if (first == 0 && IsOpen) store.Look();      // the newest is in sight
+            int above = 0;
+            for (int i = 0; i < first; i++) if (store.IsNew(store.Rows[i])) above++;
+            if (above > 0) l.Text(AboveId, 0, 0, 0, 60, 22).Tag = above;
             for (int i = 0; i < n; i++)
             {
                 var e = store.Rows[first + i];
                 float y = Top + i * High;
-                l.Add(RowId, first + i, 0, y, PanelLayout.Width, High).Tag = e;
-                l.Add(DropId, first + i, PanelLayout.Width - 28, y + (High - 24) / 2, 24, 24).Tag = e;      // after the row: found first
+                l.Add(RowId, i, 0, y, PanelLayout.Width, High).Tag = e;
+                l.Add(DropId, i, PanelLayout.Width - 28, y + (High - 24) / 2, 24, 24).Tag = e;      // after the row: found first
             }
             return Top + n * High;
         }
@@ -76,7 +107,10 @@ namespace BetterNotifications
         /// <summary>The two lines of a row: what the card would have said, each as one line.</summary>
         public void Words(Recent.Entry e, out string head, out string line)
         {
-            OverlayForm.CardText(e.Toast, content, !e.NameHidden && content != CardContent.AppOnly, out head, out line);
+            int count = e.Toast.Count;
+            e.Toast.Count = 1;      // a row is one message
+            OverlayForm.CardText(e.Toast, content, Names, out head, out line);
+            e.Toast.Count = count;
             if (e.Toast.Kind == ToastKind.Call && line == Lang.T("card.call")) line = Lang.T("card.new");      // it does not ring any more
             head = OneLine(head);
             line = OneLine(line);
@@ -105,6 +139,7 @@ namespace BetterNotifications
                         c.Label(Lang.T("island.notifications.clear"), it.Rect, IslandCanvas.Small, false, c.Lit(it) ? 240 : 170, true);
                         break;
                     case RowId: Row(c, it, e); break;
+                    case AboveId: c.Label("\u2191 " + it.Tag, it.Rect, IslandCanvas.Small, true, 235); break;
                     case DropId: Cross(c, it); break;
                 }
             }
@@ -118,7 +153,8 @@ namespace BetterNotifications
             Rectangle text;
             var box = c.Lead(it.Rect, 30, 28, out text);
             var t = e.Toast;
-            bool names = !e.NameHidden && content != CardContent.AppOnly;
+            bool names = Names;
+            if (names) store.Load(e);
             var icon = t.AppId.Length > 0 ? AppCatalog.IconOf(t.AppId) : null;
             var mode = c.G.InterpolationMode;
             c.G.InterpolationMode = InterpolationMode.HighQualityBicubic;
@@ -157,14 +193,18 @@ namespace BetterNotifications
             var e = it.Tag as Recent.Entry;
             if (it.Id == ClearId) { store.Clear(); OnChanged(); return; }
             if (e == null || !store.Rows.Contains(e)) return;
-            var open = store.Open;
-            store.Remove(e);
-            if (it.Id != RowId) { OnChanged(); return; }
+            if (it.Id != RowId) { store.Remove(e); OnChanged(); return; }
             CloseIsland();
-            if (open != null) open(e.Toast);
+            store.Open(e.Toast);       // the row goes if that opens something
         }
 
-        public override bool Wheel(Item it, int steps) { return Scroll(ref first, store.Rows.Count, laid, steps); }
+        public override bool Wheel(Item it, int steps)
+        {
+            if (!Scroll(ref first, store.Rows.Count, laid, steps)) return false;
+            atTop = first == 0;
+            anchor = store.Rows[first];
+            return true;
+        }
 
         // ------------------------------------------------------------------ pictures and tests
 
@@ -175,6 +215,8 @@ namespace BetterNotifications
             long now = 100L * 86400000;
             store = new Recent { On = true, Clock = () => now, Pictures = Face };
             content = scene == "sender" ? CardContent.Sender : CardContent.Message;
+            hide = false;
+            ToTop();
             if (scene == "empty") return;
             if (scene == "long")
             {
@@ -195,7 +237,7 @@ namespace BetterNotifications
 
         void Made(string who, string sender, string body, int secondsAgo, ToastKind kind = ToastKind.Direct)
         {
-            store.Add(new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Title = who, Sender = sender, Body = body, Kind = sender.Length > 0 ? ToastKind.Group : kind, AgeSeconds = secondsAgo }, false);
+            store.Add(new Toast { AppId = AppCatalog.WhatsAppId, AppName = "WhatsApp", Title = who, Sender = sender, Body = body, Kind = sender.Length > 0 ? ToastKind.Group : kind, AgeSeconds = secondsAgo });
         }
 
         /// <summary>A drawn face for some of the made-up people; the others get initials.</summary>

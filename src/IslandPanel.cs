@@ -51,6 +51,8 @@ namespace BetterNotifications
         void OpenSettings(string page);
         void EndTyping();
         void Post(Action action);
+        /// <summary>The island can be hidden from screen capture and is (LayeredForm.CaptureProtected).</summary>
+        bool CaptureProtected { get; }
     }
 
     enum DragStep { Start, Move, End }
@@ -90,6 +92,15 @@ namespace BetterNotifications
         public virtual void Opened() { }
         public virtual void Closed() { }
         public virtual void Dispose() { }
+        /// <summary>
+        /// The mouse came over the open page (true) or left it (false); the picker is not part of the page. For lists that
+        /// change by themselves: what is under the mouse must stay what it is until the mouse has left. After Closed the
+        /// mouse counts as away, without a call. A click only reaches an item with the same Id, Index and Tag (Equals) as
+        /// the one that was pressed, so put into Tag what a row stands for.
+        /// </summary>
+        public virtual void MouseOver(bool over) { }
+        /// <summary>The page has nothing on it now: the island does not choose to open on it by itself.</summary>
+        public virtual bool NothingToShow { get { return false; } }
 
         /// <summary>Adds the items of the page to <paramref name="l"/>; nothing is drawn here.</summary>
         /// <returns>the height of the content, in units (pixels at 100 %). More than l.MostHeight does not fit on the screen and is cut off: scroll instead</returns>
