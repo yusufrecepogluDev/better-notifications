@@ -141,6 +141,7 @@ namespace BetterNotifications
             public void Apply() { } public void Test() { } public void TestSound(string appId) { } public void TogglePause() { } public void ResetSettings() { }
             public event Action StatusChanged { add { } remove { } }
             public event Action AppsChanged { add { } remove { } }
+            public event Action SettingsReplaced { add { } remove { } }
             public event Action SoundFailed { add { } remove { } }
             public DiscordStatus Discord { get { return DiscordStatus.Ready; } }
             public bool DiscordSecret { get { return false; } }

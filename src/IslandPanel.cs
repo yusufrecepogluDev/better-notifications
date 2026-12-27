@@ -31,6 +31,8 @@ namespace BetterNotifications
             new PanelInfo("reminders", true, () => new ReminderPanel()),
             new PanelInfo("notes", true, () => new NotesPanel()),
             new PanelInfo("calendar", true, () => new CalendarPanel()),
+            new PanelInfo("clipboard", false, () => new ClipPanel()),
+            new PanelInfo("shelf", true, () => new ShelfPanel()),
             new PanelInfo("weather", true, () => new WeatherPanel()),
         };
 
@@ -76,7 +78,7 @@ namespace BetterNotifications
     {
         internal static Func<int> DoubleClickTime = () => System.Windows.Forms.SystemInformation.DoubleClickTime;
         /// <summary>How long after rows have moved a click is taken for the second of a double click, and ignored.</summary>
-        protected static TimeSpan SettleTime { get { return TimeSpan.FromMilliseconds(Math.Max(400, DoubleClickTime())); } }
+        protected internal static TimeSpan SettleTime { get { return TimeSpan.FromMilliseconds(Math.Max(400, DoubleClickTime())); } }
         IIslandHost host;
         /// <summary>The island. Not there yet in the constructor: use Start, Opened or a later call.</summary>
         internal IIslandHost Host
@@ -124,6 +126,12 @@ namespace BetterNotifications
         /// <summary>For items with CanDrag, which get this instead of Click. The point is in the pixels of Item.Rect.
         /// Every Start is followed by one End, also when the page is left or another window takes the mouse; End then has the last point.</summary>
         public virtual void Drag(Item it, Point at, DragStep step) { }
+
+        /// <summary>Files can be dropped onto the island for this page; a drag over it opens it here.</summary>
+        public virtual bool TakesFiles { get { return false; } }
+        public virtual void DropFiles(string[] paths) { }
+        /// <summary>For items with DragsOut, once the mouse has pulled one: the files to drag, or null.</summary>
+        public virtual string[] DragOut(Item it) { return null; }
 
         /// <summary>While the page is open, Tick runs this often. 0: never.</summary>
         public virtual int TickMs { get { return 0; } }

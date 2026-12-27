@@ -60,6 +60,8 @@ namespace BetterNotifications
             if (part == "" || part == "status") Status();
             if (part == "" || part == "popups") Popups();
             if (part == "" || part == "recent") RecentTests();
+            if (part == "" || part == "clippage") ClipPageTests();
+            if (part == "" || part == "shelfpage") ShelfPageTests();
             if (part == "" || part == "net") NetTests(args.Length > 0 ? args[0] : "src\\lang");
             if (part == "" || part == "weather") WeatherTests();
             if (part == "" || part == "notespage") NotesPageTests();

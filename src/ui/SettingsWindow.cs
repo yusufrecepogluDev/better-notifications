@@ -27,6 +27,7 @@ namespace BetterNotifications.Ui
         void ResetSettings();
         event Action StatusChanged;
         event Action AppsChanged;
+        event Action SettingsReplaced;      // all of Settings is another object now
         event Action SoundFailed;      // the user's sound file could not be played
         DiscordStatus Discord { get; }
         bool DiscordSecret { get; }
@@ -80,10 +81,11 @@ namespace BetterNotifications.Ui
             PreviewKeyDown += OnKey;
             app.StatusChanged += UpdateStatus;
             app.AppsChanged += OnAppsChanged;
+            app.SettingsReplaced += Rebuild;
             app.SoundFailed += OnFileFailed;
             app.DiscordChanged += OnDiscordChanged;
             Closing += delegate { Commit(); };
-            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; };
+            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SettingsReplaced -= Rebuild; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; };
             Build();
         }
 
@@ -187,6 +189,18 @@ namespace BetterNotifications.Ui
         }
 
         TextBlock fileHelp;
+        internal bool Editable { get { return column.IsEnabled; } }
+        internal string StoredIn = Settings.Dir;      // the tests look elsewhere
+        internal bool Says(string text) { return Under(column).OfType<TextBlock>().Any(t => t.Text == text); }
+        internal Button Offers(string text) { return Under(column).OfType<Button>().FirstOrDefault(b => text.Equals(b.Content)); }
+        static IEnumerable<DependencyObject> Under(DependencyObject o)
+        {
+            foreach (var c in LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>())
+            {
+                yield return c;
+                foreach (var d in Under(c)) yield return d;
+            }
+        }
         void OnFileFailed() { Dispatcher.BeginInvoke(new Action(() => { if (fileHelp != null) fileHelp.Text = Lang.T("alert.file.failed"); })); }
 
         StackPanel CaptionButtons()
@@ -294,6 +308,14 @@ namespace BetterNotifications.Ui
                 case "island": IslandSettingsPage(); break;
                 case "general": GeneralPage(); break;
                 default: AboutPage(); break;
+            }
+            // Stand-ins for a file that could not be read: shown, not to be changed
+            column.IsEnabled = !S.Unread;
+            if (S.Unread)
+            {
+                var locked = Soft(Lang.T("settings.locked"), 13.5);
+                locked.Margin = new Thickness(0, 0, 0, 12);
+                column.Children.Insert(0, locked);
             }
             Fit();
             scroll.ScrollToVerticalOffset(offset);
@@ -463,6 +485,7 @@ namespace BetterNotifications.Ui
 
         void Changed()
         {
+            if (S.Unread) return;
             app.Apply();
             foreach (var p in previews) p.Update(S, sample);
         }
@@ -762,7 +785,14 @@ namespace BetterNotifications.Ui
                 Switch("popup.brightness", () => S.IslandBrightness, v => S.IslandBrightness = v);
             }
             Group(Lang.T("island.pages"));
-            foreach (var info in IslandPanels.All) { var p = info; Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v)); }
+            foreach (var info in IslandPanels.All)
+            {
+                var p = info;
+                if (p.Key != "clipboard") { Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v)); continue; }
+                Switch(p.NameKey, () => S.PageOn(p), v => { S.TurnClipboardPage(v); LookLater(); });
+                Switch("island.clipboard.keep", () => S.ClipboardKeep, v => { S.TurnClipboardKeep(v); LookLater(); });
+                StoredLine();
+            }
 
             Group(Lang.T("island.setup"));
             var steps = new StackPanel { Margin = new Thickness(14, 12, 14, 6) };
@@ -845,6 +875,30 @@ namespace BetterNotifications.Ui
                 Rebuild();
                 return null;
             });
+        }
+
+        /// <summary>Beside the clipboard switches: something is stored that they do not ask for.</summary>
+        void StoredLine()
+        {
+            var key = ClipService.Line(S, StoredIn);
+            if (key == null || Settings.Load(System.IO.Path.Combine(StoredIn, "settings.ini"), true).Unread) return;
+            var box = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
+            box.Children.Add(Soft(Lang.T(key), 12.5));
+            if (S.KeepStored)
+            {
+                var delete = new Button { Content = Lang.T("island.clipboard.delete"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+                delete.Click += delegate { S.KeepStored = false; Changed(); LookLater(); };
+                box.Children.Add(delete);
+            }
+            AddRow(box, 14);
+        }
+
+        /// <summary>The tray erases or reads in its own time: once it has had it, the line is looked at again.</summary>
+        void LookLater()
+        {
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            t.Tick += delegate { t.Stop(); Rebuild(); };
+            t.Start();
         }
 
         void Rebuild() { Dispatcher.BeginInvoke(new Action(() => KeepFocus(Build))); }

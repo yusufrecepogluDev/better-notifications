@@ -72,6 +72,7 @@ namespace BetterNotifications
         public bool IslandMedia = true, IslandDiscord = true, IslandHub = true;
         public SortedDictionary<string, bool> IslandPages = new SortedDictionary<string, bool>(StringComparer.Ordinal);      // the other pages of the island that were switched by the user, by key; see PageOn
         public IslandClock IslandClock = IslandClock.Time;
+        public bool ClipboardKeep = false;     // the clipboard page's list is also saved, encrypted; the page itself is a PageOn
         public bool IslandHover = false;       // opens when the mouse rests on it, not only on a click
         public IslandInGame IslandGame = IslandInGame.Hide;     // over a game or video that fills the screen
         // The island's short messages, see StatusFlash. Lock keys are off: for them Windows sends the app every key press
@@ -97,6 +98,11 @@ namespace BetterNotifications
             }
         }
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
+
+        /// <summary>The file is there and could not be read: these are stand-ins, and nothing may be written or erased because of them.</summary>
+        public bool Unread;
+        /// <summary>The file was found damaged: stored data is not erased for the defaults that took its place, until the page is switched off by hand.</summary>
+        public bool KeepStored;
 
         public static string Dir
         {
@@ -164,19 +170,89 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ load / save
 
-        public static Settings Load()
+        /// <summary>A choice made by hand. Switched off, nothing that was stored stays, what a damaged file left too.</summary>
+        public void TurnClipboardPage(bool on)
         {
-            try
-            {
-                if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath, Encoding.UTF8));
-                return MigrateOld() ?? new Settings();
-            }
-            catch (Exception ex) { Log.Write("Settings could not be read: " + ex.GetType().Name); return new Settings(); }
+            if (!on && PageOn(IslandPanels.Find("clipboard"))) KeepStored = false;
+            SetPage("clipboard", on);
         }
 
-        public static Settings Parse(string text)
+        public void TurnClipboardKeep(bool on)
         {
-            var s = new Settings();
+            if (!on && ClipboardKeep) KeepStored = false;
+            ClipboardKeep = on;
+        }
+
+        const string StandIns = "# stand-ins\n";      // first line of a message about settings that were not read; never in the file
+
+        /// <summary>What the tray and the settings window send each other.</summary>
+        public string ForWindow() { return (Unread ? StandIns : "") + Serialize(); }
+
+        /// <summary>What holds after a change from the settings window, or null if it is refused: nothing is changed by or on stand-ins.</summary>
+        public static Settings Take(Settings current, string fromWindow)
+        {
+            if (current.Unread || fromWindow.StartsWith(StandIns, StringComparison.Ordinal)) return null;
+            var s = Parse(fromWindow);
+            var page = IslandPanels.Find("clipboard");
+            s.KeepStored = current.KeepStored && s.KeepStored      // the window may drop it, never bring it back
+                && !(current.PageOn(page) && !s.PageOn(page)) && !(current.ClipboardKeep && !s.ClipboardKeep);
+            return s;
+        }
+
+        /// <returns>the settings from the file, if ours are stand-ins and it can be read now; else null</returns>
+        public static Settings Reread(Settings current, string path = null)
+        {
+            if (!current.Unread) return null;
+            var read = Load(path, true);
+            return read.Unread ? null : read;
+        }
+
+        public static Settings Load(string path = null, bool quiet = false)
+        {
+            string file = path ?? FilePath;
+            try
+            {
+                if (File.Exists(file))
+                {
+                    int known;
+                    var text = File.ReadAllText(file, Encoding.UTF8);
+                    bool zeros = text.IndexOf('\0') >= 0;       // a write cut off by a power cut, maybe only in part
+                    if (zeros) text = string.Join("\n", Array.FindAll(text.Split('\n'), l => l.IndexOf('\0') < 0));
+                    var s = Parse(text, out known);
+                    if (known == 0) return Damaged(file);      // zeros, empty, rubbish
+                    if (zeros)
+                    {
+                        Damaged(file); s.KeepStored = true;      // what could be read holds
+                        if (!Array.Exists(text.Split('\n'), l => l.TrimStart('\uFEFF', ' ').StartsWith("Internet=", StringComparison.OrdinalIgnoreCase))) s.Internet = false;
+                    }
+                    return s;
+                }
+                return MigrateOld() ?? new Settings();
+            }
+            catch (Exception ex)
+            {
+                bool held = ex is IOException || ex is UnauthorizedAccessException;
+                if (!held || !quiet) Log.Write("Settings could not be read: " + ex.GetType().Name);
+                return held ? new Settings { Unread = true, Internet = false } : Damaged(file);      // not online until we know that we may
+            }
+        }
+
+        /// <summary>Keeps a copy of what was there; returns defaults, saved like any others. No secret is ever in the file.</summary>
+        static Settings Damaged(string file)
+        {
+            Log.Write("The settings file is damaged; defaults apply to what could not be read.");
+            try { if (!File.Exists(file + ".bad")) File.Copy(file, file + ".bad"); }
+            catch (Exception ex) { Log.Write("No copy of it could be kept: " + ex.GetType().Name); }
+            return new Settings { KeepStored = true, Internet = false };       // it may have been switched off
+        }
+
+        public static Settings Parse(string text) { int known; return Parse(text, out known); }
+
+        /// <param name="known">how many settings of ours it held</param>
+        static Settings Parse(string text, out int known)
+        {
+            known = 0;
+            var s = new Settings { Unread = text.StartsWith(StandIns, StringComparison.Ordinal) };
             AppRule app = null;
             bool clock = false, notch = false;
             foreach (var raw in text.Split('\n'))
@@ -199,7 +275,7 @@ namespace BetterNotifications
                 if (eq <= 0) continue;
                 string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
                 if (app != null) { SetApp(app, k, v); continue; }
-                s.Set(k, v);
+                if (s.Set(k, v)) known++;
                 if (k.Equals("IslandClock", StringComparison.OrdinalIgnoreCase)) clock = true;
                 if (k.Equals("Island", StringComparison.OrdinalIgnoreCase)) notch = v.Equals("Notch", StringComparison.OrdinalIgnoreCase);
             }
@@ -207,9 +283,9 @@ namespace BetterNotifications
             return s;
         }
 
-        void Set(string k, string v)
+        bool Set(string k, string v)
         {
-            if (k.StartsWith("IslandPage.", StringComparison.OrdinalIgnoreCase)) { SetPage(k.Substring(11).ToLowerInvariant(), Bool(v, false)); return; }      // also pages this version does not know: they are kept
+            if (k.StartsWith("IslandPage.", StringComparison.OrdinalIgnoreCase)) { SetPage(k.Substring(11).ToLowerInvariant(), Bool(v, false)); return true; }      // also pages this version does not know: they are kept
             switch (k.ToLowerInvariant())
             {
                 case "language": Language = v.Length > 0 ? v : "auto"; break;
@@ -237,6 +313,7 @@ namespace BetterNotifications
                 case "islandmedia": IslandMedia = Bool(v, IslandMedia); break;
                 case "islanddiscord": IslandDiscord = Bool(v, IslandDiscord); break;
                 case "islandhub": IslandHub = Bool(v, IslandHub); break;
+                case "clipboardkeep": ClipboardKeep = Bool(v, ClipboardKeep); break;
                 case "islandclock": IslandClock = Enum_(v, IslandClock); break;
                 case "islandhover": IslandHover = Bool(v, IslandHover); break;
                 case "islandgame": IslandGame = Enum_(v, IslandGame); break;
@@ -251,7 +328,10 @@ namespace BetterNotifications
                 case "weatherlat": WeatherLat = v; break;
                 case "weatherlon": WeatherLon = v; break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
+                case "keepstored": KeepStored = Bool(v, KeepStored); break;
+                default: return false;
             }
+            return true;
         }
 
         static void SetApp(AppRule a, string k, string v)
@@ -289,6 +369,7 @@ namespace BetterNotifications
             sb.AppendLine("ClickOpens=" + B(ClickOpens));
             sb.AppendLine("HideFromCapture=" + B(HideFromCapture));
             sb.AppendLine("HideCallWindow=" + B(HideCallWindow));
+            if (KeepStored) sb.AppendLine("KeepStored=1");
             sb.AppendLine("Sound=" + Sound);
             sb.AppendLine("Volume=" + Volume);
             sb.AppendLine("SoundFile=" + SoundFile);
@@ -302,6 +383,7 @@ namespace BetterNotifications
             sb.AppendLine("IslandHub=" + B(IslandHub));
             foreach (var p in IslandPages) sb.AppendLine("IslandPage." + p.Key + "=" + B(p.Value));
             sb.AppendLine("IslandClock=" + IslandClock);
+            sb.AppendLine("ClipboardKeep=" + B(ClipboardKeep));
             sb.AppendLine("IslandHover=" + B(IslandHover));
             sb.AppendLine("IslandGame=" + IslandGame);
             sb.AppendLine("IslandSound=" + B(IslandSound));
@@ -336,16 +418,18 @@ namespace BetterNotifications
             return sb.ToString();
         }
 
-        public void Save()
+        public void Save(string path = null)
         {
+            if (Unread) return;      // never over a file that was not read
             try
             {
-                Directory.CreateDirectory(Dir);
+                string file = path ?? FilePath;
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
                 // Write next to the old file first, so a crash never leaves half a settings file.
-                string tmp = FilePath + ".tmp";
+                string tmp = file + ".tmp";
                 File.WriteAllText(tmp, Serialize(), new UTF8Encoding(true));
-                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
-                else File.Move(tmp, FilePath);
+                if (File.Exists(file)) File.Replace(tmp, file, null);
+                else File.Move(tmp, file);
             }
             catch (Exception ex) { Log.Write("Settings could not be saved: " + ex.GetType().Name); }
         }
