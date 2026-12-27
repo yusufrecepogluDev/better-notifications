@@ -25,6 +25,7 @@ namespace BetterNotifications
         public bool Quiet;               // only a place to draw into, not for the mouse
         public bool CanDrag;
         public IslandTextField Field;    // a text box
+        public bool KeepsTyping;         // a button that belongs to the text box: a click on it leaves the keyboard there
         public object Tag = null;               // free for the panel
         public bool Mirror = true;       // right-to-left languages swap the sides, except for the transport keys
     }

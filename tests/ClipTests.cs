@@ -371,7 +371,9 @@ namespace BetterNotifications
                     long length = new FileInfo(path).Length;
                     back.Add(ClipData.OfText("debounced"));
                     // Only the size is looked at while waiting: opening the file could get in the way of the writing
-                    for (int i = 0; i < 300 && new FileInfo(path).Length == length; i++) { System.Threading.Thread.Sleep(10); }
+                    // (and while it is being replaced there is no file for a moment)
+                    Func<long> now = () => { try { return new FileInfo(path).Length; } catch (FileNotFoundException) { return length; } };
+                    for (int i = 0; i < 300 && now() == length; i++) { System.Threading.Thread.Sleep(10); }
                     s.Flush();
                     Eq(4, load().Items.Count, "written a moment later by itself");
                     back.Clear();

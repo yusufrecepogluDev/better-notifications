@@ -105,6 +105,7 @@ namespace BetterNotifications
             watcher.Start();
             calls.Start();
             StartReminders();
+            StartNotes();
             StartWeather();
             island.Update(Settings.Clone());
             popups.Update(Settings);
@@ -214,7 +215,7 @@ namespace BetterNotifications
             overlay.SetPending(allowed ? pending : 0);
         }
 
-        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); }
+        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); notes.Flush(); }
 
         void Alert(Toast t, Settings test)
         {
@@ -264,6 +265,7 @@ namespace BetterNotifications
             calls.HideRing = c.HideCallWindow;
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
             ApplyReminders();
+            ApplyNotes();
             bool back = c.Internet && !Net.Enabled;
             Net.Switch(c.Internet);
             weather.Use(c);
@@ -459,6 +461,7 @@ namespace BetterNotifications
             popups.Dispose();
             island.Dispose();
             reminders.Dispose();
+            notes.Dispose();
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();

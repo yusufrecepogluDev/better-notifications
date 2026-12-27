@@ -42,7 +42,9 @@ namespace BetterNotifications
         /// <summary>Where the caret was drawn last, for the window of an input method (Chinese, Japanese, Korean).</summary>
         internal Rectangle CaretAt;
 
-        public string Text { get { return text; } set { text = Clean(value); if (text.Length > MaxLength) text = Cut(text, MaxLength); caret = anchor = text.Length; view = 0; } }
+        public string Text { get { return text; } set { text = Clean(value); if (text.Length > MaxLength) text = Cut(text, MaxLength); caret = anchor = text.Length; view = 0; WasCut = false; } }
+        /// <summary>What was last put in did not fit, and the rest of it was left out.</summary>
+        public bool WasCut { get; private set; }
         public int Caret { get { return caret; } }
         public int SelectionStart { get { return Math.Min(caret, anchor); } }
         public int SelectionLength { get { return Math.Abs(caret - anchor); } }
@@ -113,8 +115,9 @@ namespace BetterNotifications
         {
             s = Clean(s);
             int from = SelectionStart, len = SelectionLength, room = MaxLength - (text.Length - len);
-            if (s.Length > room) s = Cut(s, room);
-            if (s.Length == 0 && len == 0) return;
+            WasCut = s.Length > room;
+            if (WasCut) s = Cut(s, room);
+            if (s.Length == 0 && len == 0) { if (WasCut && Changed != null) Changed(); return; }      // nothing went in: still to be told
             text = text.Remove(from, len).Insert(from, s);
             caret = anchor = from + s.Length;
             Edited();
@@ -126,6 +129,7 @@ namespace BetterNotifications
             int from = SelectionStart;
             text = text.Remove(from, SelectionLength);
             caret = anchor = from;
+            WasCut = false;
             Edited();
         }
 

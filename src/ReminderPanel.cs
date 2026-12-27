@@ -31,10 +31,11 @@ namespace BetterNotifications
         List<Entry> fake;
         int first, visible = Most;
         When offered;                   // what the line under the box says, and for which text
+        string offeredAt;               // its moment, in words
         string offeredFor;
         string order;                   // of the rows, and since when
         TimeSpan moved = TimeSpan.FromDays(-1);     // long ago
-        static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(400);
+        TimeSpan clickSaved = TimeSpan.FromDays(-1);
 
         public ReminderPanel() : this(null, () => TimeZoneInfo.Local) { }
 
@@ -133,16 +134,25 @@ namespace BetterNotifications
         /// Enter, or a click on the line under the box: saves what that line says. If it says something about another text, or its
         /// time has passed, the line is made again and the next Enter counts.
         /// </summary>
-        void Save()
+        void Save() { TrySave(); }
+
+        /// <summary>"Press Enter" only while Enter would arrive here.</summary>
+        string Offer()
         {
-            if (Engine == null) return;
-            if (offered == null || offeredFor != Field.Text || offered.Utc <= now()) { OnChanged(); return; }
+            return Lang.T(Field.Focused ? offered.Guess ? "rem.guess" : "rem.set" : offered.Guess ? "rem.guessclick" : "rem.click", offeredAt);
+        }
+
+        bool TrySave()
+        {
+            if (Engine == null) return false;
+            if (offered == null || offeredFor != Field.Text || offered.Utc <= now()) { OnChanged(); return false; }
             order = null;       // the new row is the user's own doing: nothing has to settle
             Engine.Add(offered.Text, offered.Utc);
             Field.Text = "";
             offered = null;
             first = 0;
             OnChanged();
+            return true;
         }
 
         // ------------------------------------------------------------------ the list
@@ -189,10 +199,11 @@ namespace BetterNotifications
             {
                 var found = Understood();
                 bool ok = found != null && found.Utc > now();
-                if (ok) { offered = found; offeredFor = Field.Text; PreviewText = Lang.T(found.Guess ? "rem.guess" : "rem.set", ReminderService.Moment(found.Utc, now(), zone())); }
+                if (ok) { offered = found; offeredFor = Field.Text; offeredAt = ReminderService.Moment(found.Utc, now(), zone()); PreviewText = Offer(); }
                 else PreviewText = Lang.T(found == null ? "rem.notime" : "rem.past");
                 var line = l.Add(Preview, 0, 0, y, w, 24);
                 line.Quiet = !ok;
+                line.KeepsTyping = ok;
                 y += 28;
             }
 
@@ -236,6 +247,7 @@ namespace BetterNotifications
                 {
                     case Box: c.Field(it); break;
                     case Preview:
+                        if (!it.Quiet && offered != null) PreviewText = Offer();      // the keyboard may have come or gone since
                         if (!it.Quiet) c.Plate(r, c.Lit(it) ? 44 : 22, 8);
                         c.Label(PreviewText, new Rectangle(r.X + c.S(10), r.Y, r.Width - c.S(20), r.Height), 12.5f, false, it.Quiet ? 140 : 240);
                         break;
@@ -289,7 +301,9 @@ namespace BetterNotifications
         public override void Click(Item it)
         {
             if (it == null || Engine == null) return;
-            if (it.Id == Preview) { Save(); return; }
+            // the line under the box is gone after a click saved it, and all below has moved up
+            if (source.Uptime - clickSaved < SettleTime) return;
+            if (it.Id == Preview) { if (TrySave()) clickSaved = source.Uptime; return; }
             if (it.Id == Preset)
             {
                 // Words in the box without a time are the timer's name
@@ -304,7 +318,7 @@ namespace BetterNotifications
                 // by what it was made for, not by its place; and not while rows have just jumped under the mouse
                 string id = it.Tag as string;
                 var e = Shown.Find(x => x.Id == id);
-                if (e == null || it.Id < Pause || source.Uptime - moved < Settle) return;
+                if (e == null || it.Id < Pause || source.Uptime - moved < SettleTime) return;
                 switch (it.Id)
                 {
                     case Pause: if (e.Paused) Engine.Resume(e.Id); else Engine.Pause(e.Id); break;
