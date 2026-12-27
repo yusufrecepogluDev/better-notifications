@@ -147,6 +147,7 @@ namespace BetterNotifications
             new KeyValuePair<string, Action>("join and read races", DiscordJoinAndReadRaces),
             new KeyValuePair<string, Action>("no token", DiscordWithoutToken),
             new KeyValuePair<string, Action>("no Discord", DiscordNotThere),
+            new KeyValuePair<string, Action>("ping while Discord writes", DiscordPingWhileWriting),
         };
 
         static void IslandLink(int only)
@@ -1657,6 +1658,38 @@ namespace BetterNotifications
                 }
             }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        /// <summary>Discord asks for a sign of life and goes on writing before it reads. An answer written by the thread that reads would leave both waiting for each other.</summary>
+        static void DiscordPingWhileWriting()
+        {
+            string prefix = "bn-test-" + Guid.NewGuid().ToString("N").Substring(0, 10) + "-";
+            using (var pipe = new NamedPipeServerStream(prefix + "0", PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous))
+            {
+                bool pong = false, heard = false;
+                Action<int, string> send = (op, text) => { var b = Ipc.Encode(op, text); pipe.WriteAsync(b, 0, b.Length).GetAwaiter().GetResult(); };
+                var server = new Thread(() =>
+                {
+                    try
+                    {
+                        pipe.WaitForConnection();
+                        Ipc.Read(pipe).GetAwaiter().GetResult();      // the handshake
+                        send(Ipc.Frame, "{\"cmd\":\"DISPATCH\",\"evt\":\"READY\",\"data\":{},\"nonce\":null}");
+                        send(Ipc.Ping, "{\"x\":1}");
+                        for (int i = 0; i < 3; i++) send(Ipc.Frame, "{\"cmd\":\"DISPATCH\",\"evt\":\"TEST\",\"data\":{},\"nonce\":null}");
+                        var p = Ipc.Read(pipe).GetAwaiter().GetResult();
+                        pong = p != null && p.Op == Ipc.Pong && p.Text == "{\"x\":1}";
+                    }
+                    catch (Exception) { }      // the pipe was closed under it: the checks below say what is missing
+                }) { IsBackground = true };
+                server.Start();
+                int events = 0;
+                var link = DiscordPipe.Open(prefix, "1", d => { d.Event += (e, x) => { if (Interlocked.Increment(ref events) == 3) heard = true; }; return true; }).Result;
+                Eq(true, link != null, "connected");
+                Eq(true, Until(() => Volatile.Read(ref heard), 4000), "what Discord writes after a ping is read");
+                Eq(true, Until(() => Volatile.Read(ref pong), 4000), "and the ping is answered");
+                if (link != null) link.Dispose();
+            }
         }
 
         static void DiscordNotThere()

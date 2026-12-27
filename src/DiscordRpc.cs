@@ -185,7 +185,8 @@ namespace BetterNotifications
 
         bool Handle(Ipc.Packet p)
         {
-            if (p.Op == Ipc.Ping) { Send(Ipc.Pong, p.Text); return true; }
+            // Not from here: this is the thread that reads (see Call). Discord may be writing to us at this moment, and both would wait forever.
+            if (p.Op == Ipc.Ping) { Task.Run(() => Send(Ipc.Pong, p.Text)); return true; }
             var d = Json.Parse(p.Text) as Dictionary<string, object>;
             if (p.Op == Ipc.Close) { ready.TrySetResult(d != null ? (Json.Str(d, "message") ?? "closed") : "closed"); return false; }
             if (d == null) return true;
