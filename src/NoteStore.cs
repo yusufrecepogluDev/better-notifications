@@ -22,6 +22,8 @@ namespace BetterNotifications
         readonly List<Todo> todos = new List<Todo>();
         List<KeyValuePair<int, Todo>> deleted;      // the last delete, each with its place
         string note = "";
+        readonly string[] drafts = { "", "" };
+        static readonly string[] DraftKeys = { "todoDraft", "noteDraft" };
 
         public event Action Changed;
 
@@ -40,6 +42,28 @@ namespace BetterNotifications
                 lock (gate) { if (note == (value ?? "")) return; note = value ?? ""; }
                 Touch();
             }
+        }
+
+        /// <summary>Reads, changes and writes the note as one step, also against the loading on another thread.</summary>
+        /// <param name="change">gets the note and gives the new one, or null to leave it</param>
+        public bool ChangeNote(Func<string, string> change)
+        {
+            lock (gate)
+            {
+                var next = change(note);
+                if (next == null || next == note) return false;
+                note = next;
+            }
+            Touch();
+            return true;
+        }
+
+        /// <summary>What is typed and not yet submitted, 0 for a to-do and 1 for a note: kept over an exit. Nobody is told.</summary>
+        public string Draft(int which) { lock (gate) return drafts[which]; }
+        public void SetDraft(int which, string text)
+        {
+            lock (gate) { if (drafts[which] == (text ?? "")) return; drafts[which] = text ?? ""; }
+            file.Changed();
         }
 
         /// <summary>The saved note and to-dos are not in yet, because something holds their file. What is typed meanwhile is kept.</summary>
@@ -144,6 +168,8 @@ namespace BetterNotifications
                 return new Dictionary<string, object>
                 {
                     { "note", note },
+                    { DraftKeys[0], drafts[0] },
+                    { DraftKeys[1], drafts[1] },
                     { "todos", todos.Select(t => new Dictionary<string, object> { { "id", t.Id }, { "text", t.Text }, { "done", t.Done },
                         { "day", t.Day.HasValue ? t.Day.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "" } }).ToList() }
                 };
@@ -157,6 +183,8 @@ namespace BetterNotifications
                 bool whole = n != null && data.ContainsKey("todos");
                 // something typed while the file could not be read: keep both
                 if (merge && !string.IsNullOrEmpty(n) && note != n && !note.StartsWith(n + "\n")) { if (note.Length > 0) file.Changed(); note = note.Length == 0 ? n : n + "\n" + note; }
+                // what has been typed meanwhile is newer
+                for (int i = 0; merge && i < 2; i++) if (drafts[i].Length == 0) drafts[i] = Json.At(data, DraftKeys[i]) as string ?? "";
                 var read = new List<Todo>();
                 foreach (var o in Json.List(data, "todos"))
                 {

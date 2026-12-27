@@ -73,6 +73,9 @@ namespace BetterNotifications
     /// </summary>
     abstract class IslandPanel : IDisposable
     {
+        internal static Func<int> DoubleClickTime = () => System.Windows.Forms.SystemInformation.DoubleClickTime;
+        /// <summary>How long after rows have moved a click is taken for the second of a double click, and ignored.</summary>
+        protected static TimeSpan SettleTime { get { return TimeSpan.FromMilliseconds(Math.Max(400, DoubleClickTime())); } }
         IIslandHost host;
         /// <summary>The island. Not there yet in the constructor: use Start, Opened or a later call.</summary>
         internal IIslandHost Host

@@ -15,7 +15,7 @@ namespace BetterNotifications
             string lang = Lang.Code;
             try
             {
-                foreach (var test in new Action[] { CalendarMonth, CalendarDots, CalendarMidnight, CalendarLanguages })
+                foreach (var test in new Action[] { CalendarMonth, CalendarDots, CalendarMidnight, CalendarLanguages, CalendarSources })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -52,6 +52,28 @@ namespace BetterNotifications
             {
                 Page.Dispose(); Reminders.Dispose(); Notes.Dispose();
                 try { Directory.Delete(Dir, true); } catch (IOException) { }
+            }
+        }
+
+        static void CalendarSources()
+        {
+            using (var w = new Wall())
+            {
+                w.Lay();
+                Eq(Lang.T("cal.empty") + "|", w.Page.EmptyText + "|" + w.Page.Status, "both sources there");
+                w.Notes.Switch(false); w.Lay();
+                Eq(true, w.Page.EmptyText != Lang.T("cal.empty") && w.Page.EmptyText.Contains(Lang.T("island.notes")), "says which page is off: " + w.Page.EmptyText);
+                w.Reminders.Switch(false); w.Lay();
+                Eq(true, w.Page.EmptyText.Contains(Lang.T("island.reminders")) && w.Page.EmptyText.Contains(Lang.T("island.notes")), "both: " + w.Page.EmptyText);
+            }
+            using (var w = new Wall())
+            {
+                w.Notes.Store.Add("x", Sunday.Date); w.Notes.Flush(); w.Notes.Dispose();
+                using (new FileStream(Path.Combine(w.Dir, "notes.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    w.Notes.Switch(true); w.Lay();
+                    Eq(Lang.T("cal.loading"), w.Page.EmptyText, "a source still loading is not an empty day");
+                }
             }
         }
 

@@ -14,9 +14,10 @@ namespace BetterNotifications
         {
             JsonFile.Report = m => Reports.Add(m);      // never the real log
             string lang = Lang.Code;
+            IslandPanel.DoubleClickTime = () => 200;        // not this computer's
             try
             {
-                foreach (var test in new Action[] { PageTyping, PageLists, PageSwitch, PageDelivery, PageCard, PageInIsland, PageLanguages, PageShownIsSaved, PageLocked, PageNothingLost, PageZone, PageWrongRow, PageReplaced, PageLengthFirst, PageCardLate, PageWords, PageNoWaiting, PageOldRings, PageUnitWords, PagePresetThenPause })
+                foreach (var test in new Action[] { PageTyping, PageLists, PageSwitch, PageDelivery, PageCard, PageInIsland, PageLanguages, PageShownIsSaved, PageLocked, PageNothingLost, PageZone, PageWrongRow, PageReplaced, PageLengthFirst, PageCardLate, PageWords, PageNoWaiting, PageOldRings, PageUnitWords, PagePresetThenPause, PageClickSave, PageDoubleClick })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -337,6 +338,40 @@ namespace BetterNotifications
                 Eq(true, d.Page.PreviewText.Contains("?"), "an English line with \"her\": " + d.Page.PreviewText);
                 d.Type("20 dk her g\u00FCn"); d.Lay();
                 Eq(Lang.T("rem.notime"), d.Page.PreviewText, "a Turkish repeat");
+            }
+        }
+
+        static void PageClickSave()
+        {
+            using (var d = new Desk())
+            {
+                Action<int, int> click = (id, i) => d.Page.Click(d.Lay().Find(id, i));      // Press waits a moment of its own
+                d.Type("tea in 20 min"); click(ReminderPanel.Preview, 0);
+                d.Clock.Pass(TimeSpan.FromMilliseconds(150));
+                click(ReminderPanel.Preset, 2);
+                click(ReminderPanel.Remove, 0);
+                Eq("1 0", d.Service.Engine.All.Count + " " + d.Service.Engine.Timers.Count, "the second click of a double click on the line under the box does nothing");
+                d.Clock.Pass(TimeSpan.FromMilliseconds(400));
+                click(ReminderPanel.Preset, 2);
+                Eq(1, d.Service.Engine.Timers.Count, "a moment later it does");
+            }
+        }
+
+        static void PageDoubleClick()
+        {
+            using (var d = new Desk())
+            {
+                IslandPanel.DoubleClickTime = () => 900;
+                try
+                {
+                    foreach (var n in new[] { "a", "b", "c" }) d.Service.Engine.Add(n, Sunday.AddHours(n[0] - 'a' + 1));
+                    d.Lay(); d.Clock.Pass(TimeSpan.FromSeconds(2));
+                    d.Page.Click(d.Lay().Find(ReminderPanel.Remove, 0)); d.Lay();
+                    d.Clock.Pass(TimeSpan.FromMilliseconds(700));
+                    d.Page.Click(d.Lay().Find(ReminderPanel.Remove, 0));
+                    Eq("b,c", d.Titles(), "Windows' double click time counts when it is longer");
+                }
+                finally { IslandPanel.DoubleClickTime = () => 200; }
             }
         }
 

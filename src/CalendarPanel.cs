@@ -41,6 +41,8 @@ namespace BetterNotifications
         DateTime laidDay;
         int first, listed;
         public DateTime Month;
+        /// <summary>Why the month may not show all there is: a page that is off, or notes still being read. Or nothing.</summary>
+        public string Status = "", EmptyText = "";
         public string Title = "";
         public string[] WeekNames = new string[0];
         public Cell[] Cells = new Cell[0];
@@ -117,6 +119,21 @@ namespace BetterNotifications
             return list;
         }
 
+        string Missing()
+        {
+            if (fake != null) return fakeOff ? Lang.T("cal.off", Lang.T("island.reminders")) : "";
+            var engine = reminders == null ? null : reminders.Engine;
+            var store = notes == null ? null : notes.Store;
+            var off = new List<string>();
+            if (engine == null) off.Add(Lang.T("island.reminders"));
+            if (store == null) off.Add(Lang.T("island.notes"));
+            string text = off.Count == 0 ? "" : Lang.T("cal.off", string.Join(", ", off));
+            if (engine != null && engine.Loading || store != null && store.Loading) text += (text.Length > 0 ? " \u00B7 " : "") + Lang.T("cal.loading");
+            return text;
+        }
+
+        bool fakeOff;
+
         static string[] DayNames()
         {
             try { return CultureInfo.GetCultureInfo(Lang.Code).DateTimeFormat.AbbreviatedDayNames; }
@@ -169,6 +186,8 @@ namespace BetterNotifications
             float y = GridTop + 6 * CellHeight + 4;
             bool here = chosen.Month == Month.Month && chosen.Year == Month.Year;
             Listed = here ? days[chosen].OrderBy(e => e.Reminder ? 0 : 1).ToList() : new List<Entry>();      // reminders come in their order of time
+            Status = Missing();
+            EmptyText = Status.Length > 0 ? Status : Lang.T("cal.empty");      // "nothing" only when everything was asked
             l.Text(Picked, here ? 1 : 0, 0, y, w, 18).Tag = here ? (object)chosen : null;
             y += 20;
             int rows = Math.Max(1, Math.Min(Rows, (int)((l.MostHeight - y) / RowHeight)));
@@ -199,9 +218,14 @@ namespace BetterNotifications
                     case WeekName: c.Label(WeekNames[it.Index], r, IslandCanvas.Small, false, 130, true); break;
                     case Day: DrawDay(c, it, Cells[it.Index]); break;
                     case Picked:
-                        c.Label(it.Tag == null ? Lang.T("cal.pick") : IslandTime.Date((DateTime)it.Tag, "island.clock.pattern"), r, IslandCanvas.Small, it.Tag != null, 160);
+                        string day = it.Tag == null ? Lang.T("cal.pick") : IslandTime.Date((DateTime)it.Tag, "island.clock.pattern");
+                        c.Label(day, r, IslandCanvas.Small, it.Tag != null, 160);
+                        // at the far side, unless the line for an empty day says it
+                        if (Status.Length == 0 || l.Find(Nothing) != null) break;
+                        int used = (int)Math.Ceiling(IslandCanvas.TextWidth(day, IslandCanvas.Small, it.Tag != null, c.K)) + c.S(12);
+                        c.LabelEnd(Status, new Rectangle(c.Rtl ? r.X : r.X + used, r.Y, r.Width - used, r.Height), IslandCanvas.Small, false, 190);
                         break;
-                    case Nothing: c.Label(Lang.T("cal.empty"), r, IslandCanvas.Body, false, 140); break;
+                    case Nothing: c.Label(EmptyText, r, IslandCanvas.Body, false, 140); break;
                     case Line: DrawLine(c, it, Listed[it.Index]); break;
                 }
             }
@@ -296,7 +320,7 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ pictures
 
-        public override string[] Scenes { get { return new[] { "month", "day", "other" }; } }
+        public override string[] Scenes { get { return new[] { "month", "day", "other", "off" }; } }
 
         public override void Fake(string scene)
         {
@@ -310,6 +334,7 @@ namespace BetterNotifications
             var day = at.Date;
             month = scene == "other" ? new DateTime(2030, 4, 1) : (DateTime?)null;
             selected = null;
+            fakeOff = scene == "off";
             fake = new List<Entry>
             {
                 new Entry { Date = day.AddDays(-6), Text = tr ? "Faturayı öde" : ar ? "ادفع الفاتورة" : "Pay the bill", Done = true },

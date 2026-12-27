@@ -14,9 +14,10 @@ namespace BetterNotifications
         {
             JsonFile.Report = m => Reports.Add(m);      // never the real log
             string lang = Lang.Code;
+            IslandPanel.DoubleClickTime = () => 200;        // not this computer's
             try
             {
-                foreach (var test in new Action[] { NotesTyping, NotesShownIsSaved, NotesList, NotesShort, NotesWrongRow, NotesLoading, NotesSwitch, NotesMidnight, NotesInIsland, NotesLanguages })
+                foreach (var test in new Action[] { NotesTyping, NotesShownIsSaved, NotesList, NotesShort, NotesWrongRow, NotesLoading, NotesSwitch, NotesMidnight, NotesInIsland, NotesLanguages, NotesClickSave, NotesTimeKept, NotesDayShown, NotesDayDropped, NotesOneStep, NotesCut, NotesVeryLong, NotesBlankLines, NotesDrafts, NotesDoubleClick, NotesLoadingQuiet })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -57,13 +58,198 @@ namespace BetterNotifications
             }
         }
 
+        static void NotesClickSave()
+        {
+            using (var d = new Pad())
+            {
+                d.Add("first");
+                d.Type("second tomorrow"); d.Press(NotesPanel.Preview);
+                d.Pass(.15);
+                d.Press(NotesPanel.Check, 0); d.Press(NotesPanel.Remove, 0);
+                Eq("first,second False", d.Rows() + " " + d.Service.Store.Todos[0].Done, "the second click of a double click on the line under the box does nothing to the rows");
+                d.Pass(.4); d.Press(NotesPanel.Check, 0);
+                Eq(true, d.Service.Store.Todos[0].Done, "a moment later it does");
+                d.Add("third tomorrow"); d.Press(NotesPanel.Check, 0);
+                Eq(false, d.Service.Store.Todos[0].Done, "after Enter nothing has to settle");
+            }
+        }
+
+        static void NotesTimeKept()
+        {
+            using (var d = new Pad())
+            {
+                d.Add("dentist tomorrow 9:30");
+                var t = d.Service.Store.Todos.Single();
+                Eq("dentist tomorrow 9:30 2026-12-28", t.Text + " " + (t.Day.HasValue ? t.Day.Value.ToString("yyyy-MM-dd") : "-"), "a time is not thrown away: the words stay, the day is added");
+            }
+        }
+
+        static void NotesDayShown()
+        {
+            using (var d = new Pad())
+            {
+                d.Type(string.Join(" ", Enumerable.Repeat("long", 30)) + " tomorrow"); 
+                var line = d.Lay().Find(NotesPanel.Preview);
+                string p = d.Page.PreviewText;
+                Eq(true, p.StartsWith(Lang.T("rem.tomorrow") + " \u00B7 long") && p.Contains("\u2026") && p.EndsWith(Lang.T("rem.set", "")), "the day comes first and only the text is cut: " + p);
+                using (var f = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    Eq(true, TextRun.Measure(p, f) <= line.Rect.Width - 20, "and it fits");
+            }
+        }
+
+        static void NotesDayDropped()
+        {
+            using (var d = new Pad())
+            {
+                d.Type("buy Friday night lights dvd");
+                var l = d.Lay();
+                Eq(true, l.Find(NotesPanel.DropDay) != null, "a found day can be dropped");
+                var before = l.Find(NotesPanel.Preview).Rect.Y;
+                d.Press(NotesPanel.DropDay);
+                l = d.Lay();
+                Eq(Lang.T("rem.set", "buy Friday night lights dvd"), d.Page.PreviewText, "then it is offered as typed");
+                Eq(true, l.Find(NotesPanel.DropDay) == null && l.Find(NotesPanel.Preview).Rect.Y == before, "the line stays where it was");
+                d.Press(NotesPanel.Preview);
+                Eq(0, d.Service.Store.Todos.Count, "a double click on the cross saves nothing");
+                d.Page.Field.Insert(" box");
+                d.Pass(1); d.Press(NotesPanel.Preview);
+                var t = d.Service.Store.Todos.Single();
+                Eq("buy Friday night lights dvd box False", t.Text + " " + t.Day.HasValue, "it stays dropped while the text only grows");
+                d.Add("call friday");
+                Eq(true, d.Service.Store.Todos[1].Day.HasValue, "the next line has its day again");
+                d.Type("x friday"); d.Press(NotesPanel.DropDay);
+                d.Type("y friday"); d.Lay(); d.Enter();
+                Eq(true, d.Service.Store.Todos[2].Day.HasValue, "other words: the day counts again");
+            }
+        }
+
+        static void NotesOneStep()
+        {
+            using (var d = new Pad())
+            {
+                var store = d.Service.Store;
+                store.Note = "a";
+                string seen = null;
+                bool waited = false;
+                var other = new System.Threading.Thread(() => seen = store.Note);
+                store.ChangeNote(n => { other.Start(); waited = !other.Join(200); return n + "\nb"; });
+                other.Join();
+                Eq("True a\nb a\nb", waited + " " + seen + " " + store.Note, "read, change and write are one step");
+            }
+        }
+
+        static void NotesCut()
+        {
+            using (var d = new Pad())
+            {
+                d.Tab(1);
+                d.Type("short");
+                Eq(null, d.Lay().Find(NotesPanel.Full), "nothing to say");
+                d.Type(new string('x', 500));
+                Eq(true, d.Lay().Find(NotesPanel.Full) != null, "a paste over the limit says so");
+                d.Page.Field.Key(Keys.Back, false, false);
+                Eq(null, d.Lay().Find(NotesPanel.Full), "until something is taken away");
+                d.Page.Field.Insert("y");
+                int told = 0; d.Page.Changed += () => told++;
+                d.Page.Field.Insert("z");
+                Eq(true, told > 0 && d.Lay().Find(NotesPanel.Full) != null, "also when nothing at all fits");
+                d.Enter();
+                Eq(null, d.Lay().Find(NotesPanel.Full), "gone with the text");
+            }
+        }
+
+        static void NotesVeryLong()
+        {
+            using (var d = new Pad())
+            {
+                var words = string.Join(" ", Enumerable.Repeat("word", 2000));
+                d.Service.Store.Note = words;
+                d.Service.Store.Add(words, (DateTime?)null);
+                foreach (int tab in new[] { 0, 1 })
+                {
+                    d.Tab(tab); d.Lay();
+                    var lines = d.Page.Shown.Single().Lines;
+                    Eq(true, lines.Length == 6 && lines[5].EndsWith("\u2026") && lines[5].Length < 80, "a line too long to show is marked as longer, tab " + tab);
+                }
+            }
+        }
+
+        static void NotesBlankLines()
+        {
+            using (var d = new Pad())
+            {
+                d.Service.Store.Note = "a\n\nb";
+                d.Tab(1); d.Add("c");
+                Eq("a\n\nb\nc", d.Service.Store.Note, "blank lines survive an add");
+                d.Pass(1); d.Press(NotesPanel.Remove, 1);
+                Eq("a\n\nc", d.Service.Store.Note, "and a remove");
+                d.Pass(1); d.Press(NotesPanel.Undo);
+                Eq("a\n\nb\nc", d.Service.Store.Note, "and an undo");
+                Eq("a,b,c", d.Rows(), "they are no rows");
+            }
+        }
+
+        static void NotesDrafts()
+        {
+            using (var d = new Pad())
+            {
+                d.Page.Field.Insert("half a to-do");
+                d.Tab(1); d.Page.Field.Insert("half a note");
+                d.Page.Dispose();
+                d.Service.Switch(false); d.Service.Switch(true);
+                d.Page = new NotesPanel(d.Service, () => d.Zone, () => d.Now, () => d.Uptime);
+                d.Lay();
+                Eq("half a to-do", d.Page.Field.Text, "a draft survives the page going off and on");
+                d.Restart(); d.Lay();
+                Eq("half a to-do", d.Page.Field.Text, "and an app exit");
+                d.Tab(1);
+                Eq("half a note", d.Page.Field.Text, "both of them");
+                d.Enter(); d.Restart(); d.Tab(1);
+                Eq("", d.Page.Field.Text, "a saved one is no draft");
+            }
+        }
+
+        static void NotesDoubleClick()
+        {
+            using (var d = new Pad())
+            {
+                IslandPanel.DoubleClickTime = () => 900;
+                try
+                {
+                    d.Add("a"); d.Add("b"); d.Add("c"); d.Pass(2);
+                    d.Press(NotesPanel.Remove, 0);
+                    d.Pass(.7); d.Press(NotesPanel.Remove, 0);
+                    Eq("b,c", d.Rows(), "Windows' double click time counts when it is longer");
+                    d.Pass(.3); d.Press(NotesPanel.Remove, 0);
+                    Eq("c", d.Rows(), "after it, clicks count");
+                }
+                finally { IslandPanel.DoubleClickTime = () => 200; }
+            }
+        }
+
+        static void NotesLoadingQuiet()
+        {
+            using (var d = new Pad())
+            {
+                d.Add("x"); d.Service.Flush(); d.Page.Dispose(); d.Service.Dispose();
+                using (new FileStream(Path.Combine(d.Dir, "notes.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    d.Service = new NoteService(d.Dir, a => a());
+                    d.Service.Switch(true);
+                    d.Page = new NotesPanel(d.Service, () => d.Zone, () => d.Now, () => d.Uptime);
+                    var l = d.Lay();
+                    Eq(true, l.Find(NotesPanel.Loading) != null && l.Find(NotesPanel.Empty) == null, "while loading it does not say that there is nothing");
+                }
+            }
+        }
+
         static void NotesTyping()
         {
             using (var d = new Pad())
             {
                 Eq(true, d.Lay().Find(NotesPanel.Empty) != null && d.Lay().Find(NotesPanel.Box) != null, "an empty page: a box and a line that says so");
                 d.Type("buy milk tomorrow"); d.Lay();
-                Eq(Lang.T("rem.set", "buy milk \u00B7 " + Lang.T("rem.tomorrow")), d.Page.PreviewText, "the day is shown before saving");
+                Eq(Lang.T("rem.set", Lang.T("rem.tomorrow") + " \u00B7 buy milk"), d.Page.PreviewText, "the day is shown before saving");
                 d.Enter(); d.Lay();
                 var t = d.Service.Store.Todos.Single();
                 Eq("buy milk 2026-12-28 ", t.Text + " " + t.Day.Value.ToString("yyyy-MM-dd") + " " + d.Page.Field.Text, "saved as shown, box empty");
@@ -321,6 +507,9 @@ namespace BetterNotifications
         {
             var info = IslandPanels.Find("notes");
             Eq(true, info != null && info.OnByDefault && Array.IndexOf(IslandPanels.All, info) > Array.IndexOf(IslandPanels.All, IslandPanels.Find("reminders")), "a page after reminders, on by default");
+            Lang.Use("tr");
+            var w = WhenText.ParseDay(Lang.T("notes.hint.todo").Replace("\u00F6rn. ", ""), Sunday, "tr", TimeZoneInfo.Utc);
+            Eq("yar\u0131n s\u00FCt al|s\u00FCt al", Lang.T("notes.hint.todo").Replace("\u00F6rn. ", "") + "|" + (w == null ? "" : w.Text), "the Turkish example puts the day first, and it is understood");
             foreach (var code in new[] { "en", "tr" })
             {
                 Lang.Use(code);

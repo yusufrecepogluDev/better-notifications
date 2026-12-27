@@ -14,8 +14,8 @@ namespace BetterNotifications
     /// </summary>
     sealed class NotesPanel : IslandPanel
     {
-        public const int Tab = 1, Undo = 2, Clear = 3, Box = 4, Preview = 5, Line = 6, Check = 7, Remove = 8, Empty = 9, Loading = 10;
-        const float Least = 34, LineHeight = 17, ListMost = 228, TextLeft = 36, TextWidth_ = PanelLayout.Width - 2 * TextLeft;
+        public const int Tab = 1, Undo = 2, Clear = 3, Box = 4, Preview = 5, Line = 6, Check = 7, Remove = 8, Empty = 9, Loading = 10, DropDay = 11, Full = 12;
+        const float Least = 34, Cross = 28, LineHeight = 17, ListMost = 228, TextLeft = 36, TextWidth_ = PanelLayout.Width - 2 * TextLeft;
         const int LinesMost = 6;
 
         public sealed class Row
@@ -46,7 +46,9 @@ namespace BetterNotifications
         int removedAt;
         string order;                           // of the rows, and since when
         TimeSpan moved = TimeSpan.FromDays(-1);     // long ago
-        static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(400);
+        string dropped;                         // the to-do line whose day the user did not want
+        TimeSpan crossed = TimeSpan.FromDays(-1);
+        readonly bool[] restored = new bool[2];
         DateTime laidDay;
         List<Todo> fakeTodos;
         string fakeNote;
@@ -62,9 +64,9 @@ namespace BetterNotifications
             this.now = now;
             this.uptime = uptime;
             Hints();
-            todo.Changed += OnChanged;
-            note.Changed += OnChanged;
-            todo.Submitted += SaveTodo;
+            todo.Changed += () => Typed(0);
+            note.Changed += () => Typed(1);
+            todo.Submitted += () => SaveTodo();
             note.Submitted += SaveNote;
             Use(source);
         }
@@ -76,6 +78,27 @@ namespace BetterNotifications
             if (source != null) source.Changed -= OnChanged;
             source = s;
             if (source != null) source.Changed += OnChanged;
+        }
+
+        IslandTextField Box_(int which) { return which == 0 ? todo : note; }
+
+        void Typed(int which)
+        {
+            if (Store != null) Store.SetDraft(which, Box_(which).Text);
+            OnChanged();
+        }
+
+        /// <summary>Once, when the saved file is in: the boxes get what was left in them, unless something new is there.</summary>
+        void Restore()
+        {
+            if (Store == null || Store.Loading) return;
+            for (int i = 0; i < 2; i++)
+            {
+                if (restored[i]) continue;
+                restored[i] = true;
+                if (Box_(i).Text.Length == 0) Box_(i).Text = Store.Draft(i);
+                else Store.SetDraft(i, Box_(i).Text);
+            }
         }
 
         NoteStore Store { get { return source == null ? null : source.Store; } }
@@ -111,36 +134,47 @@ namespace BetterNotifications
         {
             if (todo.Text.Trim().Length == 0) return null;
             var w = WhenText.ParseDay(todo.Text, now(), Lang.Code, zone());
-            return w == null || w.Text.Length == 0 ? null : w;
+            if (w == null || w.Text.Length == 0) return null;
+            // a to-do has no time of day: one that was typed stays in the words, so it is not lost
+            if (WhenText.Parse(todo.Text, now(), Lang.Code, zone()) != null) w.Text = todo.Text.Trim();
+            return w;
+        }
+
+        /// <summary>The user wants this line as it is. That holds while it only gets longer.</summary>
+        bool Dropped()
+        {
+            if (dropped != null && !todo.Text.StartsWith(dropped, StringComparison.Ordinal)) dropped = null;
+            return dropped != null;
         }
 
         /// <summary>Enter, or a click on the line under the box: a day is saved only as that line showed it.</summary>
-        void SaveTodo()
+        bool SaveTodo()
         {
             string text = todo.Text.Trim();
-            if (Store == null || text.Length == 0) return;
-            var found = Understood();
+            if (Store == null || text.Length == 0) return false;
+            var found = Dropped() ? null : Understood();
             if (found != null)
             {
-                if (offered == null || offeredFor != todo.Text || offered.Local != found.Local || offered.Text != found.Text) { OnChanged(); return; }
+                if (offered == null || offeredFor != todo.Text || offered.Local != found.Local || offered.Text != found.Text) { OnChanged(); return false; }
                 order = null;       // the new row is the user's own doing: nothing has to settle
                 Store.Add(offered.Text, offered.Local);
             }
             else { order = null; Store.Add(text, (DateTime?)null); }
             todo.Text = "";
+            dropped = null;
             Added(0);
+            return true;
         }
 
-        static List<string> Split(string all) { return all.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList(); }
+        /// <summary>The note's lines, blank ones too: they stay in the file as they are, they are just not rows.</summary>
+        static List<string> Split(string all) { return all.Length == 0 ? new List<string>() : all.Split('\n').ToList(); }
 
         void SaveNote()
         {
             string text = note.Text.Trim();
             if (Store == null || text.Length == 0) return;
-            var lines = Split(Store.Note);
-            lines.Add(text);
             order = null;       // as in SaveTodo
-            Store.Note = string.Join("\n", lines);
+            Store.ChangeNote(all => all.Length == 0 ? text : all + "\n" + text);
             note.Text = "";
             Added(1);
         }
@@ -148,6 +182,7 @@ namespace BetterNotifications
         void Added(int which)
         {
             first[which] = int.MaxValue;        // to where the new one is
+            Store.SetDraft(which, "");
             offered = null;
             OnChanged();
         }
@@ -186,6 +221,7 @@ namespace BetterNotifications
                 var lines = Split(fakeNote ?? (Store == null ? "" : Store.Note));
                 for (int i = 0; i < lines.Count; i++)
                 {
+                    if (lines[i].Trim().Length == 0) continue;
                     var r = new Row { Key = Tuple.Create(i, lines[i]), Text = lines[i], Lines = Wrap(OneLine(lines[i]), f, TextWidth_ * k) };
                     r.Height = Math.Max(Least, r.Lines.Length * LineHeight + 12);
                     list.Add(r);
@@ -194,25 +230,39 @@ namespace BetterNotifications
             return list;
         }
 
-        static string OneLine(string s) { return s.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' '); }
+        static string OneLine(string s) { return s.Replace('\r', ' ').Replace('\n', ' ').Replace('\t', ' ').TrimEnd(); }
 
-        /// <summary>Words to lines; a word wider than a line is cut between its letters. The last line keeps the rest and ends in "…".</summary>
+        const int Longest = 600;        // more letters than any line holds: not worth measuring
+
+        static bool Fits(string s, Font f, float width) { return s.Length <= Longest && TextRun.Measure(s, f) <= width; }
+
+        /// <summary>The first letters of a text that is too wide, as many as fit with "\u2026" after them.</summary>
+        static string Shorten(string text, Func<string, bool> fits)
+        {
+            var cuts = StringInfo.ParseCombiningCharacters(text.Length > Longest ? text.Substring(0, Longest) : text);
+            int lo = 0, hi = cuts.Length;
+            while (hi - lo > 1) { int mid = (lo + hi) / 2; if (fits(text.Substring(0, cuts[mid]) + "\u2026")) lo = mid; else hi = mid; }
+            return (lo < cuts.Length ? text.Substring(0, cuts[lo]).TrimEnd() : "") + "\u2026";
+        }
+
+        /// <summary>Words to lines; a word wider than a line is cut between its letters. What the last line cannot hold is marked with "…".</summary>
         static string[] Wrap(string text, Font f, float width)
         {
             var lines = new List<string>();
             int from = 0;
-            while (from < text.Length && lines.Count < LinesMost - 1 && TextRun.Measure(text.Substring(from), f) > width)
+            while (from < text.Length && lines.Count < LinesMost - 1 && (text.Length - from > Longest || !Fits(text.Substring(from), f, width)))
             {
-                var cuts = StringInfo.ParseCombiningCharacters(text.Substring(from));
+                var cuts = StringInfo.ParseCombiningCharacters(text.Substring(from, Math.Min(Longest, text.Length - from)));
                 int lo = 1, hi = cuts.Length;       // how many letters fit
                 while (hi - lo > 1) { int mid = (lo + hi) / 2; if (TextRun.Measure(text.Substring(from, cuts[mid]), f) <= width) lo = mid; else hi = mid; }
-                int end = from + (lo < cuts.Length ? cuts[lo] : text.Length - from), space = text.LastIndexOf(' ', Math.Min(end, text.Length - 1), Math.Min(end, text.Length - 1) - from + 1);
+                int end = from + (lo < cuts.Length ? cuts[lo] : Math.Min(Longest, text.Length - from)), space = text.LastIndexOf(' ', Math.Min(end, text.Length - 1), Math.Min(end, text.Length - 1) - from + 1);
                 if (space > from) end = space;
                 lines.Add(text.Substring(from, end - from).TrimEnd());
                 from = end;
                 while (from < text.Length && text[from] == ' ') from++;
             }
-            if (from < text.Length || lines.Count == 0) lines.Add(text.Substring(from));
+            string rest = text.Substring(from);
+            if (rest.Length > 0 || lines.Count == 0) lines.Add(Fits(rest, f, width) ? rest : Shorten(rest, s => Fits(s, f, width)));
             return lines.ToArray();
         }
 
@@ -222,6 +272,7 @@ namespace BetterNotifications
         {
             float w = PanelLayout.Width, y = 0;
             laidDay = Today;
+            Restore();
             Shown = Rows(l.K);
 
             // the tabs and, at the far side, undo and clear: they stay where they are while the list changes
@@ -241,19 +292,32 @@ namespace BetterNotifications
 
             PreviewText = "";
             offered = null;
+            if (Field.WasCut) { l.Text(Full, 0, 0, y, w, 20); y += 22; }
             var found = tab == 0 ? Understood() : null;
             if (found != null)
             {
-                offered = found; offeredFor = todo.Text;
-                PreviewText = Lang.T("rem.set", found.Text + " \u00B7 " + DayName(found.Local, laidDay));
-                l.Add(Preview, 0, 0, y, w, 24);
+                if (Dropped())
+                {
+                    // the line stays where it is, so nothing moves under the mouse
+                    PreviewText = PreviewLine("", todo.Text.Trim(), w, l.K);
+                    l.Add(Preview, 0, 0, y, w, 24);
+                }
+                else
+                {
+                    offered = found; offeredFor = todo.Text;
+                    PreviewText = PreviewLine(DayName(found.Local, laidDay) + " \u00B7 ", found.Text, w - Cross - 2, l.K);
+                    l.Add(Preview, 0, 0, y, w - Cross - 2, 24);
+                    l.Add(DropDay, 0, w - Cross, y, Cross, 24);
+                }
                 y += 28;
             }
-            if (fakeLoading || Store != null && Store.Loading) { l.Text(Loading, 0, 0, y, w, 20); y += 22; }
+            bool loading = fakeLoading || Store != null && Store.Loading;
+            if (loading) { l.Text(Loading, 0, 0, y, w, 20); y += 22; }
 
             string ids = tab + " " + string.Join(" ", Shown.Select(r => r.Key.ToString()));
             if (order != null && order != ids && order[0] == ids[0]) moved = uptime();
             order = ids;
+            if (Shown.Count == 0 && loading) return y;
             if (Shown.Count == 0) { l.Text(Empty, 0, 0, y, w, PanelLayout.Row); return y + PanelLayout.Row; }
 
             float room = Math.Max(Least, Math.Min(ListMost, l.MostHeight - y));
@@ -273,6 +337,19 @@ namespace BetterNotifications
                 used += h;
             }
             return y;
+        }
+
+        /// <summary>The line under the box. The day comes first and the hint stays: only the words are cut.</summary>
+        static string PreviewLine(string day, string text, float width, float k)
+        {
+            using (var f = new Font("Segoe UI", 12.5f * k, FontStyle.Regular, GraphicsUnit.Pixel))
+            {
+                Func<string, string> line = t => Lang.T("rem.set", day + t);
+                float room = (width - 20) * k;
+                text = OneLine(text);
+                if (!Fits(line(text), f, room)) text = Shorten(text, t => Fits(line(t), f, room));
+                return line(text);
+            }
         }
 
         // ------------------------------------------------------------------ drawing
@@ -298,6 +375,8 @@ namespace BetterNotifications
                         c.Plate(r, c.Lit(it) ? 44 : 22, 8);
                         c.Label(PreviewText, Pad(c, r, 10), 12.5f, false, 240);
                         break;
+                    case DropDay: DrawCross(c, it); break;
+                    case Full: c.Label(Lang.T("notes.full", Field.MaxLength), r, IslandCanvas.Small, false, 220, true); break;
                     case Loading: c.Label(Lang.T("notes.loading"), r, IslandCanvas.Small, false, 140, true); break;
                     case Empty: c.Label(Lang.T(tab == 0 ? "notes.empty.todo" : "notes.empty.note"), r, IslandCanvas.Body, false, 150, true); break;
                     case Line: DrawRow(c, it, Shown[it.Index]); break;
@@ -369,9 +448,15 @@ namespace BetterNotifications
             if (it == null) return;
             if (it.Id == Tab) { if (tab == it.Index) return; tab = it.Index; order = null; OnChanged(); return; }
             if (Store == null) return;
-            if (it.Id == Preview) { SaveTodo(); return; }
+            if (it.Id == DropDay) { dropped = todo.Text; crossed = uptime(); OnChanged(); return; }
+            if (it.Id == Preview)
+            {
+                if (uptime() - crossed < SettleTime) return;        // the cross was there a moment ago
+                if (SaveTodo()) moved = uptime();                   // the line is gone and the rows have moved up
+                return;
+            }
             // not while rows have just moved under the mouse: the second click of a double click would take the next one
-            if (it.Id != Check && it.Id != Remove && it.Id != Undo && it.Id != Clear || uptime() - moved < Settle) return;
+            if (it.Id != Check && it.Id != Remove && it.Id != Undo && it.Id != Clear || uptime() - moved < SettleTime) return;
             if (it.Id == Undo) UndoLast();
             else if (it.Id == Clear) { if (!Store.ClearDone()) return; }
             else if (tab == 0)
@@ -385,12 +470,15 @@ namespace BetterNotifications
             {
                 var key = it.Tag as Tuple<int, string>;
                 if (key == null || it.Id != Remove) return;
-                var lines = Split(Store.Note);
-                int at = key.Item1 < lines.Count && lines[key.Item1] == key.Item2 ? key.Item1 : lines.IndexOf(key.Item2);
-                if (at < 0) return;
-                removed = key.Item2; removedAt = at;
-                lines.RemoveAt(at);
-                Store.Note = string.Join("\n", lines);
+                if (!Store.ChangeNote(all =>
+                {
+                    var lines = Split(all);
+                    int at = key.Item1 < lines.Count && lines[key.Item1] == key.Item2 ? key.Item1 : lines.IndexOf(key.Item2);
+                    if (at < 0) return null;
+                    removed = key.Item2; removedAt = at;
+                    lines.RemoveAt(at);
+                    return string.Join("\n", lines);
+                })) return;
             }
             if (it.Id != Check) { moved = uptime(); order = null; }
             OnChanged();
@@ -400,10 +488,13 @@ namespace BetterNotifications
         {
             if (tab == 0) { Store.Undo(); return; }
             if (removed == null) return;
-            var lines = Split(Store.Note);
-            lines.Insert(Math.Min(removedAt, lines.Count), removed);
-            removed = null;
-            Store.Note = string.Join("\n", lines);
+            Store.ChangeNote(all =>
+            {
+                var lines = Split(all);
+                lines.Insert(Math.Min(removedAt, lines.Count), removed);
+                removed = null;
+                return string.Join("\n", lines);
+            });
         }
 
         public override bool Wheel(Item it, int steps) { return Scroll(ref first[tab], lastFirst + 1, 1, steps); }
@@ -411,7 +502,7 @@ namespace BetterNotifications
         // ------------------------------------------------------------------ pictures
 
         bool fake;
-        public override string[] Scenes { get { return new[] { "empty", "typing", "list", "notes", "loading" }; } }
+        public override string[] Scenes { get { return new[] { "empty", "typing", "list", "notes", "loading", "full" }; } }
 
         public override void Fake(string scene)
         {
@@ -422,7 +513,8 @@ namespace BetterNotifications
             Hints();
             bool tr = Lang.Code == "tr", ar = Lang.Code == "ar";
             tab = scene == "notes" ? 1 : 0;
-            todo.Text = scene == "typing" ? tr ? "süt al yarın" : ar ? "اشتر الخبز" : "buy milk tomorrow" : "";
+            todo.Text = scene == "typing" ? tr ? "yarın süt al" : ar ? "اشتر الخبز" : "buy milk tomorrow" : "";
+            if (scene == "full") todo.Insert(string.Join(" ", Enumerable.Repeat(tr ? "uzun" : ar ? "طويل" : "long", 60)));
             fakeTodos = new List<Todo>();
             fakeNote = "";
             fakeLoading = scene == "loading";
