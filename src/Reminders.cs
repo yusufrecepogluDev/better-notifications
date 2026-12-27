@@ -46,7 +46,8 @@ namespace BetterNotifications
 
         void OnTime(object sender, EventArgs e) { TimeZoneInfo.ClearCachedData(); Jump(); }
         void OnPower(object sender, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Resume) Jump(); }
-        void Jump() { var j = Jumped; if (j != null) JsonFile.Guard("clock change", j); }
+        // Windows tells the UI thread, and what follows may write the file: not there
+        internal void Jump() { var j = Jumped; if (j != null) ThreadPool.QueueUserWorkItem(_ => JsonFile.Guard("clock change", j)); }
 
         public void Dispose()
         {
@@ -242,6 +243,8 @@ namespace BetterNotifications
         public bool Done;
         /// <summary>Has been announced.</summary>
         public bool Rang;
+        /// <summary>The user was really shown that it rang.</summary>
+        public bool Shown;
         public Reminder Copy() { return (Reminder)MemberwiseClone(); }
     }
 
@@ -251,6 +254,9 @@ namespace BetterNotifications
         public TimeSpan Length;
         public bool Paused;
         internal TimeSpan End, Rest;    // in uptime while running; what is left while paused
+        internal DateTime Rang;         // UTC, once it has rung
+        internal bool Shown;
+        internal DateTime Seen;         // UTC, when it was shown
         /// <param name="uptime">IAlarm.Uptime, as Reminders.Left does</param>
         public TimeSpan Left(TimeSpan uptime) { var t = Paused ? Rest : End - uptime; return t < TimeSpan.Zero ? TimeSpan.Zero : t; }
         public Countdown Copy() { return (Countdown)MemberwiseClone(); }
@@ -273,6 +279,8 @@ namespace BetterNotifications
     sealed class Reminders : IDisposable
     {
         public static readonly int[] Presets = { 1, 3, 5, 10, 15, 30, 45, 60 };      // minutes
+        /// <summary>A timer that rang, was shown and then ignored is kept this long.</summary>
+        static readonly TimeSpan RungKept = TimeSpan.FromDays(1);
         /// <summary>Longest sleep: should Windows not say that it slept, nothing is later than this.</summary>
         public static readonly TimeSpan LongestWait = TimeSpan.FromMinutes(10);
 
@@ -281,9 +289,10 @@ namespace BetterNotifications
         readonly object gate = new object();
         readonly List<Reminder> list = new List<Reminder>();
         readonly List<Countdown> timers = new List<Countdown>();
-        readonly Dictionary<string, Countdown> rungTimers = new Dictionary<string, Countdown>();     // for snooze
+        readonly Dictionary<string, Countdown> rungTimers = new Dictionary<string, Countdown>();     // until dealt with
+        readonly HashSet<string> unshown = new HashSet<string>();    // rang before, never shown: to be told again
         readonly HashSet<string> missed = new HashSet<string>();     // read from the file already overdue
-        bool started, disposed;
+        bool started, stopped, disposed;
 
         /// <summary>One call for everything that is due at the same moment.</summary>
         public event Action<IList<Ring>> Due;
@@ -304,11 +313,63 @@ namespace BetterNotifications
         /// <summary>Saves now what is waiting. False when it could not.</summary>
         public bool Flush() { return file.Flush(); }
 
-        /// <summary>Call once, after subscribing: reports what was missed and sets the timer.</summary>
+        /// <summary>Call after subscribing, and again after Stop: reports what was missed or never shown, and sets the timer.</summary>
         public void Start()
         {
-            lock (gate) started = true;
+            lock (gate)
+            {
+                if (stopped)
+                {
+                    foreach (var r in list) if (!r.Done && !r.Rang && r.Due <= alarm.UtcNow) missed.Add(r.Id);
+                    foreach (var c in timers) if (!c.Paused && c.End <= alarm.Uptime) missed.Add(c.Id);
+                }
+                foreach (var r in list) if (!r.Done && r.Rang && !r.Shown) unshown.Add(r.Id);
+                foreach (var c in rungTimers.Values) if (!c.Shown) unshown.Add(c.Id);
+                started = true; stopped = false;
+            }
             Check();
+        }
+
+        /// <summary>Nothing rings until Start. Nothing is written here and now: what waits is saved a moment later as usual.</summary>
+        public void Stop()
+        {
+            lock (gate) { if (!started) return; started = false; stopped = true; alarm.Stop(); }
+        }
+
+        /// <summary>Timers that rang and have not been dealt with.</summary>
+        public IList<Ring> Rung { get { lock (gate) { DropIgnored(); return rungTimers.Values.Select(c => new Ring { Id = c.Id, Text = c.Text, IsTimer = true, Due = c.Rang }).OrderBy(r => r.Due).ToList(); } } }
+
+        /// <summary>Something has come due and is not dealt with.</summary>
+        public bool AnyDue { get { lock (gate) { DropIgnored(); return rungTimers.Count > 0 || list.Any(r => !r.Done && r.Due <= alarm.UtcNow); } } }
+
+        bool Ignored(Countdown c) { return c.Shown && alarm.UtcNow - c.Seen > RungKept; }
+
+        void DropIgnored()      // with the gate held
+        {
+            var old = rungTimers.Values.Where(Ignored).Select(c => c.Id).ToList();
+            foreach (var id in old) rungTimers.Remove(id);
+            if (old.Count > 0) file.Changed();
+        }
+
+        /// <summary>Done with a timer that rang.</summary>
+        public bool Dismiss(string id)
+        {
+            bool gone;
+            lock (gate) gone = rungTimers.Remove(id);
+            if (gone) Touch();
+            return gone;
+        }
+
+        /// <summary>The user was shown these; they are not told again at the next start.</summary>
+        public void MarkShown(IEnumerable<string> ids)
+        {
+            var set = new HashSet<string>(ids);
+            lock (gate)
+            {
+                foreach (var r in list) if (set.Contains(r.Id) && r.Rang) r.Shown = true;
+                foreach (var c in rungTimers.Values) if (!c.Shown && set.Contains(c.Id)) { c.Shown = true; c.Seen = alarm.UtcNow; }
+            }
+            file.Changed();
         }
 
         public IList<Reminder> All { get { lock (gate) return list.OrderBy(r => r.Due).Select(r => r.Copy()).ToList(); } }
@@ -327,7 +388,7 @@ namespace BetterNotifications
         {
             return With(id, r =>
             {
-                if (r.Due != Utc(dueUtc)) { r.Due = Utc(dueUtc); r.Rang = false; r.Done = false; }
+                if (r.Due != Utc(dueUtc)) { r.Due = Utc(dueUtc); r.Rang = false; r.Shown = false; r.Done = false; }
                 r.Text = text ?? "";
             });
         }
@@ -335,7 +396,7 @@ namespace BetterNotifications
         public bool SetDone(string id, bool done)
         {
             // one that is un-ticked after its time does not ring again
-            return With(id, r => { r.Done = done; if (!done && r.Due <= alarm.UtcNow) r.Rang = true; });
+            return With(id, r => { r.Done = done; if (!done && r.Due <= alarm.UtcNow) r.Rang = r.Shown = true; });
         }
 
         public bool Remove(string id)
@@ -356,7 +417,7 @@ namespace BetterNotifications
         public bool Snooze(string id, int minutes)
         {
             if (minutes <= 0) return false;
-            if (With(id, r => { r.Due = alarm.UtcNow.AddMinutes(minutes); r.Rang = false; r.Done = false; })) return true;
+            if (With(id, r => { r.Due = alarm.UtcNow.AddMinutes(minutes); r.Rang = false; r.Shown = false; r.Done = false; })) return true;
             lock (gate)
             {
                 Countdown c;
@@ -364,6 +425,7 @@ namespace BetterNotifications
                 rungTimers.Remove(id);
                 c.Length = TimeSpan.FromMinutes(minutes);
                 c.End = alarm.Uptime + c.Length;
+                c.Shown = false;
                 timers.Add(c);
             }
             Touch();
@@ -437,16 +499,20 @@ namespace BetterNotifications
                 DateTime now = alarm.UtcNow;
                 TimeSpan up = alarm.Uptime;
                 foreach (var r in list)
-                    if (!r.Done && !r.Rang && r.Due <= now)
-                    {
-                        r.Rang = true;
-                        rings.Add(new Ring { Id = r.Id, Text = r.Text, Due = r.Due, Missed = missed.Remove(r.Id) });
-                    }
+                {
+                    bool again = unshown.Remove(r.Id);
+                    if (r.Done || !again && (r.Rang || r.Due > now)) continue;
+                    r.Rang = true;
+                    rings.Add(new Ring { Id = r.Id, Text = r.Text, Due = r.Due, Missed = missed.Remove(r.Id) || again });
+                }
+                foreach (var c in rungTimers.Values)
+                    if (unshown.Remove(c.Id)) rings.Add(new Ring { Id = c.Id, Text = c.Text, IsTimer = true, Due = c.Rang, Missed = true });
                 foreach (var c in timers.Where(t => !t.Paused && t.End <= up).ToList())
                 {
                     timers.Remove(c);
                     rungTimers[c.Id] = c;
-                    rings.Add(new Ring { Id = c.Id, Text = c.Text, IsTimer = true, Due = now + (c.End - up), Missed = missed.Remove(c.Id) });
+                    c.Rang = now + (c.End - up); c.Shown = false;
+                    rings.Add(new Ring { Id = c.Id, Text = c.Text, IsTimer = true, Due = c.Rang, Missed = missed.Remove(c.Id) });
                 }
                 if (rings.Count > 0) file.Changed();
                 Arm();
@@ -477,9 +543,11 @@ namespace BetterNotifications
             lock (gate)
                 return new Dictionary<string, object>
                 {
-                    { "reminders", list.Select(r => new Dictionary<string, object> { { "id", r.Id }, { "text", r.Text }, { "due", JsonFile.Time(r.Due) }, { "done", r.Done }, { "rang", r.Rang } }).ToList() },
+                    { "reminders", list.Select(r => new Dictionary<string, object> { { "id", r.Id }, { "text", r.Text }, { "due", JsonFile.Time(r.Due) }, { "done", r.Done }, { "rang", r.Rang }, { "shown", r.Shown } }).ToList() },
                     { "timers", timers.Select(c => new Dictionary<string, object> { { "id", c.Id }, { "text", c.Text }, { "length", (long)c.Length.TotalMilliseconds }, { "paused", c.Paused },
-                        { "left", (long)c.Rest.TotalMilliseconds }, { "ends", c.Paused ? "" : JsonFile.Time(alarm.UtcNow + (c.End - alarm.Uptime)) } }).ToList() }
+                        { "left", (long)c.Rest.TotalMilliseconds }, { "ends", c.Paused ? "" : JsonFile.Time(alarm.UtcNow + (c.End - alarm.Uptime)) } }).ToList() },
+                    { "rung", rungTimers.Values.Select(c => new Dictionary<string, object> { { "id", c.Id }, { "text", c.Text }, { "length", (long)c.Length.TotalMilliseconds },
+                        { "due", JsonFile.Time(c.Rang) }, { "shown", c.Shown }, { "seen", JsonFile.Time(c.Shown ? c.Seen : c.Rang) } }).ToList() }
                 };
         }
 
@@ -495,7 +563,9 @@ namespace BetterNotifications
                 if (id == null || text == null || !JsonFile.Time(o, "due", out due)) { whole = false; continue; }
                 if (!merge || list.Any(x => x.Id == id)) continue;
                 var r = new Reminder { Id = id, Text = text, Due = Utc(due), Done = Json.Flag(o, false, "done"), Rang = Json.Flag(o, false, "rang") };
+                r.Shown = Json.Flag(o, r.Rang, "shown");      // an older file: what rang then was shown then
                 list.Add(r);
+                if (!r.Done && r.Rang && !r.Shown) unshown.Add(id);
                 if (r.Due <= alarm.UtcNow) missed.Add(id);
             }
             foreach (var o in Json.List(data, "timers"))
@@ -517,6 +587,20 @@ namespace BetterNotifications
                 }
                 timers.Add(c);
                 if (!paused && c.End <= alarm.Uptime) missed.Add(id);
+            }
+            foreach (var o in Json.List(data, "rung"))         // not in older files
+            {
+                DateTime due;
+                long length;
+                string id = Json.Str(o, "id"), text = Json.Str(o, "text");
+                if (id == null || text == null || !long.TryParse(Json.Str(o, "length"), out length) || length <= 0 || length > 366L * 86400000 || !JsonFile.Time(o, "due", out due)) { whole = false; continue; }
+                if (!merge || timers.Any(x => x.Id == id) || rungTimers.ContainsKey(id)) continue;
+                var c = new Countdown { Id = id, Text = text, Length = TimeSpan.FromMilliseconds(length), Rang = Utc(due), Shown = Json.Flag(o, false, "shown") };
+                DateTime seen;
+                c.Seen = JsonFile.Time(o, "seen", out seen) ? Utc(seen) : c.Rang;
+                if (Ignored(c)) continue;
+                rungTimers[id] = c;
+                if (!c.Shown) unshown.Add(id);
             }
             return whole;
             }

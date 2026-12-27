@@ -653,6 +653,7 @@ report friday 10am => 01-01 10:00
                 var off = rs.Add("ticked", alarm.UtcNow.AddMinutes(1));
                 rs.SetDone(off.Id, true);
                 rs.Edit(late.Id, "later", Sunday.AddDays(41));
+                rs.MarkShown(rs.All.Select(r => r.Id));      // what rang was seen
             }
             Eq(null, alarm.Wait, "no timer after dispose");
 
@@ -666,6 +667,7 @@ report friday 10am => 01-01 10:00
                 Eq(0, rang.Count, "quiet before start");
                 rs.Start();
                 Eq("back(missed)", string.Join(";", rang), "missed while off, ticked ones left out");
+                rs.MarkShown(rs.All.Select(r => r.Id));
                 Eq("later", rs.All.Last().Text, "edit kept");
             }
             rang.Clear();
@@ -708,6 +710,7 @@ report friday 10am => 01-01 10:00
                 var p = rs.StartTimer(TimeSpan.FromMinutes(10), "held");
                 rs.Pause(p.Id);
                 rs.StartTimer(TimeSpan.FromMinutes(1), "short");
+                rs.MarkShown(rs.Rung.Select(r => r.Id));      // what rang was seen
             }
             rang.Clear();
             alarm.UtcNow = alarm.UtcNow.AddMinutes(10);
