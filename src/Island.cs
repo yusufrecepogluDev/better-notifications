@@ -96,6 +96,8 @@ namespace BetterNotifications
     sealed class IslandForm : LayeredForm, IIslandHost, IMediaSource
     {
         const int Gap = 8, OpenFadeMs = 300, CloseFadeMs = 170, PageFadeMs = 200, CloseDelayMs = 650;
+        /// <summary>How long the island stays open without the mouse after it changed its shape under it.</summary>
+        internal int StayMs = 5000;
         const float Corner = 22;
 
         // The card of a notification at the top centre has to stay below the island
@@ -250,7 +252,7 @@ namespace BetterNotifications
             tickTimer.Tick += delegate { if (panel != null && expanded) Ask(panel, "Tick", panel.Tick); };
             hoverTimer.Tick += delegate { hoverTimer.Stop(); HoverOpen(); };
             tipTimer.Tick += delegate { TipTick(Ticks); };
-            closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty && !moving) Collapse(); };
+            closeTimer.Tick += delegate { CloseDue(); };
             volTimer.Tick += delegate
             {
                 if (dragging != Kind.Empty) return;
@@ -773,9 +775,7 @@ namespace BetterNotifications
                 contentOld = false;
                 if (canvas.NextMs > 0) wantTick = wantTick > 0 ? Math.Min(wantTick, canvas.NextMs) : canvas.NextMs;
             }
-            // The picker stays at the bottom edge while the height glides; while the island opens, it stands still and is uncovered
-            bool glide = expanded && move == IslandMotion.Move.Glide;
-            int slide = glide ? h - ch : 0, room = glide && layout.Picker != null ? h - (ch - layout.PickerTop) : h;
+            // Everything stands still and the lower edge glides over it, so the row of pages is always where the mouse left it
             bool moving = w != cw || h != ch;
             IntPtr clip = IntPtr.Zero;
             if (moving)
@@ -785,27 +785,33 @@ namespace BetterNotifications
                 SelectClipRgn(main.Dc, clip);
             }
             float now = Ease(pageA);
-            if (before != null && now < 1) main.Blend(before, dx, 0, cw, Math.Min(room, before.H), open * (1 - now));
-            if (content != null) main.Blend(content, dx, 0, cw, Math.Min(room, ch), before == null ? open : open * now);
+            if (before != null && now < 1) main.Blend(before, dx, 0, cw, Math.Min(h, before.H), open * (1 - now));
+            if (content != null) main.Blend(content, dx, 0, cw, Math.Min(h, ch), before == null ? open : open * now);
             if (moving) { SelectClipRgn(main.Dc, IntPtr.Zero); DeleteObject(clip); }
-            if (layout.Picker != null) DrawPicker(main.G, dx, slide, open, now);
+            if (layout.Picker == null) return;
+            if (!moving) { DrawPicker(main.G, dx, open, now); return; }
+            // While it opens the island is narrower than the row, and its corners are where the row is
+            var st = main.G.Save();
+            using (var inside = Round(new RectangleF(0, 0, w, h), Math.Min(h / 2f, Corner * k))) main.G.SetClip(inside);
+            DrawPicker(main.G, dx, open, now);
+            main.G.Restore(st);
         }
 
         void DrawPanel()
         {
             if (layout.Panel == null) return;
             var st = content.G.Save();
-            content.G.SetClip(new Rectangle(0, 0, content.W, layout.PickerTop));
+            content.G.SetClip(Rectangle.FromLTRB(0, layout.Top, content.W, layout.Bottom));
             bool ok = AskInside(panel, "Draw", () => panel.Draw(canvas, layout.Panel));
             content.G.Restore(st);
             if (!ok) canvas.NextMs = 0;       // what it managed to draw stays; no timer for a page that fails
         }
 
         /// <summary>The pages: the open one as a pill with its name, the others as icons.</summary>
-        void DrawPicker(Graphics g, int dx, int dy, float alpha, float now)
+        void DrawPicker(Graphics g, int dx, float alpha, float now)
         {
             var st = g.Save();
-            g.TranslateTransform(dx, dy);
+            g.TranslateTransform(dx, 0);
             canvas.G = g;
             // How wide a button that is not the open one is
             int open_ = pages.FindIndex(p => p.Info.Key == pageKey), n = Math.Min(layout.Picker.Length, pages.Count);
@@ -869,20 +875,17 @@ namespace BetterNotifications
 
         /// <summary>
         /// The item under a point of the layout. The pages are where they are drawn now, so that a click while the row moves
-        /// or the island changes its height hits the icon that is seen.
+        /// hits the icon that is seen.
         /// </summary>
         Item At(Point p)
         {
             var it = layout.At(p);
-            // The row stays at the bottom edge while the height glides, see ComposeOpen
-            int slide = expanded && move == IslandMotion.Move.Glide ? bounds.Height - layout.Size.Height : 0;
-            if (layout.Picker == null || pickerFrom == null && slide == 0) return it;
+            if (layout.Picker == null || pickerFrom == null) return it;
             if (it != null && it.Kind == Kind.Page) it = null;
             float now = Ease(pageA);
             for (int i = 0; i < layout.Picker.Length; i++)
             {
                 var r = PickerPlace(i, now);
-                r.Y += slide;
                 if (IslandPicker.Whole(r, layout.PickerRow) && p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom) return new Item { Kind = Kind.Page, Index = i, Rect = Rectangle.Round(r) };
             }
             return it;
@@ -1188,8 +1191,8 @@ namespace BetterNotifications
             contentOld = true;
             hot = Again(hot); dragItem = Again(dragItem) ?? dragItem;
             // Its text box is gone. What the page shows instead is the answer to the last key: with the mouse elsewhere the island
-            // stays for it until a click outside, as while writing
-            if (typing != null && !layout.Items.Exists(i => i.Field == typing)) { LeaveField(); focus.End(); }
+            // stays for it as after a click
+            if (typing != null && !layout.Items.Exists(i => i.Field == typing)) { LeaveField(); focus.End(); Stay(); CloseSoon(); }
             if (menu == IslandMenu.Channels)
                 foreach (var it in layout.Items)
                     if ((it.Kind == Kind.ChannelRow || it.Kind == Kind.ChannelStar) && it.Index < rows.Count && rows[it.Index].Kind == 'I')
@@ -1240,7 +1243,11 @@ namespace BetterNotifications
         /// <summary>Works out the opened island again and moves to its size.</summary>
         void Rebuild()
         {
+            int was = layout.Size.Height;
+            bool under = expanded && !opening && bounds.Contains(world.Mouse);
             BuildLayout();
+            // The user's own change, or one that takes the island away from under the mouse
+            if (expanded && !opening && (byHand ? layout.Size.Height != was : under && layout.Size.Height < was)) Stay();
             if (FollowingPage) Pace(panel);       // what it waits for is known once it has seen what plays
             if (expanded) { Retarget(opening ? IslandMotion.Move.Open : IslandMotion.Move.Glide); Kick(); }
         }
@@ -1546,6 +1553,24 @@ namespace BetterNotifications
 
         void Fade() { fadeFrom = expA; fadeStart = motion ? Ticks : Never; }
 
+        // After it changed its shape the island waits for a mouse that it left outside
+        double stayUntil = Never;
+        bool byHand;                        // a click or the wheel is being acted on
+
+        void ByHand(Action what) { bool was = byHand; byHand = true; try { what(); } finally { byHand = was; } }
+
+        void Stay() { stayUntil = Ticks + StayMs; if (closeTimer.Enabled) CloseLater(); }
+
+        /// <summary>The mouse is not on the island: it closes in a moment, unless the mouse comes back.</summary>
+        void CloseLater()
+        {
+            closeTimer.Stop();
+            closeTimer.Interval = Math.Max(CloseDelayMs, (int)Math.Ceiling(Math.Max(0, stayUntil - Ticks)));
+            closeTimer.Start();
+        }
+
+        void CloseDue() { closeTimer.Stop(); if (expanded && dragging == Kind.Empty && !moving) Collapse(); }
+
         internal void Collapse()
         {
             if (!expanded) return;
@@ -1558,7 +1583,7 @@ namespace BetterNotifications
             hub.Clear();
             Discord.ClearJoin();
             ds.Join = JoinResult.None;
-            closeTimer.Stop(); volTimer.Stop();
+            closeTimer.Stop(); volTimer.Stop(); stayUntil = Never;
             TipOver(-1);
             Fade();
             if (flash != null) { flashFrom = flashA; flashStart = motion ? Ticks : Never; }       // closed again before it was gone
@@ -1602,7 +1627,7 @@ namespace BetterNotifications
             if (page == IslandPage.Media) { ReadVolumes(); volTimer.Start(); } else volTimer.Stop();
             if (page == IslandPage.Hub) hub.Refresh(); else hub.Clear();
             OpenPanel();
-            if (expanded) { Rebuild(); LookForMouse(); }
+            if (expanded) { if (byHand) Stay(); Rebuild(); LookForMouse(); }
         }
 
         /// <summary>One page on or back, as far as there are any.</summary>
@@ -1753,7 +1778,7 @@ namespace BetterNotifications
             TellMouse(false);
             if (dragging != Kind.Empty || moving) return;
             SetHot(null);
-            if (expanded) { if (typing == null) closeTimer.Start(); }       // while writing it stays
+            if (expanded) { if (typing == null) CloseLater(); }       // while writing it stays
             else if (hover) { hover = false; Retarget(IslandMotion.Move.Glide); Kick(); }
         }
 
@@ -1875,7 +1900,7 @@ namespace BetterNotifications
             {
                 Kind done = dragging;
                 dragAt = ToLayout(e.Location);
-                EndDrag();
+                ByHand(EndDrag);
                 dragging = Kind.Empty;
                 pressed = null;
                 Capture = false;
@@ -1891,10 +1916,17 @@ namespace BetterNotifications
                 hot = over != null && over.Enabled ? over : null;
                 Cursor = hot != null ? Cursors.Hand : Cursors.Default;
                 Draw();
-                if (!ClientRectangle.Contains(e.Location)) closeTimer.Start();
+                if (!ClientRectangle.Contains(e.Location)) CloseLater();
                 return;
             }
-            if (!expanded) { if (bounds.Contains(world.Mouse)) Expand(); return; }
+            if (!expanded)
+            {
+                if (!bounds.Contains(world.Mouse)) return;
+                var from = OnScreenAt(e.Location);
+                Expand();
+                if (expanded) { turnedAt = Mark(Environment.TickCount); turnedSpot = from; }       // the row of pages has come under the mouse: a double click only opens
+                return;
+            }
             var it = At(ToLayout(e.Location));
             var was = pressed;
             pressed = null;
@@ -1904,12 +1936,12 @@ namespace BetterNotifications
             {
                 string before = pageKey;
                 var spot = OnScreenAt(e.Location);       // before the island changes under it
-                Activate(it);
+                ByHand(() => Activate(it));
                 if (it.Kind == Kind.Page && pageKey != before) { turnedAt = Mark(Environment.TickCount); turnedSpot = spot; }
             }
         }
 
-        int turnedAt;           // when a click last turned the page, or 0
+        int turnedAt;           // when a click last turned the page or opened the island, or 0
         Point turnedSpot;       // and where, on the screen: the island may change its size under it
 
         Point OnScreenAt(Point p) { return new Point(bounds.X + p.X, bounds.Y + p.Y); }
@@ -1940,7 +1972,7 @@ namespace BetterNotifications
             }
             catch (Exception ex) { Log.Write("A file could not be dragged: " + ex.GetType().Name); }
             finally { pulling = false; }
-            if (!Headless && expanded && !bounds.Contains(Cursor.Position)) closeTimer.Start();
+            if (!Headless && expanded && !bounds.Contains(Cursor.Position)) CloseLater();
         }
 
         // ------------------------------------------------------------------ files dragged onto the island
@@ -1961,14 +1993,14 @@ namespace BetterNotifications
             if (pulling || !shown || target == null) return false;
             closeTimer.Stop(); hoverTimer.Stop();
             if (!expanded) Expand(target.Info.Key);
-            else if (pageKey != target.Info.Key) SetPage(target.Info.Key, false);      // only passing by, so far
+            else if (pageKey != target.Info.Key) ByHand(() => SetPage(target.Info.Key, false));      // only passing by, so far. The page may be shorter, so it stays as after a click
             return expanded && pageKey == target.Info.Key;
         }
 
         internal void FilesGone()
         {
             TellMouse(false);       // no leave of the mouse comes for a drag
-            if (expanded && typing == null) closeTimer.Start();
+            if (expanded && typing == null) CloseLater();
         }
 
         internal void FilesDropped(string[] paths)
@@ -2014,7 +2046,7 @@ namespace BetterNotifications
             moving = moved = false;
             if (Capture) Capture = false;
             Cursor = expanded ? Cursors.Default : Cursors.Hand;
-            if (!bounds.Contains(Cursor.Position)) { SetHot(null); if (expanded) closeTimer.Start(); else if (hover) { hover = false; Retarget(IslandMotion.Move.Glide); Kick(); } }
+            if (!bounds.Contains(Cursor.Position)) { SetHot(null); if (expanded) CloseLater(); else if (hover) { hover = false; Retarget(IslandMotion.Move.Glide); Kick(); } }
         }
 
         /// <summary>Another window took the mouse (Alt+Tab, a dialog): a move must not go on with no button held.</summary>
@@ -2028,11 +2060,15 @@ namespace BetterNotifications
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            if (!expanded) return;
+            if (expanded) ByHand(() => TurnedWheel(e));
+        }
+
+        void TurnedWheel(MouseEventArgs e)
+        {
             var p = ToLayout(e.Location);
             var it = At(p);
-            // Also over the marks of a scrolled row
-            if (it != null && it.Kind == Kind.Page || layout.PickerScrolls && p.Y >= layout.PickerTop && p.Y < layout.PickerRow.Bottom) { int by = Notches(ref wheelRow, -e.Delta); if (by != 0) NextPage(Math.Sign(by)); return; }
+            // Also beside the buttons: the row gets narrower and wider as the pages turn, and the mouse stays where it is
+            if (layout.Picker != null && p.Y < layout.Top) { int by = Notches(ref wheelRow, -e.Delta); if (by != 0) NextPage(Math.Sign(by)); return; }
             if (page == IslandPage.Panel) { int by = Notches(ref wheelPanel, -e.Delta); if (by != 0 && panel != null) TurnWheel(it, by); return; }
             if (it != null && (it.Kind == Kind.VolPc || it.Kind == Kind.VolApp) && it.Enabled)
             {
@@ -2070,7 +2106,7 @@ namespace BetterNotifications
             int by = Notches(ref swipe, delta);
             if (by == 0) return;
             swiped = Environment.TickCount; swipe = 0;
-            NextPage(Lang.RightToLeft ? -Math.Sign(by) : Math.Sign(by));
+            ByHand(() => NextPage(Lang.RightToLeft ? -Math.Sign(by) : Math.Sign(by)));
         }
 
         void Drag(int x)
@@ -2251,7 +2287,7 @@ namespace BetterNotifications
             Kick();
         }
 
-        void CancelTyping() { StopTyping(); Kick(); }
+        void CancelTyping() { stayUntil = Never; StopTyping(); Kick(); }
 
         void LeaveField()
         {
@@ -2277,11 +2313,12 @@ namespace BetterNotifications
         {
             focus.Lost();
             LeaveField();
+            stayUntil = Never;
             CloseSoon();
             Kick();
         }
 
-        void CloseSoon() { if (expanded && shown && !bounds.Contains(world.Mouse)) closeTimer.Start(); }
+        void CloseSoon() { if (expanded && shown && !bounds.Contains(world.Mouse)) CloseLater(); }
 
         /// <summary>While a text box has the keyboard, all keys go to it: no Tab between controls, no menu keys.</summary>
         public override bool PreProcessMessage(ref Message m) { return typing == null && base.PreProcessMessage(ref m); }
@@ -2419,6 +2456,13 @@ namespace BetterNotifications
         /// <param name="scene">for a page with a file of its own: one of its Scenes</param>
         public Bitmap Preview(bool open, string key, string scene, IslandMenu m, DiscordState state, MediaInfo info, List<ShareWindow> fake, float scale, float app, float pc, bool hovered)
         {
+            Prepare(open, key, scene, m, state, info, fake, scale, app, pc, hovered);
+            return Snapshot();
+        }
+
+        /// <summary>The same without the picture: tests that only look at the places.</summary>
+        internal void Prepare(bool open, string key, string scene, IslandMenu m, DiscordState state, MediaInfo info, List<ShareWindow> fake, float scale, float app, float pc, bool hovered)
+        {
             faking = true;
             SyncPages(true, false);
             k = scale; menu = m; expanded = open; ds = state; hover = hovered; motion = true;
@@ -2434,7 +2478,6 @@ namespace BetterNotifications
             cur = from = to;
             sizeStart = fadeStart = pageStart = flashStart = Never;
             Step(Ticks);
-            return Snapshot();
         }
 
         /// <summary>Developer tool: after Preview, one frame of the way from closed to open or back.</summary>
@@ -2515,6 +2558,17 @@ namespace BetterNotifications
         internal bool OnScreen { get { return shown; } }
         internal bool Expanded { get { return expanded; } }
         internal bool ClosingSoon { get { return closeTimer.Enabled; } }
+        /// <summary>Tests: how long after the mouse left it closes; 0: it does not. And the end of that time.</summary>
+        internal int ClosingIn { get { return closeTimer.Enabled ? closeTimer.Interval : 0; } }
+        internal void CloseNow_() { if (closeTimer.Enabled) CloseDue(); }
+        internal Rectangle Bounds_ { get { return bounds; } }
+        internal void Enter_() { OnMouseEnter(EventArgs.Empty); }
+        /// <summary>Tests: a whole click at a point of the screen.</summary>
+        internal void ClickAt_(Point at)
+        {
+            OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, at.X - bounds.X, at.Y - bounds.Y, 0));
+            OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, at.X - bounds.X, at.Y - bounds.Y, 0));
+        }
         internal int NextFrame { get { return anim.Enabled ? anim.Interval : 0; } }
         internal Size Now { get { return bounds.Size; } }
         internal void Music_(MediaInfo m) { media.Fake(m); OnMedia(); }

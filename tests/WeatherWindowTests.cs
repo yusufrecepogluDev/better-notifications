@@ -145,6 +145,7 @@ namespace BetterNotifications
                     Eq(true, w.Form.CurrentLayout.Panel.Items.Max(i => i.Rect.Bottom) - w.Form.CurrentLayout.Panel.Items.Min(i => i.Rect.Y) <= IslandLayout.S(130, w.Form.CurrentLayout.Panel.K), "the weather is compact");
                     WeatherWindow.Wait(900);
                     Eq(true, w.Form.Expanded, "the mouse is elsewhere: the island stays open for the answer");
+                    Eq(true, w.Form.ClosingIn > 3000 && w.Form.ClosingIn <= 5000, "for a while, not for ever");
                 }
             using (var w = new WeatherWindow())
             {
