@@ -227,7 +227,7 @@ namespace BetterNotifications
     /// </summary>
     sealed class LyricsService : IDisposable
     {
-        public const int TimeoutMs = 10000, MaxBytes = 256 * 1024, MostKept = 24;
+        public const int TimeoutMs = 10000, MaxBytes = 1024 * 1024, MostKept = 24;
         /// <summary>A song is asked for once it has stayed this long, so skipping through songs sends nothing.</summary>
         public static readonly TimeSpan Settle = TimeSpan.FromSeconds(1), FirstWait = TimeSpan.FromMinutes(1), LongestWait = TimeSpan.FromMinutes(60);
         public static readonly TimeSpan AgainWait = TimeSpan.FromSeconds(5), TooManyWait = TimeSpan.FromSeconds(60);
