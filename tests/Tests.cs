@@ -47,6 +47,8 @@ namespace BetterNotifications
             if (part == "" || part == "ring") { RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); }
             if (part == "" || part == "island") Island();
             if (part == "" || part == "clip") Clips();
+            if (part == "" || part == "reminders") ReminderTests();
+            if (part == "" || part == "status") Status();
             int link;
             if (part == "") IslandLink(-1);
             else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);

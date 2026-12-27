@@ -63,7 +63,7 @@ namespace BetterNotifications
 
         static void Clips()
         {
-            ClipList(); ClipLimits(); ClipWatching(); ClipPictures(); ClipFiles(); ClipHeld(); ClipUnread(); Shelf(); ShelfUnread(); ShelfLeftovers(); SetAside(); Trouble();
+            ClipList(); ClipLimits(); ClipWatching(); ClipPictures(); ClipFiles(); ClipHeld(); ClipUnread(); Shelf(); ShelfUnread(); ShelfLeftovers(); SetAside(); ClipTrouble();
         }
 
         static string Texts(IEnumerable<ClipItem> items) { return string.Join("|", items.Select(i => i.Preview).ToArray()); }
@@ -675,7 +675,7 @@ namespace BetterNotifications
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
         }
 
-        static void Trouble()
+        static void ClipTrouble()
         {
             string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N"));
             var waits = new List<Action>();
