@@ -149,14 +149,14 @@ namespace BetterNotifications
                 };
         }
 
-        bool Read(Dictionary<string, object> data)
+        bool Read(Dictionary<string, object> data, bool merge)
         {
             lock (gate)
             {
                 var n = Json.At(data, "note") as string;
                 bool whole = n != null && data.ContainsKey("todos");
                 // something typed while the file could not be read: keep both
-                if (!string.IsNullOrEmpty(n) && note != n && !note.StartsWith(n + "\n")) { if (note.Length > 0) file.Changed(); note = note.Length == 0 ? n : n + "\n" + note; }
+                if (merge && !string.IsNullOrEmpty(n) && note != n && !note.StartsWith(n + "\n")) { if (note.Length > 0) file.Changed(); note = note.Length == 0 ? n : n + "\n" + note; }
                 var read = new List<Todo>();
                 foreach (var o in Json.List(data, "todos"))
                 {
@@ -167,7 +167,7 @@ namespace BetterNotifications
                     if (!todos.Any(t => t.Id == id) && !read.Any(t => t.Id == id)) read.Add(new Todo { Id = id, Text = text, Done = Json.Flag(o, false, "done"), Day = has ? day : (DateTime?)null });
                 }
                 // the saved ones first, then what was added meanwhile
-                todos.InsertRange(0, read);
+                if (merge) todos.InsertRange(0, read);
                 return whole;
             }
         }

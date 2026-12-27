@@ -69,13 +69,15 @@ namespace BetterNotifications
         /// <summary>Changes that never stop are still saved this often (ms).</summary>
         public static int LongestDelay = 3000;
 
+        public static Func<string> Stamp = () => DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+
         readonly string path;
         readonly Func<object> content;
         readonly object state = new object(), writing = new object();
         readonly Timer timer;
         readonly int delay;
         readonly Stopwatch since = new Stopwatch();      // the oldest change not yet saved
-        Func<Dictionary<string, object>, bool> read;
+        Func<Dictionary<string, object>, bool, bool> read;
         int tries;
         bool dirty, disposed;
         volatile bool blocked;
@@ -100,9 +102,9 @@ namespace BetterNotifications
             catch (Exception e) { try { Report("Reminders and notes, " + what + ": " + e.GetType().Name); } catch (Exception) { } }
         }
 
-        /// <param name="read">merges in what was in the file, locking what it touches; false when some of it made no sense.
-        /// It may be called again, so what is there already must not come twice.</param>
-        public void Load(Func<Dictionary<string, object>, bool> read)
+        /// <param name="read">with true it merges in what was in the file, locking what it touches, and must not take twice what is
+        /// there already; with false it only looks. False back when some of it made no sense.</param>
+        public void Load(Func<Dictionary<string, object>, bool, bool> read)
         {
             this.read = read;
             lock (writing) { blocked = !TryLoad(); }
@@ -120,10 +122,12 @@ namespace BetterNotifications
                 catch (IOException) { return false; }
                 catch (UnauthorizedAccessException) { return false; }
                 var data = Json.Parse(text) as Dictionary<string, object>;
-                bool whole = data != null && read(data);
+                bool whole = data != null && read(data, false);
+                // the copy first: were it to fail after the merge, the next try would bring back what has been deleted since
                 if (!whole && !Aside(file, data == null)) return false;
                 if (data != null)
                 {
+                    read(data, true);
                     if (file != path || !whole) Changed();
                     return true;
                 }
@@ -136,7 +140,7 @@ namespace BetterNotifications
         {
             try
             {
-                string to = file + ".broken-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
+                string to = file + ".broken-" + Stamp();
                 if (move) File.Move(file, to); else File.Copy(file, to);
                 return true;
             }
@@ -448,7 +452,8 @@ namespace BetterNotifications
                 Arm();
             }
             if (rings.Count == 0) return;
-            file.Flush();      // on disk that it rang, whatever happens next
+            // on disk that it rang, whatever happens next; and announced even if that fails
+            JsonFile.Guard("save", () => file.Flush());
             var due = Due;
             var sorted = rings.OrderBy(r => r.Due).ToList();
             if (due != null) foreach (Action<IList<Ring>> one in due.GetInvocationList()) { var listener = one; JsonFile.Guard("listener", () => listener(sorted)); }
@@ -478,7 +483,7 @@ namespace BetterNotifications
                 };
         }
 
-        bool Read(Dictionary<string, object> data)
+        bool Read(Dictionary<string, object> data, bool merge)
         {
             lock (gate)
             {
@@ -488,7 +493,7 @@ namespace BetterNotifications
                 DateTime due;
                 string id = Json.Str(o, "id"), text = Json.Str(o, "text");
                 if (id == null || text == null || !JsonFile.Time(o, "due", out due)) { whole = false; continue; }
-                if (list.Any(x => x.Id == id)) continue;
+                if (!merge || list.Any(x => x.Id == id)) continue;
                 var r = new Reminder { Id = id, Text = text, Due = Utc(due), Done = Json.Flag(o, false, "done"), Rang = Json.Flag(o, false, "rang") };
                 list.Add(r);
                 if (r.Due <= alarm.UtcNow) missed.Add(id);
@@ -502,7 +507,7 @@ namespace BetterNotifications
                 const long Year = 366L * 86400000;
                 if (id == null || text == null || !long.TryParse(Json.Str(o, "length"), out length) || length <= 0 || length > Year
                     || (paused ? !long.TryParse(Json.Str(o, "left"), out left) || left < 0 || left > Year : !JsonFile.Time(o, "ends", out ends))) { whole = false; continue; }
-                if (timers.Any(x => x.Id == id) || rungTimers.ContainsKey(id)) continue;
+                if (!merge || timers.Any(x => x.Id == id) || rungTimers.ContainsKey(id)) continue;
                 var c = new Countdown { Id = id, Text = text, Length = TimeSpan.FromMilliseconds(length), Paused = paused, Rest = TimeSpan.FromMilliseconds(left) };
                 if (!paused)
                 {

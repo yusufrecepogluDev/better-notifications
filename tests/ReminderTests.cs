@@ -11,7 +11,13 @@ namespace BetterNotifications
     {
         sealed class FakeAlarm : IAlarm
         {
-            public DateTime UtcNow { get; set; }
+            DateTime utc;
+            public bool FailSaving;
+            public DateTime UtcNow
+            {
+                get { if (FailSaving && Environment.StackTrace.Contains("Snapshot")) throw new InvalidOperationException(); return utc; }
+                set { utc = value; }
+            }
             public TimeSpan Uptime { get; set; }
             public TimeSpan? Wait;
             public Action Ring;
@@ -37,7 +43,7 @@ namespace BetterNotifications
         static void ReminderTests()
         {
             JsonFile.Report = m => Reports.Add(m);      // never the real log
-            Phrases(); PhraseDays(); PhraseZones(); Table(); Kept(); ReminderList(); TimerList(); Notes(); StoreFiles(); Held(); Trouble(); RealAlarm();
+            Phrases(); PhraseDays(); PhraseZones(); Table(); Kept(); ReminderList(); TimerList(); Notes(); StoreFiles(); Held(); Trouble(); Last(); RealAlarm();
         }
 
         // Sunday 27 December 2026, 10:00
@@ -354,6 +360,85 @@ report friday 10am => 01-01 10:00
             Directory.Delete(dir, true);
         }
 
+        static void Last()
+        {
+            Func<string, string> at = s => { var w = WhenText.Parse(s, Sunday, "tr", TimeZoneInfo.Utc); return w == null ? "-" : w.Text + " | " + w.Local.ToString("dd HH:mm", System.Globalization.CultureInfo.InvariantCulture); };
+            // HH.mm at an end of the line
+            Eq("maç | 27 21:00", at("21.00 maç"), "dotted first");
+            Eq("maç | 27 21:00", at("maç 21.00"), "dotted last");
+            Eq("yayın | 28 09:00", at("yayın 09.00"), "dotted, passed");
+            foreach (var no in new[] { "9.00 maç", "maç 21.00 tl", "21.00 TL", "21.00 % indirim", "21.10 maç", "fiyat 21.00", "Toplam 15.30", "price 20.00", "version 17.30", "v 17.30",
+                "sürüm 17.30", "ücret 18.00", "iOS 17.30", "maç 21.00 odada" })
+                Eq("-", at(no), no);
+            Eq("-", at("05.01 x").EndsWith("05 00:00") ? "x" : "-", "05.01 is no clock");
+            foreach (var no in new[] { "version 17.04", "fiyat 12.05" }) Eq(null, WhenText.ParseDay(no, Sunday, "tr", TimeZoneInfo.Utc), "to-do " + no);
+            Eq(new DateTime(2027, 1, 5), WhenText.ParseDay("05.01 x", Sunday, "tr", TimeZoneInfo.Utc).Local, "05.01 stays a date");
+
+            // repeats are not supported: never a one-off instead
+            foreach (var no in new[] { "her akşam 8'de ilaç", "her gün 9'da", "hergün 9'da", "every day at 9", "every monday 10:00", "daily 9:00 standup", "her pazartesi 10:00", "her 2 saatte bir su iç", "haftada bir 10:00" })
+            {
+                Eq("-", at(no), no);
+                Eq(null, WhenText.ParseDay(no, Sunday, "tr", TimeZoneInfo.Utc), "to-do " + no);
+            }
+
+            // ranges: the start, or nothing
+            Eq("x | 27 14:30", at("14:30-15:00 x"), "range of clocks");
+            Eq("x | 27 14:30", at("x 14:30 - 15:00"), "range with spaces");
+            foreach (var no in new[] { "saat 2 ile 3 arası ara", "iki ile üç arası", "2-3 arası", "saat 2-3 gibi", "3-4pm call", "between 2 and 3", "from 2 to 3 pm", "saat 2'den 5'e kadar", "saat 6'dan sonra ara" })
+                Eq("-", at(no), no);
+
+            // nothing left over
+            Eq("ara | 27 10:30", at("saat on buçuk ta ara"), "buçuk ta");
+            Eq("ara | 27 19:00", at("akşama doğru ara"), "towards evening");
+            Eq("yarın en geç", "yarın en geç", "");
+            Eq("ara | 28 17:00", at("yarın en geç 5'te ara"), "at the latest");
+            Eq("pizza | 27 10:20", at("yaklaşık 20 dk sonra pizza"), "roughly");
+            Eq("ara | 27 11:00", at("bir saat kadar sonra ara"), "an hour or so");
+            Eq("işten sonra spor | 27 18:00", at("işten sonra 6'da spor"), "after work");
+            Eq("x | 27 11:30", at("x in 1 and a half hours"), "1 and a half");
+
+            // breakfast is in the morning
+            Eq("kahvaltı | 28 09:00", at("kahvaltı 9'da"), "breakfast");
+            Eq("breakfast | 28 09:00", at("breakfast at 9"), "breakfast in English");
+            Eq("sabah koşusu | 28 08:00", at("sabah koşusu saat 8'de"), "morning run");
+
+            // a copy that cannot be made: nothing is taken in until it can
+            var dir = TempFolder();
+            string main = Path.Combine(dir, "notes.json");
+            File.WriteAllText(main, "{\"note\":\"old\",\"todos\":[{\"id\":\"1\",\"text\":\"a\"},7]}");
+            var stamp = JsonFile.Stamp;
+            JsonFile.Stamp = () => "x";
+            Directory.CreateDirectory(main + ".broken-x");
+            using (var n = new NoteStore(dir))
+            {
+                Eq("True 0 ", n.Loading + " " + n.Todos.Count + " " + n.Note, "nothing merged before the copy is made");
+                Directory.Delete(main + ".broken-x");
+                Eq(true, n.Flush(), "flush loads and saves");
+                Eq("1 old", n.Todos.Count + " " + n.Note, "once");
+            }
+            JsonFile.Stamp = stamp;
+            Directory.Delete(dir, true);
+
+            // saving that fails in an unforeseen way does not swallow the ring
+            dir = TempFolder();
+            var alarm = new FakeAlarm { UtcNow = Sunday };
+            var rang = new List<string>();
+            using (var rs = new Reminders(dir, alarm))
+            {
+                rs.Due += r => rang.Add(Names(r));
+                rs.Start();
+                rs.StartTimer(TimeSpan.FromHours(2), "long");
+                rs.Add("a", Sunday.AddMinutes(1));
+                alarm.FailSaving = true;
+                Exception escaped = null;
+                try { alarm.Pass(TimeSpan.FromMinutes(1)); } catch (Exception e) { escaped = e; }
+                alarm.FailSaving = false;
+                Eq("a", string.Join(";", rang), "announced all the same");
+                Eq(null, escaped, "nothing escapes");
+            }
+            Directory.Delete(dir, true);
+        }
+
         static void Phrases()
         {
             foreach (var lang in new[] { "en", "tr", "de", "ja" })
@@ -401,7 +486,7 @@ report friday 10am => 01-01 10:00
             Is("may 2 people come at 5pm", "may 2 people come | 2026-12-27 17:00");
             Is("gece 12'de yat", "yat | 2026-12-28 00:00");
             Is("öğleden sonra 3'te çay", "çay | 2026-12-27 15:00");
-            Is("saat 8 buçukta kahvaltı", "kahvaltı | 2026-12-27 20:30");
+            Is("saat 8 buçukta kahvaltı", "kahvaltı | 2026-12-28 08:30");
             Is("8'de ara", "ara | 2026-12-27 20:00");
             Is("8'de ara", "ara | 2026-12-27 08:00", "tr", 7);
             Is("8'de ara", "ara | 2026-12-28 08:00", "tr", 21);

@@ -55,7 +55,7 @@ namespace BetterNotifications
         const string EnOne = "one|two|three|four|five|six|seven|eight|nine";
         const string EnTeen = "ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen", EnTens = "twenty|thirty|forty|fifty";
         // "yirmi beş" is one number, so the longer readings come first
-        const string Number = @"(?:\d{1,5}(?:[.,]\d)?(?: bucuk)?"
+        const string Number = @"(?:\d{1,5}(?:[.,]\d)?(?: bucuk| and a half)?"
             + "|(?:(?:" + TrTens + ")(?: ?(?:" + TrOne + "))?|(?:" + TrOne + "))(?: bucuk)?|yarim|ceyrek|half an|half a|an(?= )|a(?= )"
             + "|(?:(?:" + EnTens + ")(?:[ -](?:" + EnOne + "))?|" + EnTeen + "|" + EnOne + ")(?: and a half)?)";
         // the one-letter units only after digits: "a" and "d" must not be read out of "and"
@@ -68,7 +68,7 @@ namespace BetterNotifications
 
         static readonly Regex[] Relative =
         {
-            new Regex(Span + @"(?:'?(?:ya|ye|a|e))? (?:sonra(?:ya|da)?|icinde)" + R),
+            new Regex(Span + @"(?:'?(?:ya|ye|a|e))?(?: kadar)? (?:sonra(?:ya|da)?|icinde)" + R),
             new Regex(L + @"(?:in|after) " + Span),
             new Regex(Span + @" (?:later|from now)" + R),
             new Regex(Span + @"(?:'?(?:ya|ye)|(?<=saat|gun)e)" + R),       // "yedi dakikaya"
@@ -171,7 +171,7 @@ namespace BetterNotifications
         const string HourEnd = "(?:sinde|sinda|sunde|sunda|inde|inda|unde|unda|de|da|te|ta|ye|ya)";
         // an hour in digits, or in Turkish words with an ending: "8", "8.30'da", "beşte", "on ikide"
         const string Hour = @"(?:(?<h>\d{1,2})(?:[.](?<m>\d\d))?" + Half + @"(?![.,:/]?\d)(?!'?(?:inci|nci|uncu|st|nd|rd|th))(?: ?'?" + HourEnd + ")?"
-            + "|(?<h>" + HourWord + ")(?:(?<half> bucuk)(?:'?" + HourEnd + ")?|'?" + HourEnd + "|(?=$)))" + R;
+            + "|(?<h>" + HourWord + ")(?:(?<half> bucuk)(?: ?'?" + HourEnd + ")?|'?" + HourEnd + "|(?=$)))" + R;
         const string PartOfDay = @"(?:(?:this|bu) )?(?:ogleden sonra|ogle vakti|oglen(?:de|ki|in|i|e)?|ogle(?:yin|ye|de)?|sabah(?:leyin|tan|isi|in|ki|a|i)?"
             + @"|aksam ?(?:ustu|uzeri)(?:nde|ne)?|aksam(?:leyin|inda|dan|in|ki|a|i)?|gece yarisi|gece(?:leyin|sinde|nin|ye|si|ki)?"
             + @"|(?:in the )?morning|(?:in the )?afternoon|(?:in the )?evening|at night|tonight|night)(?![\p{L}\p{M}])";
@@ -195,7 +195,20 @@ namespace BetterNotifications
         static readonly Regex Meal = new Regex(@"^ (?:yemegi|yemegini|kahvaltisi|namazi|sporu|haberleri|yuruyusu|kremi|lambasi|vardiyasi|ezani|mesaisi|rutini|bulteni|seansi|kusagi)(?![\p{L}])");
         // "chapter 3:16", "skor 14:10"
         static readonly Regex NotAClock = new Regex(L + @"(?:chapter|bolum|ayet|sure|verse|john|matthew|mark|luke|genesis|psalm|score|skor|ratio|oran) $");
-        static readonly Regex UntilTail = new Regex(@"^(?:(?:'?(?:ye|ya|e|a))? kadar| gibi)" + R);      // goes with the time
+        static readonly Regex UntilTail = new Regex(@"^(?:(?:'?(?:ye|ya|e|a))? (?:kadar|dogru)| gibi| sularinda| civari(?:nda)?)" + R);      // goes with the time
+        // what comes again and again is not supported, and must not turn into a single reminder
+        static readonly Regex Repeat = new Regex(L + @"(?:hergun|daily|weekly|her (?:gun|aksam|sabah|gece|ogle|hafta|ay|yil|saat(?! \d)|pazartesi|sali|carsamba|persembe|cumartesi|cuma|pazar|\d+ (?:dakikada|saatte|gunde|haftada) bir)"
+            + @"|(?:gunde|haftada|ayda) bir|every (?:day|morning|afternoon|evening|night|week|month|year|hour|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?:\d+|other) \w+))" + R);
+        const string At = @"(?:\d{1,2}(?:[:.]\d\d)?|" + HourWord + ")";
+        // from two to three: which of them to ring at is a guess
+        static readonly Regex Span2 = new Regex(L + "(?:" + At + @"'?(?:(?:den|dan|ten|tan) | ?(?:ile|ila|-|–|—) ?)(?:saat )?" + At + @"(?:'?(?:ye|ya|e|a|de|da|te|ta))? (?:arasi|arasinda|kadar)"
+            + @"|(?:saat|at) \d{1,2} ?[-–—] ?\d{1,2}|\d{1,2} ?[-–—] ?\d{1,2} ?[ap]\.?m|between \d{1,2}(?::\d\d)?(?: ?[ap]m)? and \d|from \d{1,2}(?::\d\d)?(?: ?[ap]m)? to \d|\d{1,2}'?(?:den|dan|ten|tan) (?:sonra|once))");
+        // "14:30-15:00": the start counts and the end goes with it
+        static readonly Regex UntilClock = new Regex(@"^ ?[-–—] ?\d{1,2}[:.]\d\d(?![\p{L}\d])(?: arasi(?:nda)?(?![\p{L}]))?");
+        static readonly Regex Roughly = new Regex(L + @"(?:en gec|en erken|yaklasik|asagi yukari|tam|about|around|approximately|roughly) $");
+        static readonly Regex Morning = new Regex(L + @"(?:kahvalti|breakfast|sabah|morning)");
+        // "fiyat 21.00", "version 17.04": the word before says it is a number
+        static readonly string[] Numbered = { "fiyat", "fiyati", "tutar", "ucret", "toplam", "price", "total", "surum", "version", "v", "$", "€", "₺", "%" };
         static readonly string[] Products = { "windows", "iphone", "ipad", "ios", "android", "galaxy", "pixel", "fifa", "gta", "ps", "xbox", "office", "redmi" };
 
         // ---- reading ----
@@ -252,6 +265,8 @@ namespace BetterNotifications
             if (lang.Length > 2) lang = lang.Substring(0, 2);
             Tongue tongue;
             Tongues.TryGetValue(lang, out tongue);
+            var said0 = line.Text;
+            if (Repeat.IsMatch(said0) || Span2.IsMatch(said0)) return found;
             var now = TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc), zone);
             var today = now.Date;
 
@@ -259,6 +274,7 @@ namespace BetterNotifications
             double seconds = 0;
             int days = 0, months = 0;
             bool relative = (tongue != null && TongueSpan(line, tongue, out seconds)) || FromNow(line, out seconds, out days, out months);
+            if (relative) TakeAround(line);
             if (relative && seconds > 0)
             {
                 var utc = nowUtc.AddMonths(months).AddDays(days).AddSeconds(seconds);
@@ -270,7 +286,7 @@ namespace BetterNotifications
             // 2. A date
             DateTime? date = relative ? today.AddMonths(months).AddDays(days) : (DateTime?)null;
             bool yearly = false, weekday = false, nextWeek = false, keep = false;
-            if (date == null) date = Date(line, today, out yearly);
+            if (date == null) date = Date(line, input, today, out yearly);
             var end = date == null ? Weekend.Match(line.Text) : Match.Empty;
             if (end.Success)
             {
@@ -331,6 +347,9 @@ namespace BetterNotifications
                 return found;
             }
             if (hour < 0) { hour = now.Hour; minute = now.Minute; }      // "3 days later": the same time of day
+
+            // "kahvaltı 9'da" is not nine in the evening
+            if (loose && Morning.IsMatch(said0)) loose = false;
 
             // 5. Which moment that is: never one that has passed
             var on = date ?? today;
@@ -441,7 +460,7 @@ namespace BetterNotifications
             return true;
         }
 
-        static DateTime? Date(Line line, DateTime today, out bool yearly)
+        static DateTime? Date(Line line, string input, DateTime today, out bool yearly)
         {
             yearly = false;
             var text = line.Text;
@@ -464,6 +483,7 @@ namespace BetterNotifications
                 // "3.5" and "1/2" are amounts, "at 9.10" is a clock
                 if (!year && m.Groups["mo"].Length < 2 && m.Groups["d"].Value.Length + m.Groups["mo"].Length < 4) continue;
                 if (Regex.IsMatch(text.Substring(0, m.Index), L + @"(?:saat|at) $") || m.Value == "7/24" || m.Value == "24/7") continue;
+                if (!year && m.Groups["s"].Value == "." && AfterNumberWord(input, m.Index)) continue;
                 int d = Num(m.Groups["d"]), mo = Num(m.Groups["mo"]);
                 if (mo > 12 && m.Groups["s"].Value == "/") { int swap = d; d = mo; mo = swap; }      // 12/25
                 var date = Day(line, m, today, d, mo, ref yearly);
@@ -523,17 +543,31 @@ namespace BetterNotifications
                     if (r == Ended && !Trusted(line, input, m, hasDay) && !PartBefore.IsMatch(text.Substring(0, m.Index))) continue;
                     if (Take(line, tongue, m, r, ref hour, ref minute, ref loose, ref pod, ref shift)) return;
                 }
-            // "14.30 toplantı": without any other hint only a time people really say, so that prices stay
+            // "21.00 maç", "maç 14.30": without any other hint only at an end of the line, written in full and a time people say
             foreach (Match m in Dotted.Matches(text))
-                if (Num(m.Groups["m"]) > 12 && Num(m.Groups["m"]) % 5 == 0 && Take(line, tongue, m, Dotted, ref hour, ref minute, ref loose, ref pod, ref shift)) return;
+            {
+                int min = Num(m.Groups["m"]);
+                if (m.Groups["h"].Length != 2 || min % 5 != 0 || min != 0 && (min < 15 || min > 55) || !AtEdge(line, m.Index, m.Length) || AfterNumberWord(input, m.Index)) continue;
+                if (Take(line, tongue, m, Dotted, ref hour, ref minute, ref loose, ref pod, ref shift)) return;
+            }
             var n = Noon.Match(text);
             if (n.Success) { hour = n.Groups["w"].Value == "noon" ? 12 : 0; minute = 0; line.Take(n.Index, n.Length); }
+        }
+
+        static bool AfterNumberWord(string input, int at)
+        {
+            var before = input.Substring(0, at).Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (before.Length == 0) return false;
+            var word = Fold(before[before.Length - 1]).TrimEnd(':', '=');
+            return Numbered.Contains(word) || Products.Contains(word);
         }
 
         /// <summary>A bare "10'da" also follows names ("Windows 10'da") and fractions ("5'te 4'ü").</summary>
         static bool Trusted(Line line, string input, Match m, bool hasDay)
         {
             if (Regex.IsMatch(line.Text.Substring(m.Index + m.Length), @"^ ?\d+'?(?:i|u|si|su)(?![\p{L}])")) return false;
+            // "işten sonra 6'da" can only be a time
+            if (Regex.IsMatch(line.Text.Substring(0, m.Index), @"\p{L}(?:den|dan|ten|tan) (?:sonra|once) $")) return true;
             if (!hasDay && !AtEdge(line, m.Index, m.Length)) return false;
             var before = input.Substring(0, m.Index).Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
             if (before.Length == 0) return true;
@@ -567,10 +601,19 @@ namespace BetterNotifications
                 pod = part;
                 hour = part.Contains("sonra") || part.Contains("afternoon") ? 15 : part.Contains("ogle") ? 12 : part.Contains("aksam") || part.Contains("evening") ? 19
                     : part.Contains("gece") || part.Contains("night") ? 21 : 9;
-                if (!meal) { line.Take(m.Index, m.Length); TakeTail(line, m.Index + m.Length); }      // "akşam yemeği" keeps its words
+                if (!meal) { line.Take(m.Index, m.Length); TakeAround(line); }      // "akşam yemeği" keeps its words
                 return true;
             }
             return false;
+        }
+
+        /// <summary>The words that only lean on the time just cut: "en geç", "yaklaşık" before, "kadar" after.</summary>
+        static void TakeAround(Line line)
+        {
+            var cut = line.Cut[line.Cut.Count - 1];
+            var head = Roughly.Match(line.Text.Substring(0, cut.Key));
+            TakeTail(line, cut.Key + cut.Value);
+            if (head.Success) line.Take(head.Index, head.Length);
         }
 
         /// <summary>"1 saate kadar", "9 gibi": the word after belongs to what ends at this place.</summary>
@@ -633,8 +676,10 @@ namespace BetterNotifications
             // a bare hour can be either half of the day; one written as 09:00 or in another language cannot
             loose = ap.Length == 0 && part.Length == 0 && h >= 1 && h < 12 && (r == Marked || r == Ended || r == Till || r == After || r == HalfPast) && !m.Groups["h"].Value.StartsWith("0");
             hour = h; minute = min; pod = part;
+            var rest = UntilClock.Match(text.Substring(to));
+            if (rest.Success) to += rest.Length;
             line.Take(from, to - from);
-            TakeTail(line, to);
+            TakeAround(line);
             return true;
         }
 
