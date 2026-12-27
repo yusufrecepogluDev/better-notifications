@@ -14,7 +14,7 @@ $exe = Join-Path $out 'BetterNotifications.exe'
 New-Item -ItemType Directory -Force $out | Out-Null
 
 $refs = @(
-  "$fw\System.Runtime.dll", "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Xaml.dll",
+  "$fw\System.Runtime.dll", "$fw\System.Management.dll", "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Xaml.dll",
   "$fw\WPF\PresentationFramework.dll", "$fw\WPF\PresentationCore.dll", "$fw\WPF\WindowsBase.dll",
   "$fw\WPF\WindowsFormsIntegration.dll", "$fw\WPF\UIAutomationProvider.dll", "$fw\WPF\UIAutomationTypes.dll", "$fw\WPF\UIAutomationClient.dll",
   "$wm\Windows.Foundation.winmd", "$wm\Windows.UI.winmd", "$wm\Windows.ApplicationModel.winmd", "$wm\Windows.Media.winmd", "$wm\Windows.Storage.winmd",
@@ -39,9 +39,10 @@ Write-Host "Built $exe"
 
 if ($Test) {
   $testExe = Join-Path $out 'Tests.exe'
-  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs" + "$root\tests\IslandTests.cs" + "$root\tests\IslandPanelTests.cs")
+  $tests = Get-ChildItem (Join-Path $root 'tests') -Filter *Tests.cs | ForEach-Object { $_.FullName }
+  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + $tests)
   # The parts share nothing (see Main in tests\Tests.cs), so they run at the same time
-  $parts = @('cards', 'ring', 'island') + (0..([int](& $testExe '-' count) - 1) | ForEach-Object { "link$_" })
+  $parts = @('cards', 'ring', 'island', 'status', 'reminders') + (0..([int](& $testExe '-' count) - 1) | ForEach-Object { "link$_" })
   $runs = foreach ($part in $parts) {
     $log = Join-Path $out "Tests-$part.log"
     $p = Start-Process $testExe -ArgumentList "`"$root\src\lang`"", $part -PassThru -NoNewWindow -RedirectStandardOutput $log
