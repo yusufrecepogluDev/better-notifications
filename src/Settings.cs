@@ -220,7 +220,11 @@ namespace BetterNotifications
                     if (zeros) text = string.Join("\n", Array.FindAll(text.Split('\n'), l => l.IndexOf('\0') < 0));
                     var s = Parse(text, out known);
                     if (known == 0) return Damaged(file);      // zeros, empty, rubbish
-                    if (zeros) { Damaged(file); s.KeepStored = true; }      // what could be read holds
+                    if (zeros)
+                    {
+                        Damaged(file); s.KeepStored = true;      // what could be read holds
+                        if (!Array.Exists(text.Split('\n'), l => l.TrimStart('\uFEFF', ' ').StartsWith("Internet=", StringComparison.OrdinalIgnoreCase))) s.Internet = false;
+                    }
                     return s;
                 }
                 return MigrateOld() ?? new Settings();
@@ -229,7 +233,7 @@ namespace BetterNotifications
             {
                 bool held = ex is IOException || ex is UnauthorizedAccessException;
                 if (!held || !quiet) Log.Write("Settings could not be read: " + ex.GetType().Name);
-                return held ? new Settings { Unread = true } : Damaged(file);
+                return held ? new Settings { Unread = true, Internet = false } : Damaged(file);      // not online until we know that we may
             }
         }
 
@@ -239,7 +243,7 @@ namespace BetterNotifications
             Log.Write("The settings file is damaged; defaults apply to what could not be read.");
             try { if (!File.Exists(file + ".bad")) File.Copy(file, file + ".bad"); }
             catch (Exception ex) { Log.Write("No copy of it could be kept: " + ex.GetType().Name); }
-            return new Settings { KeepStored = true };
+            return new Settings { KeepStored = true, Internet = false };       // it may have been switched off
         }
 
         public static Settings Parse(string text) { int known; return Parse(text, out known); }

@@ -109,6 +109,7 @@ namespace BetterNotifications
                     File.WriteAllBytes(ini, bytes);
                     var s = Settings.Load(ini);
                     Eq(true, !s.Unread && s.KeepStored, "damaged: read as defaults that erase nothing");
+                    Eq(false, s.Internet, "and not online: that may have been switched off");
                     Eq(true, File.Exists(ini + ".bad") && File.ReadAllBytes(ini + ".bad").SequenceEqual(bytes), "a copy is kept");
                     using (var clips = Clipper(dir, new FakeClipboard()))
                     {
@@ -171,6 +172,15 @@ namespace BetterNotifications
 
         static void HalfDamaged()
         {
+            WithFolder(dir =>
+            {
+                string ini = GoodFiles(dir);
+                File.WriteAllText(ini, "Internet=1\r\nTheme=dark\r\n\0\0\0");
+                Eq(true, Settings.Load(ini).Internet, "a switch that could be read holds");
+                File.WriteAllText(ini, "Theme=dark\r\n");
+                Eq(true, Settings.Load(ini).Internet, "a sound file from before the switch: on, as always");
+                using (new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.None)) Eq("True False", Settings.Load(ini).Unread + " " + Settings.Load(ini).Internet, "a held file: not online until it is read");
+            });
             foreach (int part in new[] { 4, 2 })
                 WithFolder(dir =>
                 {
@@ -183,6 +193,7 @@ namespace BetterNotifications
                     File.WriteAllBytes(ini, bytes);
                     var s = Settings.Load(ini);
                     Eq(true, s.KeepStored && !s.Unread && s.Theme == "dark", "zeros at the end: damaged, what could be read holds, 1/" + part);
+                    Eq(false, s.Internet, "not online, whether that line was lost or not");
                     Eq(true, File.Exists(ini + ".bad"), "a copy is kept");
                     using (var clips = Clipper(dir, new FakeClipboard()))
                     {
