@@ -101,14 +101,20 @@ namespace BetterNotifications
             return WhenText.Parse(Field.Text, now(), Lang.Code, zone()) ?? LengthFirst();
         }
 
-        // what comes again and again, or before something, is not "in so many minutes"
-        static readonly Regex NotAhead = new Regex(@"(?<![\p{L}\p{M}])(?:her|hergün|hergun|önce|once|evvel|ago|before|every|each|daily|weekly|hourly|vorher|avant|antes|prima|назад|قبل)(?![\p{L}\p{M}])|前|전",
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        // What comes again and again, or before something, is not "in so many minutes". The Turkish words are English ones
+        // too ("call her back", "once more"), so they count only where the length is not said in English
+        static readonly Regex NotAhead = Words(@"ago|before|every|each|daily|weekly|hourly|vorher|avant|antes|prima|назад|قبل", "|前|전");
+        static readonly Regex NotAheadTurkish = Words(@"her|hergün|hergun|önce|once|evvel", "");
+        static readonly Regex EnglishUnit = new Regex(@"\d ?(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|weeks?|wk|months?)(?![\p{L}\p{M}])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static Regex Words(string words, string anywhere)
+        {
+            return new Regex(@"(?<![\p{L}\p{M}])(?:" + words + @")(?![\p{L}\p{M}])" + anywhere, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        }
 
         /// <summary>"20 dk \u00E7ay": to the engine a length without "later" may be how long something takes, so here it is only offered.</summary>
         When LengthFirst()
         {
-            if (NotAhead.IsMatch(Field.Text)) return null;
+            if (NotAhead.IsMatch(Field.Text) || !EnglishUnit.IsMatch(Field.Text) && NotAheadTurkish.IsMatch(Field.Text)) return null;
             var words = Field.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (words.Length < 2 || !char.IsDigit(words[0][0])) return null;
             for (int n = Math.Min(4, words.Length - 1); n > 0; n--)
@@ -131,6 +137,7 @@ namespace BetterNotifications
         {
             if (Engine == null) return;
             if (offered == null || offeredFor != Field.Text || offered.Utc <= now()) { OnChanged(); return; }
+            order = null;       // the new row is the user's own doing: nothing has to settle
             Engine.Add(offered.Text, offered.Utc);
             Field.Text = "";
             offered = null;
@@ -158,7 +165,7 @@ namespace BetterNotifications
             DateTime at = now();
             var all = Engine.All;
             foreach (var r in source.Rung)
-                list.Add(new Entry { Id = r.Id, Timer = true, Due = true, Title = r.Text.Length > 0 ? r.Text : Lang.T("rem.timeronly"), Sub = Lang.T("rem.timeup") });
+                list.Add(new Entry { Id = r.Id, Timer = true, Due = true, Title = r.Text.Length > 0 ? r.Text : Lang.T("rem.timeronly"), Sub = at - r.Due > TimeSpan.FromMinutes(1) ? Lang.T("rem.due", ReminderService.Moment(r.Due, at, zone())) : Lang.T("rem.timeup") });
             foreach (var r in all.Where(x => !x.Done && x.Due <= at))
                 list.Add(new Entry { Id = r.Id, Due = true, Title = Name(r.Text), Sub = Lang.T("rem.due", ReminderService.Moment(r.Due, at, zone())) });
             foreach (var t in Engine.Timers)
@@ -287,6 +294,7 @@ namespace BetterNotifications
             {
                 // Words in the box without a time are the timer's name
                 string name = Understood() == null ? Field.Text.Trim() : "";
+                order = null;       // as in Save: pause right after must work
                 Engine.StartTimer(TimeSpan.FromMinutes(Reminders.Presets[it.Index]), name);
                 if (name.Length > 0) Field.Text = "";
                 first = 0;

@@ -2,11 +2,55 @@ using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace BetterNotifications
 {
     /// <summary>What to do now with a due reminder's card. SoundOnly: nothing can be drawn, so it rings and the card comes later.</summary>
     enum CardGate { Show, Wait, SoundOnly }
+
+    /// <summary>Whether the session is locked or not the one on the screen. Asked, not followed by events: one that is missed would last for ever.</summary>
+    static class SessionLock
+    {
+        [DllImport("wtsapi32.dll", SetLastError = true)]
+        static extern bool WTSQuerySessionInformationW(IntPtr server, int session, int what, out IntPtr buffer, out int bytes);
+        [DllImport("wtsapi32.dll")]
+        static extern void WTSFreeMemory(IntPtr buffer);
+
+        /// <summary>Flags as Windows 10 and 11 give them (Windows 7 had them the other way round): 0 locked, 1 unlocked, -1 not known.</summary>
+        public static bool IsAway(int state, int flags) { return state != 0 || flags == 0; }       // state 0: active
+
+        /// <returns>false if Windows would not say</returns>
+        public static bool Read(out int state, out int flags)
+        {
+            state = flags = 0;
+            IntPtr p;
+            int bytes;
+            try
+            {
+                // this server, this session, WTSSessionInfoEx
+                if (!WTSQuerySessionInformationW(IntPtr.Zero, -1, 25, out p, out bytes)) return false;
+                try
+                {
+                    // a level, then at 8: session id, state, flags
+                    if (bytes < 20 || Marshal.ReadInt32(p) != 1) return false;
+                    state = Marshal.ReadInt32(p, 12);
+                    flags = Marshal.ReadInt32(p, 16);
+                    return true;
+                }
+                finally { WTSFreeMemory(p); }
+            }
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
+        }
+
+        /// <summary>Not knowing counts as not locked: a card that is never shown is worse.</summary>
+        public static bool Now()
+        {
+            int state, flags;
+            return Read(out state, out flags) && IsAway(state, flags);
+        }
+    }
 
     /// <summary>
     /// The reminder engine as the app holds it: it runs while the page is switched on, whether or not the island is on screen.
@@ -35,9 +79,6 @@ namespace BetterNotifications
         public event Action Changed;
         /// <summary>Something has just come due.</summary>
         public event Action<IList<Ring>> Due;
-        /// <summary>Nobody can see a card now.</summary>
-        public bool Locked { get; private set; }
-
         public ReminderService(string folder, Func<IAlarm> clock, Action<Action> post) { this.folder = folder; this.clock = clock; this.post = post; }
 
         public DateTime Now { get { return alarm == null ? DateTime.UtcNow : alarm.UtcNow; } }
@@ -45,11 +86,11 @@ namespace BetterNotifications
         public IList<Ring> Rung { get { return Engine == null ? new List<Ring>() : Engine.Rung; } }
         public bool Waiting { get { return waiting.Count > 0 || again.Any(a => a.Key <= Uptime); } }
 
-        public void Session(Microsoft.Win32.SessionSwitchReason r)
-        {
-            if (r == Microsoft.Win32.SessionSwitchReason.SessionLock) Locked = true;
-            else if (r == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Locked = false;
-        }
+        /// <summary>Whether nobody can see a card now.</summary>
+        public Func<bool> IsLocked = SessionLock.Now;
+
+        /// <summary>The gate as things are at this moment.</summary>
+        public CardGate GateNow(bool paused, bool quiet, bool exclusive, bool callRinging) { return Gate(paused, quiet, IsLocked(), exclusive, callRinging); }
 
         /// <summary>Off: nothing rings. What was saved stays in its file, and what fell due meanwhile is told as missed.</summary>
         public void Switch(bool to)

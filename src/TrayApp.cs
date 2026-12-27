@@ -438,7 +438,7 @@ namespace BetterNotifications
             tray.Visible = false;
             tray.Dispose();
             island.Dispose();
-            StopReminders();
+            reminders.Dispose();
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();

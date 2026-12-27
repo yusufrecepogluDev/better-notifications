@@ -16,7 +16,7 @@ namespace BetterNotifications
             string lang = Lang.Code;
             try
             {
-                foreach (var test in new Action[] { PageTyping, PageLists, PageSwitch, PageDelivery, PageCard, PageInIsland, PageLanguages, PageShownIsSaved, PageLocked, PageNothingLost, PageZone, PageWrongRow, PageReplaced, PageLengthFirst, PageCardLate, PageWords, PageNoWaiting })
+                foreach (var test in new Action[] { PageTyping, PageLists, PageSwitch, PageDelivery, PageCard, PageInIsland, PageLanguages, PageShownIsSaved, PageLocked, PageNothingLost, PageZone, PageWrongRow, PageReplaced, PageLengthFirst, PageCardLate, PageWords, PageNoWaiting, PageOldRings, PageUnitWords, PagePresetThenPause })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -273,16 +273,89 @@ namespace BetterNotifications
             }
         }
 
+        /// <summary>Whether anybody can see a card is asked of Windows each time, never remembered.</summary>
         static void PageLocked()
         {
             Eq(CardGate.SoundOnly, ReminderService.Gate(false, false, true, false, false), "locked: the card waits, the sound may play");
             Eq(CardGate.Wait, ReminderService.Gate(true, false, true, false, false), "paused and locked: nothing");
             using (var d = new Desk())
             {
-                d.Service.Session(Microsoft.Win32.SessionSwitchReason.SessionLock);
-                Eq(true, d.Service.Locked, "locked");
-                d.Service.Session(Microsoft.Win32.SessionSwitchReason.SessionUnlock);
-                Eq(false, d.Service.Locked, "unlocked");
+                bool locked = true;      // already so when the app starts
+                d.Service.IsLocked = () => locked;
+                Eq(CardGate.SoundOnly, d.Service.GateNow(false, false, false, false), "locked");
+                locked = false;          // and no event says so
+                Eq(CardGate.Show, d.Service.GateNow(false, false, false, false), "unlocked");
+            }
+            // state 0 is an active session; flags: 0 locked, 1 unlocked, -1 not known
+            Eq("False True True False", string.Join(" ", new[] { new[] { 0, 1 }, new[] { 0, 0 }, new[] { 4, 1 }, new[] { 0, -1 } }.Select(x => SessionLock.IsAway(x[0], x[1]).ToString())), "what Windows says");
+            // The real call, read only. What it finds depends on the machine; that it makes sense does not
+            int state, flags;
+            if (SessionLock.Read(out state, out flags)) Eq(true, state >= 0 && state <= 9 && flags >= -1 && flags <= 1, "Windows' answer: state " + state + ", flags " + flags);
+        }
+
+        static void PageOldRings()
+        {
+            using (var d = new Desk())
+            {
+                d.Service.Engine.StartTimer(TimeSpan.FromMinutes(1), "ignored");
+                d.Clock.Pass(TimeSpan.FromMinutes(1));
+                Card(d, CardGate.Show, new List<string>());
+                d.Lay();
+                Eq(Lang.T("rem.timeup"), d.Page.Shown[0].Sub, "just now: time is up");
+                d.Clock.Pass(TimeSpan.FromHours(2)); d.Lay();
+                Eq("Due " + ReminderService.Moment(Sunday.AddMinutes(1), d.Clock.UtcNow, TimeZoneInfo.Utc), d.Page.Shown[0].Sub, "later: when it was due");
+                d.Service.Engine.StartTimer(TimeSpan.FromMinutes(1), "unseen");
+                d.Clock.Pass(TimeSpan.FromMinutes(1));
+                d.Clock.Pass(TimeSpan.FromHours(23));
+                Eq("unseen", d.Titles(), "shown a day ago and ignored: gone; never shown: stays");
+                d.Service.Flush();
+                Eq(false, File.ReadAllText(Path.Combine(d.Dir, "reminders.json")).Contains("\"ignored\""), "also from the file");
+            }
+            using (var d = new Desk())
+            {
+                d.Service.Engine.StartTimer(TimeSpan.FromMinutes(1), "old");
+                d.Clock.Pass(TimeSpan.FromMinutes(1));
+                Card(d, CardGate.Show, new List<string>());
+                var told = new List<Ring>();
+                d.Restart(TimeSpan.FromHours(25), told);
+                Eq("0 ", told.Count + " " + d.Titles(), "dropped when loaded");
+
+                d.Service.Engine.StartTimer(TimeSpan.FromMinutes(1), "away");
+                told.Clear();
+                d.Restart(TimeSpan.FromDays(3), told);
+                Card(d, CardGate.Show, new List<string>());
+                Eq("1 away", told.Count + " " + d.Titles(), "missed for days: told, and listed from when it was seen");
+            }
+        }
+
+        /// <summary>Turkish words that stop a suggestion are English words too: "call her back".</summary>
+        static void PageUnitWords()
+        {
+            using (var d = new Desk())
+            {
+                d.Type("20 min call her back"); d.Lay();
+                Eq(true, d.Page.PreviewText.Contains("?"), "an English line with \"her\": " + d.Page.PreviewText);
+                d.Type("20 dk her g\u00FCn"); d.Lay();
+                Eq(Lang.T("rem.notime"), d.Page.PreviewText, "a Turkish repeat");
+            }
+        }
+
+        static void PagePresetThenPause()
+        {
+            using (var d = new Desk())
+            {
+                d.Service.Engine.Add("x", Sunday.AddHours(1));
+                d.Lay();
+                d.Clock.Pass(TimeSpan.FromSeconds(1));
+                d.Page.Click(d.Lay().Find(ReminderPanel.Preset, 2));
+                d.Page.Click(d.Lay().Find(ReminderPanel.Pause, 0));      // at once
+                Eq(true, d.Service.Engine.Timers.Single().Paused, "pause right after a preset");
+                d.Type("tea in 1 min"); d.Lay(); d.Enter();
+                d.Page.Click(d.Lay().Find(ReminderPanel.Pause, 0));
+                Eq(false, d.Service.Engine.Timers.Single().Paused, "and right after saving a line");
+                d.Page.Click(d.Lay().Find(ReminderPanel.Cancel, 0));
+                d.Page.Click(d.Lay().Find(ReminderPanel.Remove, 0));
+                Eq(2, d.Service.Engine.All.Count, "but not a second remove right after one");
             }
         }
 
