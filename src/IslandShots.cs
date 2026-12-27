@@ -124,9 +124,14 @@ namespace BetterNotifications
                 new Shot("pages-15-typing", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, null, none, false) { Pages = 15, Key = "outputs", Typing = true },
             };
             Action<string, FlashInfo> said = (name, info) => shots = shots.Concat(new[] { new Shot("flash-" + name, IslandMode.Compact, false, IslandPage.Media, IslandMenu.None, null, none, false) { Flash = info } }).ToArray();
-            said("volume", new FlashInfo { Kind = "volume", Glyph = Glyph.Speaker, Text = "40 %", Level = .4f });
-            said("muted", new FlashInfo { Kind = "volume", Glyph = Glyph.Speaker, Off = true, Text = "40 %", Level = .4f });
-            said("caps", new FlashInfo { Kind = "caps", Glyph = Glyph.Caps, On = true, Text = "Caps Lock" });
+            Action<string, StatusKind, float, bool> state = (name, kind, level, on) => said(name, StatusFlash.Of(new StatusChange { Kind = kind, Level = level, On = on, Name = "Headphones (USB Audio)" }));
+            state("volume", StatusKind.Volume, .7f, true); state("volume-low", StatusKind.Volume, .2f, true); state("volume-zero", StatusKind.Volume, 0, true);
+            state("muted", StatusKind.Volume, .4f, false); state("output", StatusKind.Output, .4f, true);
+            state("mic-on", StatusKind.Microphone, 0, true); state("mic-off", StatusKind.Microphone, 0, false);
+            state("caps-on", StatusKind.CapsLock, 0, true); state("caps-off", StatusKind.CapsLock, 0, false);
+            state("num-on", StatusKind.NumLock, 0, true); state("num-off", StatusKind.NumLock, 0, false);
+            state("charger-in", StatusKind.Charger, .64f, true); state("charger-out", StatusKind.Charger, .64f, false);
+            state("battery-low", StatusKind.BatteryLow, .1f, false); state("brightness", StatusKind.Brightness, .7f, true);
             said("reminder", new FlashInfo { Kind = "reminder", Glyph = Glyph.Bell, On = true, Text = "Take the washing out of the machine before the match begins" });
             var panels = new List<Shot>();
             foreach (var info in IslandPanels.All)
