@@ -1600,9 +1600,9 @@ namespace BetterNotifications
             else if (hover) { hover = false; Retarget(IslandMotion.Move.Glide); Kick(); }
         }
 
-        bool mouseOver;       // over the open page, see IslandPanel.MouseOver
+        bool mouseOver;       // anywhere over the opened island, see IslandPanel.MouseOver
 
-        bool OverPage(Point p) { return p.X >= 0 && p.X < layout.Size.Width && p.Y >= 0 && p.Y < (layout.Picker != null ? layout.PickerTop : layout.Size.Height); }
+        bool OverIsland(Point p) { return p.X >= 0 && p.X < layout.Size.Width && p.Y >= 0 && p.Y < layout.Size.Height; }
 
         void TellMouse(bool over)
         {
@@ -1617,7 +1617,7 @@ namespace BetterNotifications
         {
             if (Headless) return;
             var at = Cursor.Position;
-            if (bounds.Contains(at)) TellMouse(OverPage(new Point(at.X - bounds.X - (bounds.Width - layout.Size.Width) / 2, at.Y - bounds.Y)));
+            if (bounds.Contains(at)) TellMouse(OverIsland(new Point(at.X - bounds.X - (bounds.Width - layout.Size.Width) / 2, at.Y - bounds.Y)));
         }
 
         Point ToLayout(Point p) { return new Point(p.X - (bounds.Width - layout.Size.Width) / 2, p.Y); }
@@ -1648,7 +1648,7 @@ namespace BetterNotifications
                 return;
             }
             if (!expanded) { Cursor = Cursors.Hand; return; }
-            TellMouse(OverPage(ToLayout(e.Location)));
+            TellMouse(OverIsland(ToLayout(e.Location)));
             if (dragging == Kind.Panel) { dragAt = ToLayout(e.Location); Ask(panel, "Drag", () => panel.Drag(dragItem, dragAt, DragStep.Move)); return; }
             if (dragging != Kind.Empty) { Drag(e.X); return; }
             var it = layout.At(ToLayout(e.Location));

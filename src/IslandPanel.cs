@@ -93,10 +93,11 @@ namespace BetterNotifications
         public virtual void Closed() { }
         public virtual void Dispose() { }
         /// <summary>
-        /// The mouse came over the open page (true) or left it (false); the picker is not part of the page. For lists that
-        /// change by themselves: what is under the mouse must stay what it is until the mouse has left. After Closed the
-        /// mouse counts as away, without a call. A click only reaches an item with the same Id, Index and Tag (Equals) as
-        /// the one that was pressed, so put into Tag what a row stands for.
+        /// The mouse came over the opened island (true) or left the whole of it (false); the picker counts too. For pages that
+        /// change by themselves: until the mouse has left, nothing may move and the height may not change, except by the
+        /// user's own wheel; a height that changes moves the picker under the mouse. After Closed the mouse counts as away,
+        /// without a call. A click only reaches an item with the same Id, Index and Tag (Equals) as the one that was pressed,
+        /// so put into Tag what a row stands for.
         /// </summary>
         public virtual void MouseOver(bool over) { }
         /// <summary>The page has nothing on it now: the island does not choose to open on it by itself.</summary>

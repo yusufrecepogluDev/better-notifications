@@ -24,6 +24,7 @@ namespace BetterNotifications
             public Bitmap Picture;          // small; rows of the same person share it
             public long At;                 // of Clock
             internal bool Tried;            // to read the picture
+            public bool Launching;          // being opened: its place in the list is empty
             internal long Number;
         }
 
@@ -90,7 +91,17 @@ namespace BetterNotifications
         /// <summary>A click on a card or a row: its row goes once something was really opened.</summary>
         public void Open(Toast t)
         {
-            if (Launch != null) Launch(t, ok => { if (ok) Post(() => { var e = Rows.Find(x => x.Toast == t); if (e != null) Remove(e); }); });
+            if (Launch == null) return;
+            var e = Rows.Find(x => x.Toast == t);
+            if (e != null) { e.Launching = true; Told(); }
+            Launch(t, ok =>
+            {
+                if (e != null) Post(() =>
+                {
+                    if (ok) Remove(e);
+                    else { e.Launching = false; if (Rows.Contains(e)) Told(); }
+                });
+            });
         }
 
         /// <summary>What the filters would block now does not stay in the list.</summary>

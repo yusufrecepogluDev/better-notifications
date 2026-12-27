@@ -10,7 +10,7 @@ namespace BetterNotifications
     /// <summary>Tests of the recent notifications and their page. Made-up people, no window, nothing read from disk.</summary>
     static partial class Tests
     {
-        static void RecentTests() { Step("recent store", RecentStore); Step("recent ages", RecentAges); Step("recent page", RecentPage); Step("recent mouse", RecentMouse); Step("recent review", RecentReview); }
+        static void RecentTests() { Step("recent store", RecentStore); Step("recent ages", RecentAges); Step("recent page", RecentPage); Step("recent mouse", RecentMouse); Step("recent review", RecentReview); Step("recent still", RecentStill); }
 
         static Toast Msg(string who, string body, ToastKind kind = ToastKind.Direct)
         {
@@ -140,7 +140,92 @@ namespace BetterNotifications
                     f.Wheel_(rows().First(), -9);
                     var picker = f.CurrentLayout.Items.First(i => i.Kind == Kind.Page);
                     f.Move_(picker); arrive("I");
-                    Eq("I H", names().Substring(0, 3), "over the picker is not over the list");
+                    Eq("H", names().Substring(0, 1), "over the picker nothing moves either: it would move the picker");
+                    f.Leave_();
+                    Eq("I H", names().Substring(0, 3), "only leaving the island lets the list go");
+                }
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        /// <summary>
+        /// The one rule, tried at random: while the mouse is anywhere over the island, nothing on the page moves and its height
+        /// stays, except by the user's own wheel or page change; and a click opens what was drawn there.
+        /// </summary>
+        static void RecentStill()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                var rnd = new Random(20261227);
+                var now = new long[] { 1000000 };
+                var s = Store(now);
+                s.Pictures = t => null;
+                var opened = new List<Toast>();
+                var answers = new List<Action>();
+                s.Launch = (t, done) => { opened.Add(t); bool ok = rnd.Next(3) > 0; answers.Add(() => done(ok)); };
+                var cfg = new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false };
+                var block = new Settings();
+                var rule = Settings.DefaultRule(AppCatalog.WhatsAppId, "WhatsApp"); block.Apps[AppCatalog.WhatsAppId] = rule;
+                int made = 0;
+                using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                {
+                    f.Registry = new[] { new PanelInfo("notifications", true, () => new RecentPanel(s)), new PanelInfo("outputs", true, () => new DemoPanel(Glyph.Star)) };
+                    f.RunHeadless(false);
+                    bool over = false;
+                    Dictionary<int, Recent.Entry> slots = null;     // what was where when the mouse came
+                    string frame = null;
+                    Func<IEnumerable<Item>> rows = () => f.CurrentLayout.Items.Where(i => i.Kind == Kind.Panel && i.Id == RecentPanel.RowId);
+                    Func<string> still = () => f.CurrentLayout.Size.Height + " " + string.Join(" ", f.CurrentLayout.Picker.Select(r => r.ToString()));
+                    Action hold = () => { slots = rows().ToDictionary(i => i.Rect.Y, i => (Recent.Entry)i.Tag); frame = still(); };
+                    Action<Item> move = at => { bool first = !over; f.Move_(at); over = true; if (first) hold(); };
+                    Action open = () => { f.Open_(); f.Turn_("notifications"); over = false; slots = null; };
+                    open();
+                    var done_ = new Dictionary<string, int>();
+                    for (int step = 0; step < 3000; step++)
+                    {
+                        if (!f.Expanded) open();
+                        var lay = f.CurrentLayout;
+                        int what = rnd.Next(20);
+                        var some = s.Rows.Count > 0 ? s.Rows[rnd.Next(Math.Min(8, s.Rows.Count))] : null;
+                        var shown = rows().ToList();
+                        if (what < 5) { now[0] += 4000; s.Add(Msg("P" + made++, "m")); }
+                        else if (what == 5 && some != null) s.Remove(some);
+                        else if (what == 6 && some != null) s.Open(some.Toast);          // a click on its card
+                        else if (what == 7 && answers.Count > 0) { var a = answers[0]; answers.RemoveAt(0); a(); }
+                        else if (what == 8 && some != null && rnd.Next(4) == 0) { rule.Hide.Clear(); rule.Hide.Add(some.Toast.Title); s.Sift(block); }
+                        else if (what == 9 && rnd.Next(20) == 0) s.Clear();
+                        else if (what == 10 && shown.Count > 0) { move(shown[0]); f.Wheel_(shown[0], rnd.Next(2) == 0 ? 1 : -1); hold(); }
+                        else if (what == 11 || what == 12) move(rnd.Next(2) == 0 && shown.Count > 0 ? shown[rnd.Next(shown.Count)] : lay.Items.First(i => i.Kind == Kind.Page));
+                        else if (what == 13 && rnd.Next(2) == 0) { f.Leave_(); over = false; slots = null; }
+                        else if (what >= 14 && what < 17 && over && slots.Count > 0)
+                        {
+                            // Aim at a place where a row was when the mouse came
+                            int y = slots.Keys.ElementAt(rnd.Next(slots.Count));
+                            var drawn = rows().FirstOrDefault(i => i.Rect.Y == y);
+                            var aim = drawn ?? new Item { Rect = new Rectangle(f.CurrentLayout.Items.First(i => i.Kind == Kind.Page).Rect.X, y, 40, 40) };
+                            var meant = drawn == null ? null : ((Recent.Entry)drawn.Tag).Toast;
+                            if (drawn == null) aim.Rect = new Rectangle(f.CurrentLayout.Size.Width / 3, y, 40, 40);
+                            int before = opened.Count;
+                            f.Press_(aim);
+                            if (rnd.Next(3) == 0) { now[0] += 4000; s.Add(Msg("P" + made++, "m")); }
+                            if (rnd.Next(3) == 0 && answers.Count > 0) { var a = answers[0]; answers.RemoveAt(0); a(); }
+                            f.Release_(aim);
+                            var got = opened.Count > before ? opened[before] : null;
+                            if (got != meant) { Eq(meant == null ? "nothing" : meant.Title, got == null ? "nothing" : got.Title, "step " + step + ": a click opens what was drawn there"); return; }
+                            done_["click"] = 1;
+                            if (!f.Expanded) continue;
+                        }
+                        if (!over) continue;
+                        foreach (var i in rows())
+                        {
+                            Recent.Entry was;
+                            if (slots.TryGetValue(i.Rect.Y, out was) && was == i.Tag) continue;
+                            Eq("as it was", was == null ? "a row where none was" : ((Recent.Entry)i.Tag).Toast.Title + " for " + was.Toast.Title, "step " + step + " (" + what + "): under the mouse a slot keeps its row"); return;
+                        }
+                        if (still() != frame) { Eq(frame, still(), "step " + step + " (" + what + "): height and picker stay"); return; }
+                    }
+                    Eq(true, made > 500 && opened.Count > 100 && done_.ContainsKey("click"), "the random walk did something: " + made + " " + opened.Count);
                 }
             }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
@@ -201,7 +286,11 @@ namespace BetterNotifications
             arrive("Deniz", "one"); arrive("Mert", "two");
             var lay = new PanelLayout(1f, false); page.Build(lay);
             page.Click(lay.Items.First(i => i.Id == RecentPanel.RowId));
-            Eq("2 0 1", s.Rows.Count + " " + later.Count + " " + host.Closed, "nothing to open: the row stays");
+            Eq("2 1 1", s.Rows.Count + " " + later.Count + " " + host.Closed, "nothing to open: the row stays");
+            Func<int> drawn = () => { var l = new PanelLayout(1f, false); page.Build(l); return l.Items.Count(i => i.Id == RecentPanel.RowId); };
+            Eq(1, drawn(), "while it is being opened its place is empty");
+            later.ForEach(a => a()); later.Clear();
+            Eq(2, drawn(), "nothing opened: it is back");
             works = true;
             s.Open(s.Rows[1].Toast);
             Eq("2 1", s.Rows.Count + " " + later.Count, "removed on the UI thread");
