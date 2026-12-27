@@ -15,7 +15,7 @@ namespace BetterNotifications
             var log = Log.Folder;
             try
             {
-                foreach (var test in new Action[] { WeatherParsing, WeatherAddresses, WeatherNothingUntilAsked, WeatherSearchAndChoose, WeatherFetchRules, WeatherLate, WeatherOff, WeatherRows, WeatherSettings, WeatherInIsland })
+                foreach (var test in new Action[] { WeatherParsing, WeatherAddresses, WeatherNothingUntilAsked, WeatherSearchAndChoose, WeatherFetchRules, WeatherLate, WeatherOff, WeatherRows, WeatherSettings, WeatherInIsland, WeatherKeyboard, WeatherOffline, WeatherFits, WeatherArabicWind })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -49,7 +49,7 @@ namespace BetterNotifications
                 "", "{}", "<html>", "[1]", "{\"error\":true,\"reason\":\"no\"}",
                 ForecastJson().Replace("\"temperature_2m\":21.6,", ""), ForecastJson("null"), ForecastJson("\"21\""), ForecastJson("9999"), ForecastJson("1e999"),
                 ForecastJson().Replace("\"weather_code\":2,", "\"weather_code\":4,"), ForecastJson().Replace("\"is_day\":1", "\"is_day\":2"),
-                ForecastJson().Replace("[24,21,18,15,12]", "[24,21,18,15]"), ForecastJson().Replace("[0,80,65,40,5]", "[0,80,null,40,5]"),
+                ForecastJson().Replace("[24,21,18,15,12]", "[24,21,18,15]"),
                 ForecastJson().Replace("[12,9,6,3,0]", "[30,9,6,3,0]"), ForecastJson().Replace("2030-03-16", "2030-03-19"), ForecastJson().Replace("\"wind_speed_10m\":14.2", "\"wind_speed_10m\":-1"),
                 ForecastJson().Substring(0, 200),
             })
@@ -63,6 +63,8 @@ namespace BetterNotifications
             Eq(true, Places("{}") == null && Places("") == null && Places("{\"error\":true}") == null && Places("{\"results\":5}") == null
                 && Places("{\"results\":[{\"name\":\"x\",\"latitude\":\"1\",\"longitude\":2}]}") == null && Places("{\"results\":[{\"name\":\"x\",\"latitude\":100,\"longitude\":2}]}") == null, "not an answer");
             Eq("a b", new WeatherPlace("a\r\n b\u0000", "", 0, 0).Name, "one line in the settings file");
+            var dry = Parsed(ForecastJson().Replace("[0,80,65,40,5]", "[0,80,null,40,5]"));
+            Eq("80 -1 40", dry == null ? "no weather" : dry.Days[1].Rain + " " + dry.Days[2].Rain + " " + dry.Days[3].Rain, "a day without a chance of rain is only without that");
         }
 
         static void WeatherAddresses()
@@ -79,7 +81,8 @@ namespace BetterNotifications
         sealed class Sky : IDisposable
         {
             public readonly FakeWeb Web = new FakeWeb();
-            public DateTime Time = Sunday;
+            public TimeSpan Time = TimeSpan.FromDays(3);        // the uptime
+            readonly Func<int> doubleClick = IslandPanel.DoubleClickTime;
             public Settings Settings = new Settings();
             public readonly WeatherService Service;
             public readonly WeatherPanel Page;
@@ -102,6 +105,7 @@ namespace BetterNotifications
 
             public Sky(WeatherPlace place = null)
             {
+                IslandPanel.DoubleClickTime = () => 500;
                 Settings.Weather = place;
                 Service = new WeatherService(Post, p => { Settings.Weather = p; Settings = Settings.Parse(Settings.Serialize()); Service.Use(Settings); }, () => Time, () => Region);
                 Service.Use(Settings);
@@ -115,7 +119,7 @@ namespace BetterNotifications
             public PanelLayout Lay() { var l = new PanelLayout(1f, false); Eq(WeatherPanel.Height, Page.Build(l), "the height never changes"); return l; }
             public void Press(int id, int index = 0) { var it = Lay().Find(id, index); Time += TimeSpan.FromSeconds(1); Page.Click(it); }
             public void Reply(string body, int status = 200) { Web.Open[Web.Count - 1].SetResult(FakeWeb.Ok(body, status)); Pump(); }
-            public void Dispose() { Page.Dispose(); Service.Dispose(); Web.Dispose(); }
+            public void Dispose() { Page.Dispose(); Service.Dispose(); Web.Dispose(); IslandPanel.DoubleClickTime = doubleClick; }
         }
 
         sealed class FakeIsland : IIslandHost
@@ -215,8 +219,8 @@ namespace BetterNotifications
                 s.Pump();
                 Eq(true, s.Service.Failed, "no connection");
                 Eq(false, File.Exists(Log.FilePath) && (File.ReadAllText(Log.FilePath).Contains("39.8") || File.ReadAllText(Log.FilePath).Contains("Springfield")), "the place never goes to the log");
-                s.Time -= TimeSpan.FromDays(2); s.Close(); s.Open();
-                Eq(5, s.Web.Count, "a clock set back does not stop it for ever");
+                s.Time += TimeSpan.FromSeconds(61); s.Close(); s.Open();
+                Eq(5, s.Web.Count, "no connection: tried again after a minute");
                 s.Reply(ForecastJson());
                 s.Region = "US"; s.Close(); s.Open();
                 Eq(true, s.Web.Count == 6 && s.Web.Asked[5].Url.Contains("fahrenheit"), "another region: asked in its units");
@@ -234,13 +238,14 @@ namespace BetterNotifications
             using (var s = new Sky(Town))
             {
                 s.Open();
+                for (int i = 0; i < 20; i++) { s.Close(); s.Open(); }
+                Eq("1 False", s.Web.Count + " " + s.Web.Tokens[0].IsCancellationRequested, "20 quick opens make one request, which is let finish");
                 s.Close();
-                Eq(true, s.Web.Tokens[0].IsCancellationRequested && !s.Service.Loading, "closed: the request is cancelled");
                 s.Web.Open[0].TrySetResult(FakeWeb.Ok(ForecastJson()));
                 s.Pump();
-                Eq(true, s.Service.Forecast == null && !s.Service.Failed, "and its late answer is dropped, without counting as a failure");
-                s.Open();
-                Eq(2, s.Web.Count, "asked again at once");
+                Eq(true, s.Service.Forecast != null && !s.Service.Failed, "and its answer is kept, though the page was closed");
+                s.Time += TimeSpan.FromHours(1); s.Open();
+                Eq(2, s.Web.Count, "asked again when it is old");
                 s.Settings.Weather = new WeatherPlace("Ankara", "", 39.92, 32.85);
                 s.Service.Use(s.Settings);
                 s.Web.Open[1].TrySetResult(FakeWeb.Ok(ForecastJson()));
@@ -302,11 +307,141 @@ namespace BetterNotifications
             }
         }
 
-        static void WeatherRows()
+        static void WeatherKeyboard()
         {
             using (var s = new Sky())
             {
                 s.Open();
+                Eq("Click the box to type a city", s.Page.Said(), "without the keyboard Enter goes elsewhere: click first");
+                s.Page.Field.Focused = true;
+                Eq(Lang.T("wx.enter"), s.Page.Said(), "with it: Enter");
+                s.Type("Spring"); s.Enter(); s.Reply("oops", 500);
+                Eq("The search failed. Press Enter again.", s.Page.Said(), "failed, box in use");
+                s.Page.Field.Focused = false;
+                Eq("The search failed. Click the box.", s.Page.Said(), "failed, keyboard elsewhere");
+            }
+        }
+
+        static void WeatherOffline()
+        {
+            using (var s = new Sky(Town))
+            {
+                s.Open();
+                for (int i = 0; i < 10; i++)
+                {
+                    s.Web.Open[s.Web.Count - 1].SetException(new System.Net.WebException("x"));
+                    s.Pump();
+                    s.Close(); s.Time += TimeSpan.FromSeconds(61); s.Open();
+                }
+                Eq(11, s.Web.Count, "offline: a minute at most, however long it lasts");
+                for (int i = 0; i < 5; i++) { s.Reply("", 503); s.Close(); s.Time += TimeSpan.FromMinutes(61); s.Open(); }
+                s.Reply("", 503);
+                s.Close(); s.Time += TimeSpan.FromSeconds(61); s.Open();
+                int before = s.Web.Count;
+                Net.Switch(false); s.Settings.Internet = false; s.Service.Use(s.Settings);
+                Net.Switch(true); s.Settings.Internet = true; s.Service.Use(s.Settings); s.Page.SettingsChanged(s.Settings);
+                Eq(before + 1, s.Web.Count, "the switch going on starts afresh");
+                s.Reply("", 503);
+                var again = s.Lay().Find(WeatherPanel.Again);
+                Eq(true, again != null, "failed with nothing to show: a button to try again");
+                if (again != null) { s.Press(WeatherPanel.Again); Eq(before + 2, s.Web.Count, "it asks at once"); s.Reply(ForecastJson()); }
+                s.Time += TimeSpan.FromHours(3); s.Close(); s.Open();
+                s.Reply("", 503);
+                Eq(true, s.Lay().Find(WeatherPanel.Again, 1) != null && s.Lay().Find(WeatherPanel.Age) == null, "failed with an old forecast: the foot is the button");
+                Eq(true, s.Page.Footer().StartsWith(Lang.T("wx.age.hour", 3)), "the age first");
+                int n = s.Web.Count;
+                if (s.Lay().Find(WeatherPanel.Again, 1) != null) s.Press(WeatherPanel.Again, 1);
+                Eq(n + 1, s.Web.Count, "and it asks");
+                s.Reply(ForecastJson());
+                s.Time += TimeSpan.FromHours(2);
+                Eq(TimeSpan.FromHours(2), s.Service.Age, "age by the uptime, which counts sleep");
+                Net.Switch(false); s.Settings.Internet = false; s.Service.Use(s.Settings); s.Page.SettingsChanged(s.Settings);
+                Eq(true, s.Page.Footer().Contains(Lang.T("wx.age.hour", 2)), "off: the old forecast still says how old it is");
+            }
+        }
+
+        /// <summary>Every text of the page fits where it is drawn, in every language.</summary>
+        static void WeatherFits()
+        {
+            const float k = 1.5f;
+            var cut = new List<string>();
+            foreach (var code in Lang.Available.Select(x => x.Key))
+            {
+                Lang.Use(code);
+                Action<string> told = t => cut.Add(code + ": " + t);
+                foreach (var word in "clear mostlyclear partly cloudy fog drizzle freezing rain snow showers snowshowers thunder".Split(' '))
+                    if (IslandCanvas.TextWidth(Lang.T("wx." + word), 14, true, k) > IslandLayout.S(PanelLayout.Width - 158, k)) told(Lang.T("wx." + word));
+                using (var page = new WeatherPanel(null, x => { }))
+                    foreach (var scene in page.Scenes.Concat(new[] { "searchfailed", "offold" }))
+                        foreach (var age in new[] { TimeSpan.Zero, TimeSpan.FromMinutes(59), TimeSpan.FromHours(23), TimeSpan.FromDays(99) })
+                            foreach (var focus in new[] { false, true })
+                            {
+                                page.Fake(scene);
+                                page.FakeAge = age;
+                                page.Field.Focused = focus;
+                                var l = new PanelLayout(k, Lang.RightToLeft);
+                                page.Build(l);
+                                using (var bmp = new Bitmap(600, 340))
+                                using (var g = Graphics.FromImage(bmp))
+                                    page.Draw(new IslandCanvas { G = g, K = k, Cut = t => { if (!t.Contains("very long region") && !t.Contains("Gardens") && !t.Contains("United States")) told(t); } }, l);
+                            }
+            }
+            Lang.Use("en");
+            foreach (var t in cut.Distinct()) Console.WriteLine("  cut " + t);
+            Eq(0, cut.Distinct().Count(), "no text of the weather page is cut");
+        }
+
+        /// <summary>"14 km/h" reads in its own order between Arabic words: the marks that do it must reach the drawing.</summary>
+        static void WeatherArabicWind()
+        {
+            Lang.Use("ar");
+            Func<string, string> draw = speed =>
+            {
+                using (var font = new Font("Segoe UI", 20, FontStyle.Regular, GraphicsUnit.Pixel))
+                using (var bmp = new Bitmap(300, 40))
+                {
+                    using (var g = Graphics.FromImage(bmp)) TextRun.Make(Lang.T("wx.wind", speed), font, 400, Color.White, 290, 0).Draw(g, 2, 2);
+                    using (var ms = new MemoryStream()) { bmp.Save(ms, System.Drawing.Imaging.ImageFormat.Png); return Convert.ToBase64String(ms.ToArray()); }
+                }
+            };
+            Eq(false, draw("\u200E14 km/h\u200E") == draw("14 km/h"), "the left-to-right marks are not thrown away");
+            Lang.Use("en");
+        }
+
+        static void WeatherRows()
+        {
+            using (var s = new Sky(Town))
+            {
+                s.Open(); s.Reply(ForecastJson());
+                s.Press(WeatherPanel.Change);
+                var back = s.Lay().Find(WeatherPanel.Back).Rect;
+                s.Press(WeatherPanel.Back);
+                Eq(false, s.Lay().Find(WeatherPanel.Forget).Rect.IntersectsWith(back), "Forget is not where Back was");
+                s.Press(WeatherPanel.Change);
+                s.Press(WeatherPanel.Back);
+                s.Lay();
+                s.Time += TimeSpan.FromMilliseconds(450);
+                s.Page.Click(s.Lay().Find(WeatherPanel.Forget));
+                Eq(true, s.Settings.Weather != null, "a slow double click (500 ms here) does not reach Forget");
+                // the second press of a double click on the pencil or Forget must not take the keyboard
+                Eq(true, s.Lay().Find(WeatherPanel.Change) != null, "place view");
+                s.Time += TimeSpan.FromSeconds(1);
+                foreach (var id in new[] { WeatherPanel.Change, WeatherPanel.Forget })
+                {
+                    s.Press(id);
+                    Eq(false, s.Lay().Find(WeatherPanel.Box).Enabled, "the box that has just appeared does not take a click");
+                    Eq(true, s.Page.TickMs > 0 && s.Page.TickMs <= 500, "until a moment later");
+                    s.Time += TimeSpan.FromMilliseconds(501);
+                    s.Page.Tick();
+                    Eq(true, s.Lay().Find(WeatherPanel.Box).Enabled, "then it does");
+                    Eq(true, s.Page.TickMs == 0 || s.Page.TickMs == 30000, "and the short tick stops");
+                    if (id == WeatherPanel.Change) { s.Press(WeatherPanel.Back); s.Time += TimeSpan.FromSeconds(1); }
+                }
+            }
+            using (var s = new Sky())
+            {
+                s.Open();
+                Eq(true, s.Lay().Find(WeatherPanel.Box).Enabled, "a box that was there on opening is not held back");
                 s.Type("Spring"); s.Enter(); s.Lay();
                 s.Reply(SearchJson);
                 var row = s.Lay().Find(WeatherPanel.Result, 0);
@@ -338,6 +473,10 @@ namespace BetterNotifications
             Eq("A=b [c]|d, e|-33.87|151.21", back.Name + "|" + back.Area + "|" + WeatherData.Number(back.Lat) + "|" + WeatherData.Number(back.Lon), "kept, two decimals");
             Eq(true, Settings.Parse("WeatherPlace=x\nWeatherLat=abc\nWeatherLon=1").Weather == null && Settings.Parse("WeatherPlace=x\nWeatherLat=NaN\nWeatherLon=1").Weather == null
                 && Settings.Parse("WeatherPlace=x").Weather == null, "a damaged line is no place");
+            s.Internet = false;
+            var reset = Ui.SettingsProcess.Reset(s);
+            Eq("False A=b [c]", reset.Internet + " " + (reset.Weather == null ? "none" : reset.Weather.Name), "Reset settings does not go online again, nor lose the place");
+            s.Internet = true;
             var mine = new Settings();
             Ui.SettingsProcess.Merge(mine, s);
             Eq("A=b [c]", mine.Weather.Name, "the settings window takes over what was chosen on the island, or would undo it");

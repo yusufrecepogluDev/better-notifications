@@ -93,7 +93,8 @@ namespace BetterNotifications
             {
                 if (char.IsSurrogate(ch) || ch == '\u200D' || (ch >= '\uFE00' && ch <= '\uFE0F')) continue;
                 var cat = char.GetUnicodeCategory(ch);
-                if (cat == UnicodeCategory.OtherSymbol || cat == UnicodeCategory.Format || cat == UnicodeCategory.PrivateUse) continue;
+                if (cat == UnicodeCategory.OtherSymbol || cat == UnicodeCategory.PrivateUse) continue;
+                if (cat == UnicodeCategory.Format && ch != '\u200E' && ch != '\u200F') continue;      // the direction marks draw nothing and keep "14 km/h" in order
                 sb.Append(ch);
             }
             string r = sb.ToString().Trim();

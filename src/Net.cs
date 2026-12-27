@@ -16,6 +16,7 @@ namespace BetterNotifications
         public int TotalMs;                 // the whole exchange; 0: no limit of its own
         public int MaxBytes = 1 << 20;      // a longer answer is refused
         public bool Redirect;               // whether the server may send us on
+        public bool Finish;                 // once sent, neither the switch nor ct ends it, only TotalMs: the answer must not be lost
     }
 
     sealed class NetAnswer
@@ -27,7 +28,7 @@ namespace BetterNotifications
     /// <summary>
     /// The only way out of this computer. Nothing else in the app makes a web request (a test checks that), so the switch
     /// "Use the internet" holds for all of it: it is asked when a request is made and again when it is about to be sent,
-    /// and switching it off cancels what is on the way. Addresses and answers never go to the log here.
+    /// and switching it off cancels what is on the way (but see NetRequest.Finish). Addresses and answers never go to the log here.
     /// </summary>
     static class Net
     {
@@ -72,7 +73,8 @@ namespace BetterNotifications
                 if (!on) throw new OperationCanceledException();
                 off = all.Token;
             }
-            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, off))
+            ct.ThrowIfCancellationRequested();
+            using (var cts = rq.Finish ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(ct, off))
             {
                 cts.Token.ThrowIfCancellationRequested();
                 var work = Transport(rq, cts.Token);
@@ -88,13 +90,14 @@ namespace BetterNotifications
             }
         }
 
-        static Task<NetAnswer> Wire(NetRequest r, CancellationToken ct) { return Task.Run(() => Exchange(r, ct)); }
+        internal static Task<NetAnswer> Wire(NetRequest r, CancellationToken ct) { return Task.Run(() => Exchange(r, ct)); }
 
         static NetAnswer Exchange(NetRequest r, CancellationToken ct)
         {
             var rq = (HttpWebRequest)WebRequest.Create(r.Url);
             if (r.StepMs > 0) rq.Timeout = rq.ReadWriteTimeout = r.StepMs;
             rq.AllowAutoRedirect = r.Redirect;
+            rq.KeepAlive = false;       // no connection stays open behind a switch that goes off
             if (r.Agent != null) rq.UserAgent = r.Agent;
             using (ct.Register(rq.Abort))
             {

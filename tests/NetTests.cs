@@ -39,7 +39,7 @@ namespace BetterNotifications
 
         static void NetTests(string langDir)
         {
-            foreach (var test in new Action[] { NetOff, NetCancels, NetLimits, NetSignIn, NetPictures, NetSettings }) test();
+            foreach (var test in new Action[] { NetOff, NetCancels, NetLimits, NetSignIn, NetPictures, NetSettings, NetKeepsNothingOpen, NetRenewal, NetOffDuringConnect }) test();
             NetOneWayOut(Path.GetDirectoryName(Path.GetFullPath(langDir)));
         }
 
@@ -100,7 +100,7 @@ namespace BetterNotifications
             {
                 Eq("{\"access_token\":\"a\"}", DiscordAuth.Post("grant_type=x", CancellationToken.None).Result, "the answer as text");
                 var r = web.Asked.Single();
-                Eq("https://discord.com/api/oauth2/token|grant_type=x|BetterNotifications|15000|True", r.Url + "|" + r.Body + "|" + r.Agent + "|" + r.TotalMs + "|" + r.Redirect, "the same request as before");
+                Eq("https://discord.com/api/oauth2/token|grant_type=x|BetterNotifications|15000|False", r.Url + "|" + r.Body + "|" + r.Agent + "|" + r.TotalMs + "|" + r.Redirect, "no redirect: the secret goes to discord.com and nowhere else");
                 Net.Switch(false);
                 Eq(null, DiscordAuth.Post("grant_type=x", CancellationToken.None).Result, "off: no sign-in step");
                 Eq(1, web.Count, "and nothing sent");
@@ -159,6 +159,94 @@ namespace BetterNotifications
                 var r = web.Asked.Single();
                 Eq("5000|False|null|4194304", r.StepMs + "|" + r.Redirect + "|" + (r.Agent ?? "null") + "|" + r.MaxBytes, "the same request as before");
             }
+        }
+
+        /// <summary>A server on this machine only: the connection must not stay open after the answer.</summary>
+        static void NetKeepsNothingOpen()
+        {
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try
+            {
+                var serve = Task.Run(() =>
+                {
+                    using (var c = l.AcceptTcpClient())
+                    {
+                        var s = c.GetStream();
+                        s.ReadTimeout = 3000;
+                        var asked = new StringBuilder();
+                        var buf = new byte[1024];
+                        while (!asked.ToString().Contains("\r\n\r\n")) { int n = s.Read(buf, 0, buf.Length); if (n <= 0) return false; asked.Append(Encoding.ASCII.GetString(buf, 0, n)); }
+                        var say = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+                        s.Write(say, 0, say.Length);
+                        try { return s.Read(buf, 0, 1) == 0; }
+                        catch (IOException ex) { var x = ex.InnerException as System.Net.Sockets.SocketException; return x == null || x.SocketErrorCode != System.Net.Sockets.SocketError.TimedOut; }
+                    }
+                });
+                var answer = Net.Wire(new NetRequest { Url = "http://127.0.0.1:" + ((System.Net.IPEndPoint)l.LocalEndpoint).Port + "/", StepMs = 3000 }, CancellationToken.None).Result;
+                Eq("hi True", Encoding.ASCII.GetString(answer.Body) + " " + serve.Result, "no idle connection is left for the switch to miss");
+            }
+            finally { l.Stop(); }
+        }
+
+        const string NewTokens = "{\"access_token\":\"tok-new\",\"refresh_token\":\"r2\",\"expires_in\":600000}";
+
+        /// <summary>Discord may have replaced the refresh token as soon as it was asked: that answer is waited for and stored.</summary>
+        static void NetRenewal()
+        {
+            const string id = "323456789012345678";
+            foreach (var what in new[] { "switch", "discord off", "sign out" })
+            {
+                string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+                var server = new FakeDiscord(null);
+                try
+                {
+                    using (var web = new FakeWeb())
+                    {
+                        new DiscordVault { ClientId = id, Access = "tok-old", Refresh = "r1", Expires = DateTime.UtcNow.AddDays(-1) }.Save(vault);
+                        server.Answer = (cmd, args) => cmd == "AUTHENTICATE" && Json.Str(args, "access_token") != "tok-new" ? (object)new Err { Code = 4004, Message = "expired" } : null;
+                        using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                        {
+                            link.Configure(true, id);
+                            Eq(true, Until(() => web.Count == 1, 8000), what + ": renewing");
+                            if (what == "switch") { Net.Switch(false); Net.Switch(true); }
+                            else if (what == "discord off") link.Configure(false, id);
+                            else link.SignOut();
+                            Thread.Sleep(200);
+                            Eq(false, what != "sign out" && web.Tokens[0].IsCancellationRequested, what + ": the exchange is let finish");
+                            web.Open[0].TrySetResult(FakeWeb.Ok(NewTokens));
+                            if (what == "sign out") { Thread.Sleep(300); Eq("", DiscordVault.Load(vault).Refresh + DiscordVault.Load(vault).Access, "signed out: nothing is written back"); }
+                            else Eq(true, Until(() => DiscordVault.Load(vault).Refresh == "r2", 4000), what + ": the new token is kept");
+                        }
+                    }
+                }
+                finally { server.Dispose(); try { Directory.Delete(dir, true); } catch (Exception) { } }
+            }
+        }
+
+        static void NetOffDuringConnect()
+        {
+            const string id = "323456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            var server = new FakeDiscord(null);
+            try
+            {
+                using (var web = new FakeWeb())
+                {
+                    server.Answer = (cmd, args) => { if (cmd != "AUTHORIZE") return null; Net.Switch(false); return Dict("code", "abc"); };
+                    using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                    {
+                        link.Configure(true, id);
+                        Eq(true, Until(() => link.State.Status == DiscordStatus.SignIn, 8000), "not signed in yet");
+                        link.SignIn();
+                        Eq(true, Until(() => server.Saw("AUTHORIZE"), 8000), "asked");
+                        Thread.Sleep(400);
+                        Eq(DiscordStatus.SignIn, link.State.Status, "switched off while connecting: Discord did not refuse");
+                        Eq(0, web.Count, "nothing sent");
+                    }
+                }
+            }
+            finally { server.Dispose(); try { Directory.Delete(dir, true); } catch (Exception) { } }
         }
 
         static void NetSettings()

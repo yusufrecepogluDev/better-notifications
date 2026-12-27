@@ -318,7 +318,7 @@ namespace BetterNotifications
             {
                 var u = new Uri(TokenUrl);
                 if (u.Host != "discord.com" || u.Scheme != "https") return null;
-                var answer = await Net.Send(new NetRequest { Url = TokenUrl, Body = body, Agent = "BetterNotifications", TotalMs = 15000, Redirect = true }, ct).ConfigureAwait(false);
+                var answer = await Net.Send(new NetRequest { Url = TokenUrl, Body = body, Agent = "BetterNotifications", TotalMs = 15000, Finish = true }, ct).ConfigureAwait(false);
                 using (var r = new StreamReader(new MemoryStream(answer.Body), Encoding.UTF8)) return r.ReadToEnd();
             }
             catch (OperationCanceledException) { return null; }      // switched off, or this connection is not wanted any more
@@ -668,7 +668,8 @@ namespace BetterNotifications
                     signInAsked = false;
                     Set(gen, s => s.Status = DiscordStatus.Connecting);
                     if (await Ask(p, gen, ct).ConfigureAwait(false)) return true;
-                    Set(gen, s => s.Status = DiscordStatus.Denied);
+                    // switched off on the way: it was not Discord that said no
+                    Set(gen, s => s.Status = Net.Enabled ? DiscordStatus.Denied : DiscordStatus.SignIn);
                 }
                 else Set(gen, s => { if (s.Status != DiscordStatus.Denied) s.Status = DiscordStatus.SignIn; });
                 if (!signInAsked) await Task.WhenAny(w.Task, closed.Task).ConfigureAwait(false);
@@ -689,12 +690,20 @@ namespace BetterNotifications
         async Task<bool> Renew(DiscordVault v, int gen, CancellationToken ct)
         {
             if (!Net.Enabled) return false;       // the old token stays, and is used for as long as Discord takes it
-            string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(clientId, v.Refresh, v.SecretOf(clientId)), ct).ConfigureAwait(false);
+            string id = clientId, used = v.Refresh;
+            string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(id, used, v.SecretOf(id)), ct).ConfigureAwait(false);
+            bool got = text != null && DiscordAuth.ReadTokens(text, v, DateTime.UtcNow);
+            // Discord may have made the old refresh token void: the new one is stored whatever has happened here since,
+            // unless the sign-in it replaces is gone (signed out) or another one
+            if (got)
+                lock (DiscordVault.Gate)
+                {
+                    var s = DiscordVault.Load(vaultPath);
+                    if (s.ClientId == id && s.Refresh == used) { s.Access = v.Access; s.Refresh = v.Refresh; s.Expires = v.Expires; s.Save(vaultPath); }
+                }
             if (gen != generation) return false;
-            if (text == null && !Net.Enabled) return false;
-            if (text == null || !DiscordAuth.ReadTokens(text, v, DateTime.UtcNow)) { v.Access = ""; return false; }
-            Keep(v, gen);
-            return true;
+            if (!got && Net.Enabled) v.Access = "";
+            return got;
         }
 
         /// <summary>Discord shows its own permission window; the code that comes out is traded for tokens at discord.com.</summary>

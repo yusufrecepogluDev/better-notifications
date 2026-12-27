@@ -11,7 +11,7 @@ namespace BetterNotifications
     /// </summary>
     sealed class WeatherPanel : IslandPanel
     {
-        public const int Box = 1, Result = 2, Status = 3, Change = 4, Forget = 5, Back = 6, Title = 7, Current = 8, Day = 9, Credit = 10, Age = 11, Setup = 12;
+        public const int Box = 1, Result = 2, Status = 3, Change = 4, Forget = 5, Back = 6, Title = 7, Current = 8, Day = 9, Credit = 10, Age = 11, Setup = 12, Again = 13;
         public const float Height = 212;
         const float Top = 36, Row = 30, Foot = 192;
         public const string CreditUrl = "https://open-meteo.com/";
@@ -21,13 +21,14 @@ namespace BetterNotifications
         public readonly IslandTextField Field = new IslandTextField { MaxLength = 80 };
         bool changing;                  // the box is shown although there is a place
         string shown;                   // what can be clicked as it was laid out last, and since when
-        DateTime moved;
-        static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(400);
+        TimeSpan moved;
+        TimeSpan? held;                 // the box has just taken the place of the pencil or Forget: since when
         // what the pictures show
         WeatherPlace fakePlace;
         Forecast fakeForecast;
         WeatherPlace[] fakeFound;
         string fake;
+        internal TimeSpan? FakeAge;
 
         public WeatherPanel() : this(null, TrayApp.Open) { }
 
@@ -65,23 +66,26 @@ namespace BetterNotifications
         {
             changing = false;
             shown = null;
+            held = null;
             Field.Text = "";
             if (source != null) source.Leave();
         }
 
         /// <summary>A forecast on screen says how old it is.</summary>
-        public override int TickMs { get { return source != null && source.Forecast != null ? 30000 : 0; } }
+        public override int TickMs { get { return Held > TimeSpan.Zero ? (int)Math.Ceiling(Held.TotalMilliseconds) : source != null && source.Forecast != null ? 30000 : 0; } }
         public override void Tick() { OnChanged(); }
 
+        /// <summary>How much longer the box takes no click.</summary>
+        TimeSpan Held { get { var left = held == null || source == null ? TimeSpan.Zero : held.Value + SettleTime - source.Uptime; return left > TimeSpan.Zero ? left : TimeSpan.Zero; } }
         WeatherPlace Place { get { return fake != null ? fakePlace : source == null ? null : source.Place; } }
         Forecast Answer { get { return fake != null ? fakeForecast : source == null ? null : source.Forecast; } }
         WeatherPlace[] Found { get { return fake != null ? fakeFound : source == null ? null : source.Found; } }
-        bool Online { get { return fake != null ? fake != "off" : Net.Enabled; } }
+        bool Online { get { return fake != null ? fake != "off" && fake != "offold" : Net.Enabled; } }
         bool Searching { get { return fake != null ? fake == "searching" : source != null && source.Searching; } }
-        bool SearchFailed { get { return fake == null && source != null && source.SearchFailed; } }
+        bool SearchFailed { get { return fake != null ? fake == "searchfailed" : source != null && source.SearchFailed; } }
         bool Loading { get { return fake != null ? fake == "loading" : source != null && source.Loading; } }
-        bool Failed { get { return fake != null ? fake == "failed" : source != null && source.Failed; } }
-        TimeSpan Old { get { return fake != null ? TimeSpan.FromMinutes(fake == "failed" ? 190 : 12) : source.Age; } }
+        bool Failed { get { return fake != null ? fake == "failed" || fake == "noweather" : source != null && source.Failed; } }
+        TimeSpan Old { get { return fake != null ? FakeAge ?? TimeSpan.FromMinutes(fake == "failed" ? 190 : 12) : source.Age; } }
         bool Searcher { get { return Place == null || changing; } }
 
         // ------------------------------------------------------------------ layout
@@ -92,7 +96,7 @@ namespace BetterNotifications
             var place = Place;
             var found = Found;
             string now = (Searcher ? "search " : "place ") + Online + (found == null || !Searcher ? 0 : found.GetHashCode()) + (place == null ? "" : place.Name + place.Lat + " " + place.Lon);
-            if (shown != null && shown != now && source != null) moved = source.Now;
+            if (shown != null && shown != now && source != null) moved = source.Uptime;
             shown = now;
 
             l.Add(Credit, 0, w - 104, Foot, 104, 20);
@@ -102,7 +106,8 @@ namespace BetterNotifications
                 if (!Online) Offline(l);
                 else
                 {
-                    l.Field(Box, Field, 0, 0, place != null ? w - 36 : w, 32);
+                    // the second press of a double click must not take the keyboard
+                    l.Field(Box, Field, 0, 0, place != null ? w - 36 : w, 32).Enabled = Held == TimeSpan.Zero;
                     if (found != null && found.Length > 0)
                         for (int i = 0; i < found.Length && i < WeatherData.Results; i++) l.Add(Result, i, 0, Top + i * Row, w, Row).Tag = found[i];
                     else l.Text(Status, 0, 0, Top, w, 120);
@@ -110,19 +115,24 @@ namespace BetterNotifications
                 return Height;
             }
             l.Text(Title, 0, 0, 0, w - 64, 32);
-            l.Add(Change, 0, w - 58, 2, 28, 28);
-            l.Add(Forget, 0, w - 28, 2, 28, 28);
+            l.Add(Forget, 0, w - 58, 2, 28, 28);         // not where Back is on the other view
+            l.Add(Change, 0, w - 28, 2, 28, 28);
             var f = Answer;
             if (f == null)
             {
                 if (!Online) Offline(l);
-                else l.Text(Status, 0, 0, Top, w, 120);
+                else
+                {
+                    l.Text(Status, 0, 0, Top, w, 120);
+                    if (Failed && !Loading) l.Add(Again, 0, (w - 180) / 2, Top + 80, 180, 32);
+                }
                 return Height;
             }
             l.Text(Current, 0, 0, Top, w, 64);
             for (int i = 0; i < f.Days.Length; i++) l.Text(Day, i, i * w / f.Days.Length, 104, w / f.Days.Length, 82);
-            if (Online) l.Text(Age, 0, 0, Foot, w - 110, 20);
-            else l.Add(Setup, 1, 0, Foot, w - 110, 20);
+            if (!Online) l.Add(Setup, 1, 0, Foot, w - 110, 20);
+            else if (Failed && !Loading) l.Add(Again, 1, 0, Foot, w - 110, 20);
+            else l.Text(Age, 0, 0, Foot, w - 110, 20);
             return Height;
         }
 
@@ -152,18 +162,21 @@ namespace BetterNotifications
         string Since()
         {
             var t = Old;
-            string s = t < TimeSpan.FromMinutes(1) ? Lang.T("wx.age.now") : t < TimeSpan.FromHours(1) ? Lang.T("wx.age.min", (int)t.TotalMinutes)
+            return t < TimeSpan.FromMinutes(1) ? Lang.T("wx.age.now") : t < TimeSpan.FromHours(1) ? Lang.T("wx.age.min", (int)t.TotalMinutes)
                 : t < TimeSpan.FromDays(1) ? Lang.T("wx.age.hour", (int)t.TotalHours) : Lang.T("wx.age.day", (int)t.TotalDays);
-            return Failed ? Lang.T("wx.stale") + "  ·  " + s : s;
         }
 
-        string Said()
+        /// <summary>Under the forecast.</summary>
+        internal string Footer() { return !Online ? Lang.T("wx.offage", Since()) : Failed && !Loading ? Lang.T("wx.again", Since()) : Since(); }
+
+        internal string Said()
         {
             if (!Online) return Lang.T("wx.off");
             if (!Searcher) return Loading ? Lang.T("wx.loading") : Lang.T("wx.none");
             if (Searching) return Lang.T("wx.searching");
-            if (SearchFailed) return Lang.T("wx.searchfailed");
-            return Found != null ? Lang.T("wx.nomatch") : Lang.T("wx.enter");
+            // Enter only reaches the box while it has the keyboard
+            if (SearchFailed) return Lang.T(Field.Focused ? "wx.searchfailed" : "wx.searchclick");
+            return Found != null ? Lang.T("wx.nomatch") : Lang.T(Field.Focused ? "wx.enter" : "wx.click");
         }
 
         public override void Draw(IslandCanvas c, PanelLayout l)
@@ -178,7 +191,11 @@ namespace BetterNotifications
                     case Status: c.Label(Said(), r, IslandCanvas.Body, false, 150, true); break;
                     case Setup:
                         if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : 28, 9); c.Label(Lang.T("wx.settings"), r, 12.5f, true, 235, true); }
-                        else c.Label(Lang.T("wx.off") + "  ·  " + Lang.T("wx.settings"), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : 170);
+                        else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : 170);
+                        break;
+                    case Again:
+                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : 28, 9); c.Label(Lang.T("wx.retry"), r, 12.5f, true, 235, true); }
+                        else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : 190);
                         break;
                     case Result:
                         var p = (WeatherPlace)it.Tag;
@@ -197,7 +214,7 @@ namespace BetterNotifications
                     case Forget: case Back: Cross(c, it); break;
                     case Current: DrawNow(c, r, f); break;
                     case Day: DrawDay(c, r, f, it.Index); break;
-                    case Age: c.Label(Since(), r, IslandCanvas.Small, false, Failed ? 190 : 130); break;
+                    case Age: c.Label(Footer(), r, IslandCanvas.Small, false, 130); break;
                     case Credit:
                         if (c.Lit(it)) c.Plate(r, 26, 6);
                         c.Label("Open-Meteo.com", r, 10.5f, false, c.Lit(it) ? 230 : 110, true);
@@ -232,7 +249,7 @@ namespace BetterNotifications
             c.Label(Degrees(d.High), first, 12.5f, true, 240, true);
             c.Label(Degrees(d.Low), second, 12.5f, false, 140, true);
             var rain = new Rectangle(r.X, r.Y + c.S(63), r.Width, c.S(16));
-            string chance = d.Rain.ToString(CultureInfo.InvariantCulture) + "%";
+            string chance = d.Rain < 0 ? "–" : d.Rain.ToString(CultureInfo.InvariantCulture) + "%";
             float tw = IslandCanvas.TextWidth(chance, IslandCanvas.Small, false, c.K), dw = c.S(10), x0 = rain.X + (rain.Width - tw - dw - c.S(2)) / 2;
             WeatherIcons.Drop(c.G, new RectangleF(x0, rain.Y + c.S(3), dw, dw), IslandCanvas.White(d.Rain > 0 ? 170 : 80));
             c.Label(chance, new Rectangle((int)(x0 + dw + c.S(2)), rain.Y, (int)Math.Ceiling(tw) + c.S(2), rain.Height), IslandCanvas.Small, false, d.Rain > 0 ? 190 : 100);
@@ -256,12 +273,13 @@ namespace BetterNotifications
             if (it == null) return;
             if (it.Id == Credit) { open(CreditUrl); CloseIsland(); return; }
             if (it.Id == Setup) { OpenSettings("general"); return; }
-            if (source == null || source.Now - moved < Settle && source.Now >= moved) return;      // what is there has only just appeared
+            if (source == null || source.Uptime - moved < SettleTime) return;      // what is there has only just appeared
             switch (it.Id)
             {
-                case Change: changing = true; Field.Text = ""; source.DropSearch(); break;
+                case Change: changing = true; held = source.Uptime; Field.Text = ""; source.DropSearch(); break;
                 case Back: changing = false; Field.Text = ""; source.DropSearch(); break;
-                case Forget: changing = false; Field.Text = ""; source.Forget(); break;
+                case Forget: changing = false; held = source.Uptime; Field.Text = ""; source.Forget(); break;
+                case Again: source.Retry(); break;
                 case Result:
                     var p = it.Tag as WeatherPlace;
                     if (source.Found == null || Array.IndexOf(source.Found, p) < 0) return;       // of an older search
@@ -276,7 +294,7 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ pictures
 
-        public override string[] Scenes { get { return new[] { "nocity", "searching", "results", "nomatch", "weather", "night", "loading", "failed", "off" }; } }
+        public override string[] Scenes { get { return new[] { "nocity", "searching", "results", "nomatch", "weather", "night", "loading", "failed", "off", "searchfailed", "offold", "noweather" }; } }
 
         public override void Fake(string scene)
         {
@@ -285,7 +303,7 @@ namespace BetterNotifications
             Field.Hint = Lang.T("wx.city");
             bool tr = Lang.Code == "tr", ar = Lang.Code == "ar";
             string city = tr ? "Ankara" : ar ? "القاهرة" : "Springfield", country = tr ? "Türkiye" : ar ? "مصر" : "United States";
-            Field.Text = scene == "searching" || scene == "results" ? city : scene == "nomatch" ? "Qwxz" : "";
+            Field.Text = scene == "searching" || scene == "results" || scene == "searchfailed" ? city : scene == "nomatch" ? "Qwxz" : "";
             if (scene == "results")
                 fakeFound = new[]
                 {
@@ -293,14 +311,14 @@ namespace BetterNotifications
                     new WeatherPlace(city, "Massachusetts, United States", 4, 4), new WeatherPlace(city + " Gardens", "A very long region name that does not fit, Country", 5, 5),
                 };
             if (scene == "nomatch") fakeFound = new WeatherPlace[0];
-            if (scene == "nocity" || scene == "searching" || scene == "results" || scene == "nomatch") return;
+            if (scene == "nocity" || scene == "searching" || scene == "results" || scene == "nomatch" || scene == "searchfailed") return;
             fakePlace = new WeatherPlace(city, country, 1, 1);
-            if (scene == "loading" || scene == "off") return;
+            if (scene == "loading" || scene == "off" || scene == "noweather") return;
             bool night = scene == "night";
             int[] codes = { night ? 0 : 2, 61, 95, 71, 45 };
             fakeForecast = new Forecast { Temp = night ? -3.4 : 21.6, Feels = night ? -8 : 20.4, Wind = 14, Code = codes[0], Day = !night, Days = new WeatherDay[5] };
             for (int i = 0; i < 5; i++)
-                fakeForecast.Days[i] = new WeatherDay { Date = new DateTime(2030, 3, 14).AddDays(i), Code = i == 0 ? (night ? 0 : 1) : codes[i], High = night ? -1 - i : 24 - 3 * i, Low = night ? -9 - i : 12 - 3 * i, Rain = new[] { 0, 80, 65, 40, 5 }[i] };
+                fakeForecast.Days[i] = new WeatherDay { Date = new DateTime(2030, 3, 14).AddDays(i), Code = i == 0 ? (night ? 0 : 1) : codes[i], High = night ? -1 - i : 24 - 3 * i, Low = night ? -9 - i : 12 - 3 * i, Rain = new[] { 0, 80, 65, 40, -1 }[i] };
         }
     }
 

@@ -136,11 +136,11 @@ namespace BetterNotifications
             for (int i = 0; i < Days; i++)
             {
                 var w = f.Days[i] = new WeatherDay();
-                double chance;
+                double chance = 0;
                 if (!DateTime.TryParseExact(date[i] as string, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out w.Date)
                     || i > 0 && w.Date != f.Days[i - 1].Date.AddDays(1) || !Code(code[i], out w.Code)
-                    || !Num(high[i], -150, 150, out w.High) || !Num(low[i], -150, 150, out w.Low) || w.Low > w.High || !Num(rain[i], 0, 100, out chance)) return null;
-                w.Rain = (int)Math.Round(chance);
+                    || !Num(high[i], -150, 150, out w.High) || !Num(low[i], -150, 150, out w.Low) || w.Low > w.High || rain[i] != null && !Num(rain[i], 0, 100, out chance)) return null;
+                w.Rain = rain[i] == null ? -1 : (int)Math.Round(chance);      // not every model has it for every day
             }
             return f;
         }
@@ -159,33 +159,34 @@ namespace BetterNotifications
 
         readonly Action<Action> post;
         readonly Action<WeatherPlace> save;
-        readonly Func<DateTime> now;
+        readonly Func<TimeSpan> uptime;       // not the wall clock, which can be set; it counts sleep
         readonly Func<string> region;
         CancellationTokenSource fetching, searching;
         Forecast forecast;
-        DateTime at, retryAt;
-        int failures;
+        TimeSpan at, retryAt;
+        int failures;                   // of answers in a row, not of a missing connection
+        bool failed, off;
 
         public WeatherPlace Place { get; private set; }
         public Forecast Forecast { get { return forecast; } }
-        /// <summary>How old the forecast is. Below zero: the clock was set back.</summary>
-        public TimeSpan Age { get { return now() - at; } }
+        /// <summary>How old the forecast is.</summary>
+        public TimeSpan Age { get { return uptime() - at; } }
         public bool Loading { get { return fetching != null; } }
         /// <summary>The last try did not give an answer.</summary>
-        public bool Failed { get { return failures > 0; } }
+        public bool Failed { get { return failed; } }
         public bool Searching { get { return searching != null; } }
         /// <summary>Of the last search; null: none, or it failed.</summary>
         public WeatherPlace[] Found { get; private set; }
         public bool SearchFailed { get; private set; }
-        public DateTime Now { get { return now(); } }
+        public TimeSpan Uptime { get { return uptime(); } }
         public event Action Changed;
 
         /// <param name="post">runs something on the UI thread</param>
         /// <param name="save">keeps the chosen place in the settings (null: forget it); it comes back through Use</param>
-        public WeatherService(Action<Action> post, Action<WeatherPlace> save, Func<DateTime> now = null, Func<string> region = null)
+        public WeatherService(Action<Action> post, Action<WeatherPlace> save, Func<TimeSpan> uptime = null, Func<string> region = null)
         {
             this.post = post; this.save = save;
-            this.now = now ?? (() => DateTime.UtcNow);
+            this.uptime = uptime ?? (() => TimeSpan.FromMilliseconds(Recent.Ticks()));
             this.region = region ?? (() => { try { return RegionInfo.CurrentRegion.TwoLetterISORegionName; } catch (ArgumentException) { return ""; } });
         }
 
@@ -195,13 +196,16 @@ namespace BetterNotifications
         public void Use(Settings s)
         {
             var p = s.Weather;
-            if (!s.Internet) { Stop(ref fetching); DropSearch(); }
+            if (!s.Internet) { off = true; Stop(ref fetching); DropSearch(); }
+            else if (off) { off = false; Retryable(); }
             if (WeatherPlace.Same(p, Place)) return;
             Place = p;
             Stop(ref fetching);
-            forecast = null; failures = 0; retryAt = DateTime.MinValue;       // of the old place
+            forecast = null; Retryable();       // of the old place
             Raise();
         }
+
+        void Retryable() { failed = false; failures = 0; retryAt = TimeSpan.Zero; }
 
         public void Choose(WeatherPlace p) { DropSearch(); save(p); }
         public void Forget() { DropSearch(); save(null); }
@@ -213,8 +217,11 @@ namespace BetterNotifications
             if (old != null) old.Cancel();
         }
 
-        /// <summary>The page is not on screen any more: what is on the way is dropped.</summary>
-        public void Leave() { Stop(ref fetching); DropSearch(); }
+        /// <summary>
+        /// The page is not on screen any more: a search is dropped. A forecast on its way is let in and kept, so that
+        /// opening the page again and again asks once.
+        /// </summary>
+        public void Leave() { DropSearch(); }
 
         public void DropSearch()
         {
@@ -224,22 +231,30 @@ namespace BetterNotifications
             if (had) Raise();
         }
 
-        public void Dispose() { Changed = null; Leave(); }
+        public void Dispose() { Changed = null; Stop(ref fetching); DropSearch(); }
 
         static NetRequest Request(string url)
         {
             return new NetRequest { Url = url, Agent = "BetterNotifications", StepMs = TimeoutMs, TotalMs = TimeoutMs, MaxBytes = MaxBytes };
         }
 
-        void Send(string url, CancellationTokenSource mine, Action<byte[]> done)
+        /// <param name="done">the answer (empty: none), and whether the server could not be reached at all</param>
+        void Send(string url, CancellationTokenSource mine, Action<byte[], bool> done)
         {
             Net.Send(Request(url), mine.Token).ContinueWith(t =>
             {
                 byte[] body = null;
+                bool unreachable = false;
                 if (t.Status == TaskStatus.RanToCompletion) { if (t.Result != null && t.Result.Status == 200) body = t.Result.Body; }
-                else if (t.Exception != null) Failure(t.Exception.InnerException);
+                else if (t.Exception != null)
+                {
+                    var ex = t.Exception.InnerException;
+                    var web = ex as System.Net.WebException;
+                    unreachable = ex is TimeoutException || ex is System.IO.IOException || web != null && web.Response == null;
+                    Failure(ex);
+                }
                 bool cancelled = t.IsCanceled;
-                post(() => done(cancelled ? null : body ?? new byte[0]));
+                post(() => done(cancelled ? null : body ?? new byte[0], unreachable));
             }, TaskContinuationOptions.ExecuteSynchronously);
         }
 
@@ -257,29 +272,32 @@ namespace BetterNotifications
             if (Place == null || !Net.Enabled || fetching != null) return;
             string where = region();
             bool f = WeatherData.Fahrenheit(where), mph = WeatherData.Mph(where);
-            DateTime t = now();
-            if (forecast != null && forecast.Fahrenheit == f && forecast.Mph == mph && t >= at && t - at < Fresh) return;
-            if (t < retryAt && retryAt - t <= LongestWait) return;       // further away than that: the clock was set back
+            if (forecast != null && forecast.Fahrenheit == f && forecast.Mph == mph && Age < Fresh) return;
+            if (uptime() < retryAt) return;
             var mine = fetching = new CancellationTokenSource();
             Raise();
-            Send(WeatherData.ForecastUrl(Place, f, mph), mine, body =>
+            Send(WeatherData.ForecastUrl(Place, f, mph), mine, (body, unreachable) =>
             {
                 if (fetching != mine) return;
                 fetching = null;
                 if (body != null)
                 {
                     var answer = WeatherData.ParseForecast(body, f, mph);
-                    if (answer != null) { forecast = answer; at = now(); failures = 0; retryAt = DateTime.MinValue; }
+                    if (answer != null) { forecast = answer; at = uptime(); Retryable(); }
                     else
                     {
-                        failures++;
-                        var wait = TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures - 1, 6));
-                        retryAt = now() + (wait < LongestWait ? wait : LongestWait);
+                        // Without a connection nothing reaches them, so there is no reason to wait longer each time
+                        failed = true;
+                        var wait = unreachable ? FirstWait : TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures++, 6));
+                        retryAt = uptime() + (wait < LongestWait ? wait : LongestWait);
                     }
                 }
                 Raise();
             });
         }
+
+        /// <summary>The user asks again, without waiting.</summary>
+        public void Retry() { retryAt = TimeSpan.Zero; Refresh(); }
 
         /// <summary>Only when the user presses Enter.</summary>
         public void Search(string text)
@@ -289,7 +307,7 @@ namespace BetterNotifications
             if (name.Length == 0 || !Net.Enabled) { Raise(); return; }
             var mine = searching = new CancellationTokenSource();
             Raise();
-            Send(WeatherData.SearchUrl(name, Lang.Code), mine, body =>
+            Send(WeatherData.SearchUrl(name, Lang.Code), mine, (body, unreachable) =>
             {
                 if (searching != mine) return;
                 searching = null;
