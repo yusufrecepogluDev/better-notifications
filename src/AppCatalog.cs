@@ -68,7 +68,7 @@ namespace BetterNotifications
                         foreach (var id in k.GetSubKeyNames())
                             if (!IsNoise(id)) list.Add(id);
             }
-            catch (Exception ex) { Log.Write("App list could not be read: " + ex.Message); }
+            catch (Exception ex) { Log.Write("App list could not be read: " + ex.GetType().Name); }
             return list;
         }
 

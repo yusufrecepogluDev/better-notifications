@@ -123,6 +123,11 @@ namespace BetterNotifications
                 new Shot("pages-15-middle", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, playing, none, false) { Pages = 15, Key = "outputs" },
                 new Shot("pages-15-typing", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, null, none, false) { Pages = 15, Key = "outputs", Typing = true },
             };
+            Action<string, FlashInfo> said = (name, info) => shots = shots.Concat(new[] { new Shot("flash-" + name, IslandMode.Compact, false, IslandPage.Media, IslandMenu.None, null, none, false) { Flash = info } }).ToArray();
+            said("volume", new FlashInfo { Kind = "volume", Glyph = Glyph.Speaker, Text = "40 %", Level = .4f });
+            said("muted", new FlashInfo { Kind = "volume", Glyph = Glyph.Speaker, Off = true, Text = "40 %", Level = .4f });
+            said("caps", new FlashInfo { Kind = "caps", Glyph = Glyph.Caps, On = true, Text = "Caps Lock" });
+            said("reminder", new FlashInfo { Kind = "reminder", Glyph = Glyph.Bell, On = true, Text = "Take the washing out of the machine before the match begins" });
             var panels = new List<Shot>();
             foreach (var info in IslandPanels.All)
                 if (info.Make != null)
@@ -142,6 +147,7 @@ namespace BetterNotifications
                             f.SetHub(fakeHub);
                             var bmp = f.Preview(s.Open, s.Key ?? (s.Page == IslandPage.Media ? "media" : s.Page == IslandPage.Discord ? "discord" : "hub"), s.Scene, s.Menu, s.State, s.Media, fake, Scale, .72f, .5f, s.Hover);
                             if (s.Typing) { bmp.Dispose(); f.Focus_(f.CurrentLayout.Items.Find(i => i.Field != null).Field); bmp = f.Snapshot(); }
+                            if (s.Flash != null) { bmp.Dispose(); bmp = f.PreviewFlash(s.Flash, 5000); }
                             using (bmp) Save(bmp, light ? null : back, Path.Combine(dir, s.Name + (light ? "-light" : "") + ".png"));
                         }
                     }
@@ -169,7 +175,7 @@ namespace BetterNotifications
 
         sealed class Shot
         {
-            public string Guild = "", Scene = "", Key; public int Pages = 3; public bool Typing; public IslandClock Clock = IslandClock.Time; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
+            public string Guild = "", Scene = "", Key; public int Pages = 3; public bool Typing; public FlashInfo Flash; public IslandClock Clock = IslandClock.Time; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
             public Shot(string name, IslandMode mode, bool open, IslandPage page, IslandMenu menu, MediaInfo media, DiscordState state, bool hover)
             { Name = name; Mode = mode; Open = open; Page = page; Menu = menu; Media = media; State = state; Hover = hover; }
         }
@@ -238,7 +244,7 @@ namespace BetterNotifications
         }
 
         public override void Click(Item it) { if (it.Id == Line) { Lines.RemoveAt(it.Index); OnChanged(); } }
-        public override bool Wheel(Item it, int steps) { if (!Scroll(ref first, Lines.Count, 3, steps)) return false; OnChanged(); return true; }
+        public override bool Wheel(Item it, int steps) { return Scroll(ref first, Lines.Count, 3, steps); }
         public override void Drag(Item it, Point at, DragStep step) { Value = it.Rect.Width > 0 ? IslandLayout.SliderValue(it.Rect, at.X, it.Rect.Height / 20f, Lang.RightToLeft) : Value; Redraw(); }
     }
 }

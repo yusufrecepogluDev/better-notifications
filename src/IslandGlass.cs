@@ -208,27 +208,36 @@ namespace BetterNotifications
     sealed class IslandShadow : LayeredForm
     {
         Surface pic;
-        Rectangle last; float lastRadius; bool up;
+        Rectangle last, lastRoom; float lastRadius; bool up;
 
         /// <summary>How far the shadow reaches past the island.</summary>
         static int Reach(int h, float k) { return (int)Math.Ceiling(k * Math.Min(24, 9 + h / k * .16f)); }
 
-        public void Protect_(bool hide) { if (!IsHandleCreated) CreateHandle(); Protect(hide); }
+        bool secret;
+        /// <summary>Left out of screen capture. Also before the window exists, so that no recording ever sees a frame of it.</summary>
+        public bool Secret { set { secret = value; Protect(value); } }
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Protect(secret); }
 
-        /// <param name="top">nothing is drawn above this line (the edge of the screen)</param>
-        public void Follow(Rectangle shape, float radius, float k, int top, IntPtr island)
+        /// <summary>The whole shadow of a shape, without regard to edges.</summary>
+        public static Rectangle Whole(Rectangle shape, float k) { int m = Reach(shape.Height, k); return new Rectangle(shape.X - m, shape.Y - m, shape.Width + 2 * m, shape.Height + 2 * m + (int)(6 * k)); }
+
+        /// <param name="room">nothing is drawn outside of it: not above the edge, not on the screen next to this one</param>
+        public void Follow(Rectangle shape, float radius, float k, Rectangle room, IntPtr island)
         {
             if (!IsHandleCreated) CreateHandle();
-            if (up && shape == last && radius == lastRadius) return;
-            int m = Reach(shape.Height, k), x = shape.X - m, y = Math.Max(top, shape.Y - m), w = shape.Width + 2 * m, h = shape.Bottom + m + (int)(6 * k) - y;
-            if (!up || pic == null || shape.Size != last.Size || radius != lastRadius || shape.Y != last.Y)
+            if (up && shape == last && radius == lastRadius && room == lastRoom) return;
+            var all = Whole(shape, k);
+            var seen = Rectangle.Intersect(all, room);
+            if (seen.Width <= 0 || seen.Height <= 0) return;
+            int m = shape.X - all.X, w = all.Width, h = all.Height;
+            if (!up || pic == null || shape.Size != last.Size || radius != lastRadius)
             {
                 if (pic == null || pic.W < w || pic.H < h) Surface.Ready(ref pic, w, h);
-                Shade(pic.Bits, pic.W, w, h, new Rectangle(m, shape.Y - y, shape.Width, shape.Height), radius, k);
+                Shade(pic.Bits, pic.W, w, h, new Rectangle(m, m, shape.Width, shape.Height), radius, k);
             }
-            last = shape; lastRadius = radius;
+            last = shape; lastRadius = radius; lastRoom = room;
             IntPtr dc = Native.GetDC(IntPtr.Zero);
-            try { Present(dc, pic.Dc, w, h, x, y, 255); } finally { Native.ReleaseDC(IntPtr.Zero, dc); }
+            try { Present(dc, pic.Dc, seen.Width, seen.Height, seen.X, seen.Y, 255, seen.X - all.X, seen.Y - all.Y); } finally { Native.ReleaseDC(IntPtr.Zero, dc); }
             if (up) return;
             up = true;
             Native.ShowWindow(Handle, Native.SW_SHOWNOACTIVATE);

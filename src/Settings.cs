@@ -157,6 +157,7 @@ namespace BetterNotifications
         {
             var s = new Settings();
             AppRule app = null;
+            bool clock = false;
             foreach (var raw in text.Split('\n'))
             {
                 var line = raw.Trim().TrimStart('\uFEFF');
@@ -176,8 +177,9 @@ namespace BetterNotifications
                 int eq = line.IndexOf('=');
                 if (eq <= 0) continue;
                 string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
-                if (app != null) SetApp(app, k, v); else s.Set(k, v);
+                if (app != null) SetApp(app, k, v); else { s.Set(k, v); clock |= k.Equals("IslandClock", StringComparison.OrdinalIgnoreCase); }
             }
+            if (!clock && s.Island == IslandMode.Notch) s.IslandClock = IslandClock.Off;       // from before there was a clock: who chose the bare notch keeps it
             return s;
         }
 
@@ -412,7 +414,7 @@ namespace BetterNotifications
                         else k.DeleteValue(RunName, false);
                     }
                 }
-                catch (Exception ex) { Log.Write("Start with Windows could not be changed: " + ex.Message); }
+                catch (Exception ex) { Log.Write("Start with Windows could not be changed: " + ex.GetType().Name); }
             }
         }
 
@@ -430,7 +432,7 @@ namespace BetterNotifications
                 }
                 Autostart = true;
             }
-            catch (Exception ex) { Log.Write("Old autostart entry could not be moved: " + ex.Message); }
+            catch (Exception ex) { Log.Write("Old autostart entry could not be moved: " + ex.GetType().Name); }
         }
     }
 
@@ -438,6 +440,25 @@ namespace BetterNotifications
     {
         static readonly object Gate = new object();
         public static string FilePath { get { return Path.Combine(Settings.Dir, "log.txt"); } }
+
+        /// <summary>An exception without its message, which may hold a text or a name: the kinds of it and the methods it went through.</summary>
+        public static string Describe(Exception e)
+        {
+            var sb = new StringBuilder();
+            for (int depth = 0; e != null && depth < 5; e = e.InnerException, depth++)
+            {
+                if (depth > 0) sb.Append(" <- ");
+                sb.Append(e.GetType().Name);
+                var frames = new System.Diagnostics.StackTrace(e, false).GetFrames();
+                if (frames == null) continue;
+                for (int i = 0; i < frames.Length && i < 20; i++)
+                {
+                    var m = frames[i].GetMethod();
+                    if (m != null) sb.Append(i == 0 ? " in " : " < ").Append(m.DeclaringType == null ? "" : m.DeclaringType.Name + ".").Append(m.Name);
+                }
+            }
+            return sb.ToString();
+        }
 
         // Privacy: never write message text or people's names here.
         public static void Write(string msg)

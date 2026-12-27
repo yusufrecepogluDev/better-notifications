@@ -133,7 +133,7 @@ namespace BetterNotifications
         static void Island()
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
-            PanelSteps(); Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
+            PanelSteps(); FocusSteps(); Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
         }
 
         // Mostly waiting for a fake Discord with a pipe and a folder of its own, so each can run beside the others: part "link0", "link1"...

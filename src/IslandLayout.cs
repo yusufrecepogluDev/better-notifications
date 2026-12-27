@@ -43,7 +43,7 @@ namespace BetterNotifications
             for (int i = Items.Count - 1; i >= 0; i--)
             {
                 var it = Items[i];
-                if (!it.Rect.Contains(p) || it.Quiet) continue;
+                if (!it.Rect.Contains(p) || it.Quiet || it.Kind == Kind.Panel && p.Y >= PickerTop) continue;       // what did not fit is not drawn, so it cannot be clicked
                 if (it.Kind == Kind.Line || it.Kind == Kind.Empty || it.Kind == Kind.Elapsed || it.Kind == Kind.Length) continue;
                 if (!it.Enabled && (it.Kind == Kind.Title || it.Kind == Kind.Artist || it.Kind == Kind.Cover || it.Kind == Kind.Seek)) continue;
                 return it;
@@ -60,7 +60,8 @@ namespace BetterNotifications
         public IslandPage Page;
         public int Pages = 1, Current;           // how many are switched on, and which one is open; the picker is shown with two or more
         public float NameWidth;                  // of the open page, in pixels
-        public IslandPanel Panel;                // for IslandPage.Panel
+        public Func<PanelLayout, float> Build;   // for IslandPage.Panel: IslandPanel.Build
+        public float Room = 2000;                // height of the screen for the opened island, in units
         public bool Rtl;
         public bool HasMedia, CanPrev, CanNext, CanToggle, HasSeek, CanSeek, AppVolume;
         public DiscordStatus Discord;
@@ -127,8 +128,10 @@ namespace BetterNotifications
             float h;
             if (v.Page == IslandPage.Panel)
             {
-                var p = l.Panel = new PanelLayout(k, v.Rtl);
-                h = Margin + v.Panel.Build(p) + 10;
+                const float Around = Margin + 10 + IslandPicker.Height;
+                var p = l.Panel = new PanelLayout(k, v.Rtl) { MostHeight = Math.Max(80, v.Room - Around) };
+                float want = v.Build(p);
+                h = Margin + (want > 0 ? Math.Min(want, p.MostHeight) : 0) + 10;       // also what is not a number is 0
             }
             else h = v.Page == IslandPage.Media ? MediaItems(v, k, items) : v.Page == IslandPage.Hub ? HubItems(v, k, items) : DiscordItems(v, k, items);
             if (v.Rtl)

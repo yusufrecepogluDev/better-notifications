@@ -131,10 +131,11 @@ namespace BetterNotifications
             }
         }
 
-        protected void Present(IntPtr screenDc, IntPtr from, int w, int h, int x, int y, byte alpha)
+        /// <param name="fromX">where the part that is shown starts in the picture</param>
+        protected void Present(IntPtr screenDc, IntPtr from, int w, int h, int x, int y, byte alpha, int fromX = 0, int fromY = 0)
         {
             var size = new Native.SIZE(w, h);
-            var src = new Native.POINT(0, 0);
+            var src = new Native.POINT(fromX, fromY);
             var dst = new Native.POINT(x, y);
             var blend = new Native.BLENDFUNCTION { BlendOp = Native.AC_SRC_OVER, SourceConstantAlpha = alpha, AlphaFormat = Native.AC_SRC_ALPHA };
             Native.UpdateLayeredWindow(Handle, screenDc, ref dst, ref size, from, ref src, 0, ref blend, Native.ULW_ALPHA);

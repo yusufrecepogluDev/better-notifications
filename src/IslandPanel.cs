@@ -56,19 +56,28 @@ namespace BetterNotifications
 
     /// <summary>
     /// One page of the island. It only lays out, draws and reacts; the window, the animation, the picker and the keyboard
-    /// belong to IslandForm. All calls come on the UI thread.
+    /// belong to IslandForm. All calls come on the UI thread. An exception out of any of them is caught and logged by its type
+    /// only; the page then does nothing, or stays empty, and the island goes on.
     ///   constructor  touch nothing real yet: the pictures and tests make panels too
     ///   Start        switched on in the settings: from here on it may listen to Windows (events, no polling)
-    ///   Opened       this page is on screen now; Closed: it is not any more. Drop what is only needed while open
+    ///   SettingsChanged  once right after Start, then after every change in the settings
+    ///   Opened       this page comes on screen, before it is laid out; Closed: it is not any more, and is not drawn again.
+    ///                Drop what is only needed while open
     ///   Dispose      switched off, or the app ends
     /// </summary>
     abstract class IslandPanel : IDisposable
     {
-        internal IIslandHost Host;
+        IIslandHost host;
+        /// <summary>The island. Not there yet in the constructor: use Start, Opened or a later call.</summary>
+        internal IIslandHost Host
+        {
+            get { if (host == null) throw new InvalidOperationException("A page has no island yet while it is made. Use Start or Opened."); return host; }
+            set { host = value; }
+        }
         public string Key { get; internal set; }
         /// <summary>The page is on screen.</summary>
         public bool IsOpen { get; internal set; }
-        /// <summary>The content changed: the island is laid out and drawn again (if this page is open).</summary>
+        /// <summary>The content changed: the island is laid out and drawn again (if this page is open). From inside Build or Draw this is put off, and done once.</summary>
         public event Action Changed;
 
         /// <summary>The picture in the picker. Override DrawIcon instead to draw one of your own.</summary>
@@ -82,7 +91,7 @@ namespace BetterNotifications
         public virtual void Dispose() { }
 
         /// <summary>Adds the items of the page to <paramref name="l"/>; nothing is drawn here.</summary>
-        /// <returns>the height of the content, in units (pixels at 100 %)</returns>
+        /// <returns>the height of the content, in units (pixels at 100 %). More than l.MostHeight does not fit on the screen and is cut off: scroll instead</returns>
         public abstract float Build(PanelLayout l);
         public abstract void Draw(IslandCanvas c, PanelLayout l);
 
@@ -90,9 +99,10 @@ namespace BetterNotifications
         public virtual void Click(Item it) { }
         /// <param name="it">what is under the mouse, or null</param>
         /// <param name="steps">1 is one notch down, -1 one up</param>
-        /// <returns>true if something changed; call OnChanged or Redraw yourself</returns>
+        /// <returns>true if something changed: the page is then laid out and drawn again, as after OnChanged</returns>
         public virtual bool Wheel(Item it, int steps) { return false; }
-        /// <summary>For items with CanDrag, which get this instead of Click. The point is in the pixels of Item.Rect.</summary>
+        /// <summary>For items with CanDrag, which get this instead of Click. The point is in the pixels of Item.Rect.
+        /// Every Start is followed by one End, also when the page is left or another window takes the mouse; End then has the last point.</summary>
         public virtual void Drag(Item it, Point at, DragStep step) { }
 
         /// <summary>While the page is open, Tick runs this often. 0: never.</summary>
@@ -105,13 +115,13 @@ namespace BetterNotifications
         public virtual void Fake(string scene) { }
 
         protected void OnChanged() { if (Changed != null) Changed(); }
-        protected void Redraw() { if (Host != null) Host.Redraw(this); }
-        protected void CloseIsland() { if (Host != null) Host.CloseIsland(); }
-        protected void OpenSettings(string page) { if (Host != null) Host.OpenSettings(page); }
+        protected void Redraw() { if (host != null) host.Redraw(this); }
+        protected void CloseIsland() { Host.CloseIsland(); }
+        protected void OpenSettings(string page) { Host.OpenSettings(page); }
         /// <summary>Gives the keyboard back to the window that had it.</summary>
-        protected void EndTyping() { if (Host != null) Host.EndTyping(); }
+        protected void EndTyping() { Host.EndTyping(); }
         /// <summary>From any thread: runs it on the UI thread.</summary>
-        protected void Post(Action a) { if (Host != null) Host.Post(a); }
+        protected void Post(Action a) { Host.Post(a); }
 
         /// <summary>For lists: moves the first visible row, within its limits.</summary>
         /// <returns>true if it moved</returns>
@@ -137,6 +147,8 @@ namespace BetterNotifications
         public readonly float K;
         public readonly bool Rtl;
         public readonly List<Item> Items = new List<Item>();
+        /// <summary>The tallest content that fits on this screen, in units. A list can take as many rows as fit into it.</summary>
+        public float MostHeight = 2000;
 
         public PanelLayout(float k, bool rtl) { K = k; Rtl = rtl; }
 

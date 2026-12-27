@@ -16,6 +16,11 @@ namespace BetterNotifications
         int caret, anchor;                  // the selection is between them
         float view;                         // how far a long text is pushed out of sight, in pixels
         int blinkFrom;
+        char high;                          // the first half of an emoji; Windows sends the halves one by one
+        // Measuring and drawing a text with an emoji takes milliseconds, and the caret asks for it twice a second
+        readonly System.Collections.Generic.Dictionary<int, float> widths = new System.Collections.Generic.Dictionary<int, float>();       // of the first letters, by how many
+        string measured; float measuredSize;
+        Bitmap picture; string pictureOf; float pictureSize;
 
         /// <summary>Shown while it is empty.</summary>
         public string Hint = "";
@@ -30,7 +35,8 @@ namespace BetterNotifications
         internal Func<string> Paste;
         internal Action<string> Copy;
         /// <summary>Has the keyboard.</summary>
-        public bool Focused { get; internal set; }
+        public bool Focused { get { return focused; } internal set { focused = value; high = '\0'; if (!value) DropPicture(); } }
+        bool focused;
         /// <summary>Where the caret was drawn last, for the window of an input method (Chinese, Japanese, Korean).</summary>
         internal Rectangle CaretAt;
 
@@ -91,7 +97,14 @@ namespace BetterNotifications
         }
 
         /// <summary>A typed character. Control characters are the keys above.</summary>
-        public void Char(char c) { if (!char.IsControl(c)) Insert(c.ToString()); }
+        public void Char(char c)
+        {
+            char first = high;
+            high = '\0';
+            if (char.IsHighSurrogate(c)) { high = c; return; }
+            if (char.IsLowSurrogate(c)) { if (first != '\0') Insert(new string(new[] { first, c })); return; }
+            if (!char.IsControl(c)) Insert(c.ToString());
+        }
 
         /// <summary>Puts text in place of the selection: typed, pasted, or finished by an input method.</summary>
         public void Insert(string s)
@@ -155,7 +168,14 @@ namespace BetterNotifications
         {
             if (string.IsNullOrEmpty(s)) return "";
             var sb = new System.Text.StringBuilder(s.Length);
-            foreach (char c in s.Replace("\r\n", " ")) { if (c == '\n' || c == '\r' || c == '\t') sb.Append(' '); else if (!char.IsControl(c)) sb.Append(c); }
+            s = s.Replace("\r\n", " ");
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c == '\n' || c == '\r' || c == '\t') sb.Append(' ');
+                else if (char.IsHighSurrogate(c)) { if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) sb.Append(c).Append(s[++i]); }
+                else if (!char.IsLowSurrogate(c) && !char.IsControl(c)) sb.Append(c);       // half an emoji is nothing
+            }
             return sb.ToString();
         }
 
@@ -175,6 +195,18 @@ namespace BetterNotifications
             using (var b = EmojiText.Render(t, f.Size, 400, Color.White, 0, out w)) return b == null ? TextRun.Measure(s, f) : w - 2 + TextRun.Measure(s.Substring(t.Length), f);
         }
 
+        /// <summary>Width of the first letters of the text.</summary>
+        float WidthTo(int letters, Font f)
+        {
+            if (letters <= 0) return 0;
+            if (measured != text || measuredSize != f.Size) { widths.Clear(); measured = text; measuredSize = f.Size; }
+            float w;
+            if (!widths.TryGetValue(letters, out w)) widths[letters] = w = WidthOf(text.Substring(0, letters), f);
+            return w;
+        }
+
+        void DropPicture() { if (picture != null) picture.Dispose(); picture = null; pictureOf = null; }
+
         Rectangle Inner(Rectangle r, float k) { int p = IslandLayout.S(Pad, k); return new Rectangle(r.X + p, r.Y, Math.Max(1, r.Width - 2 * p), r.Height); }
 
         /// <summary>Puts the caret where the mouse is.</summary>
@@ -183,15 +215,14 @@ namespace BetterNotifications
             var box = Inner(r, k);
             bool rtl = RightToLeft;
             float want = rtl ? box.Right + view - x : x - box.X + view;
-            int best = 0; float off = float.MaxValue;
+            // Halving finds the letter in a few steps, also in a long text
+            var starts = new System.Collections.Generic.List<int>(StringInfo.ParseCombiningCharacters(text)) { text.Length };
             using (var f = Face(k))
-                for (int i = 0; ; i = Step(i, true))
-                {
-                    float d = Math.Abs(WidthOf(text.Substring(0, i), f) - want);
-                    if (d < off) { off = d; best = i; } else if (d > off) break;
-                    if (i >= text.Length) break;
-                }
-            Move(best, keep);
+            {
+                int lo = 0, hi = starts.Count - 1;
+                while (hi - lo > 1) { int mid = (lo + hi) / 2; if (WidthTo(starts[mid], f) <= want) lo = mid; else hi = mid; }
+                Move(want - WidthTo(starts[lo], f) <= WidthTo(starts[hi], f) - want ? starts[lo] : starts[hi], keep);
+            }
         }
 
         internal void Draw(IslandCanvas c, Rectangle r, bool lit)
@@ -204,7 +235,7 @@ namespace BetterNotifications
             if (text.Length == 0) { view = 0; c.Label(Hint, box, Size, false, 110); }
             using (var f = Face(c.K))
             {
-                float all = WidthOf(text, f), at = WidthOf(text.Substring(0, caret), f), w = box.Width - 1;
+                float all = WidthTo(text.Length, f), at = WidthTo(caret, f), w = box.Width - 1;
                 if (!Focused) view = 0;
                 else { if (at - view > w) view = at - w; if (at < view) view = at; view = Math.Max(0, Math.Min(view, Math.Max(0, all - w))); }
                 Func<float, float> place = v => rtl ? box.Right + view - v : box.X - view + v;
@@ -213,22 +244,27 @@ namespace BetterNotifications
                 c.G.SetClip(new Rectangle(box.X - 1, box.Y, box.Width + 2, box.Height), CombineMode.Intersect);
                 if (Focused && SelectionLength > 0)
                 {
-                    float a = place(WidthOf(text.Substring(0, SelectionStart), f)), b = place(WidthOf(text.Substring(0, SelectionStart + SelectionLength), f));
+                    float a = place(WidthTo(SelectionStart, f)), b = place(WidthTo(SelectionStart + SelectionLength, f));
                     c.Fill(new RectangleF(Math.Min(a, b), y, Math.Abs(b - a), line), Color.FromArgb(110, c.Accent), 3);
                 }
                 if (text.Length > 0)
                 {
                     string s = rtl ? "\u202B" + text + "\u202C" : text;
                     float x = rtl ? place(all) : place(0);
-                    int iw;
-                    var img = EmojiText.NeedsColor(text) ? EmojiText.Render(s, f.Size, 400, IslandCanvas.White(240), 0, out iw) : null;
-                    if (img != null) using (img) c.G.DrawImageUnscaled(img, (int)Math.Round(x - 2), (int)Math.Round(y - 2));
+                    if (pictureOf != s || pictureSize != f.Size)
+                    {
+                        int iw;
+                        DropPicture();
+                        picture = EmojiText.NeedsColor(text) ? EmojiText.Render(s, f.Size, 400, IslandCanvas.White(240), 0, out iw) : null;
+                        pictureOf = s; pictureSize = f.Size;
+                    }
+                    if (picture != null) c.G.DrawImageUnscaled(picture, (int)Math.Round(x - 2), (int)Math.Round(y - 2));
                     else using (var br = new SolidBrush(IslandCanvas.White(240))) using (var sf = new StringFormat(StringFormat.GenericTypographic)) { sf.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces; c.G.DrawString(s, f, br, x, y, sf); }
                 }
                 c.G.Restore(st);
                 float cx = place(at);
                 CaretAt = new Rectangle((int)cx, (int)y, Math.Max(1, c.S(1.4f)), (int)line);
-                if (!Focused) return;
+                if (!Focused) { DropPicture(); return; }
                 int blink = Math.Max(200, SystemInformation.CaretBlinkTime);        // -1: it does not blink
                 int ms = unchecked(Environment.TickCount - blinkFrom);
                 bool steady = SystemInformation.CaretBlinkTime <= 0;
