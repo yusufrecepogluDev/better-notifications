@@ -15,7 +15,7 @@ namespace BetterNotifications
     {
         static void ClipReview()
         {
-            Step("unread settings", UnreadSettings); Step("damaged settings", DamagedSettings); Step("quiet rereads", QuietRereads); Step("locked window", LockedWindow); Step("long texts", LongTexts); Step("keep off after damage", KeepOffAfterDamage); Step("half damaged", HalfDamaged); Step("earlier list", EarlierList); Step("stored table", StoredTable); Step("clear twice", ClearSlowly); Step("search cost", SearchCost); Step("still stored", StillStored);
+            Step("unread settings", UnreadSettings); Step("damaged settings", DamagedSettings); Step("quiet rereads", QuietRereads); Step("locked window", LockedWindow); Step("long texts", LongTexts); Step("keep off after damage", KeepOffAfterDamage); Step("half damaged", HalfDamaged); Step("lost header", LostHeader); Step("internet note", InternetNote); Step("earlier list", EarlierList); Step("stored table", StoredTable); Step("clear twice", ClearSlowly); Step("search cost", SearchCost); Step("still stored", StillStored);
             Step("drawn texts", DrawnTexts); Step("clear while searching", ClearSearching); Step("thumbs of the gone", ThumbsGone);
         }
 
@@ -201,6 +201,64 @@ namespace BetterNotifications
                         Eq(true, File.Exists(Path.Combine(dir, ClipStore.FileName)), "and nothing stored is erased");
                     }
                 });
+        }
+
+        /// <summary>A header lost with its line: its rows must not land on the app above.</summary>
+        static void LostHeader()
+        {
+            var text = "Theme=dark\r\n\0\0\r\nSeconds=9\r\n[app a]\r\nName=A\r\nOn=1\r\n\0app b]\r\nName=B\r\nOn=0\r\n\r\n[app c]\r\nName=C\r\nOn=0\r\n";
+            WithFolder(dir =>
+            {
+                string ini = Path.Combine(dir, "settings.ini");
+                File.WriteAllText(ini, text);
+                var s = Settings.Load(ini);
+                Eq("dark 9", s.Theme + " " + s.Seconds, "the general settings are read on past a lost line");
+                Eq("a c", string.Join(" ", s.Apps.Keys.OrderBy(k => k)), "the apps with a header");
+                Eq("A True", s.Apps["a"].Name + " " + s.Apps["a"].On, "nothing of the lost one landed on the one above");
+                Eq("C False", s.Apps["c"].Name + " " + s.Apps["c"].On, "read on from the next header");
+            });
+        }
+
+        /// <summary>The internet switched off by damage is remembered and said, until the switch is touched.</summary>
+        static void InternetNote()
+        {
+            WithFolder(dir =>
+            {
+                string ini = Path.Combine(dir, "settings.ini");
+                File.WriteAllText(ini, "Theme=dark\r\n\0\0\0");
+                var s = Settings.Load(ini);
+                Eq("False True", s.Internet + " " + s.InternetDamaged, "line lost: off, and why is kept");
+                s.Save(ini);
+                Eq("False True", Settings.Load(ini).Internet + " " + Settings.Load(ini).InternetDamaged, "also after the next start");
+                Eq(true, Ui.SettingsProcess.Reset(s).InternetDamaged, "a reset leaves the switch, so the reason too");
+                Eq(true, Settings.Parse(s.ForWindow()).InternetDamaged, "the window is told");
+                File.WriteAllText(ini, "\0\0\0");
+                Eq(true, Settings.Load(ini).InternetDamaged, "nothing left to read");
+                File.WriteAllText(ini, "Internet=0\r\n\0\0\0");
+                Eq(false, Settings.Load(ini).InternetDamaged, "the user's own off is not put down to damage");
+                File.WriteAllText(ini, "Internet=0\r\n");
+                Eq(false, Settings.Load(ini).InternetDamaged, "a sound file");
+                Eq(false, new Settings().Serialize().Contains("InternetDamaged"), "written only when so");
+            });
+            foreach (var code in Lang.Available.Select(l => l.Key))
+            {
+                string lang = Lang.Code;
+                Lang.Use(code);
+                Eq(true, Lang.T("general.internet.damaged") != "general.internet.damaged" && (code == "en" || !Lang.T("general.internet.damaged").StartsWith("The settings file")), "said in " + code);
+                Lang.Use(lang);
+            }
+            OnSta(() =>
+            {
+                Lang.Use("en");
+                var app = new WindowApp { Settings = new Settings { Internet = false, InternetDamaged = true } };
+                var w = new Ui.SettingsWindow(app);
+                w.ShowPage("general");
+                Eq(true, w.Says(Lang.T("general.internet.damaged")), "one line below the switch");
+                var box = w.Box(Lang.T("general.internet")); box.ApplyTemplate(); box.IsChecked = true;       // never shown: the switch is not put together yet
+                Eq("True False 1", app.Settings.Internet + " " + app.Settings.InternetDamaged + " " + app.Applied, "touching the switch ends it");
+                w.ShowPage("general");
+                Eq(false, w.Says(Lang.T("general.internet.damaged")), "and the line goes");
+            });
         }
 
         /// <summary>A list left from before the damage is said, can be deleted, or taken up again.</summary>

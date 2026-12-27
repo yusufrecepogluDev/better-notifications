@@ -185,7 +185,7 @@ namespace BetterNotifications
                 s.Island.Song(); s.Lay(); s.Wait(1.1);
                 Eq(1, s.Web.Count, "the one that stays");
                 var r = s.Web.Asked[0];
-                Eq(LyricsData.GetUrl(Tune()) + "|BetterNotifications|10000|262144|null", r.Url + "|" + r.Agent + "|" + r.TotalMs + "|" + r.MaxBytes + "|" + (r.Body ?? "null"), "the request");
+                Eq(LyricsData.GetUrl(Tune()) + "|BetterNotifications|10000|1048576|null", r.Url + "|" + r.Agent + "|" + r.TotalMs + "|" + r.MaxBytes + "|" + (r.Body ?? "null"), "the request");
                 s.Lay(); s.Wait(2); s.Close(); s.Open(); s.Wait(2);
                 Eq(1, s.Web.Count, "not again while it is on its way");
                 s.Reply("{}", 404);

@@ -157,7 +157,7 @@ namespace BetterNotifications
         int wantTick, recheckLeft;
         string lastKey = "";
 
-        readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, moveTimer = new Timer { Interval = 250 }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 }, hoverTimer = new Timer { Interval = HoverMs }, clockTimer = new Timer(), tickTimer = new Timer();
+        readonly Timer anim = new Timer(), closeTimer = new Timer { Interval = CloseDelayMs }, moveTimer = new Timer { Interval = 250 }, volTimer = new Timer { Interval = 1000 }, recheck = new Timer { Interval = 1200 }, hoverTimer = new Timer { Interval = HoverMs }, tipTimer = new Timer(), clockTimer = new Timer(), tickTimer = new Timer();
         IntPtr hookForeground, hookMoved, hookLocation, hookMouse;
         bool idle;                          // the session is locked or the computer sleeps: nothing is shown, nothing runs
         string guildView = "", lastChannel = "";          // the server whose channels are listed ("": the top of the list); the channel we were last in
@@ -247,6 +247,7 @@ namespace BetterNotifications
             clockTimer.Tick += delegate { ClockTick(); };
             tickTimer.Tick += delegate { if (panel != null && expanded) Ask(panel, "Tick", panel.Tick); };
             hoverTimer.Tick += delegate { hoverTimer.Stop(); HoverOpen(); };
+            tipTimer.Tick += delegate { TipTick(Ticks); };
             closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty && !moving) Collapse(); };
             volTimer.Tick += delegate
             {
@@ -275,7 +276,7 @@ namespace BetterNotifications
             if (disposing)
             {
                 Disable();
-                anim.Dispose(); clockTimer.Dispose(); tickTimer.Dispose(); flashTimer.Dispose(); closeTimer.Dispose(); hoverTimer.Dispose(); moveTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
+                anim.Dispose(); clockTimer.Dispose(); tickTimer.Dispose(); flashTimer.Dispose(); closeTimer.Dispose(); hoverTimer.Dispose(); tipTimer.Dispose(); moveTimer.Dispose(); volTimer.Dispose(); recheck.Dispose();
                 media.Dispose(); Discord.Dispose();
                 hub.Clear();
                 DropVolumes();
@@ -319,7 +320,9 @@ namespace BetterNotifications
                 next.Add(had);
             }
             var gone = pages.FindAll(p => !next.Contains(p));
+            if (pressed != null && pressed.Kind == Kind.Page && !next.SequenceEqual(pages)) pressed = null;      // its number is another page's now
             pages = next;
+            TipOver(-1);       // the places may stand for other pages now
             foreach (var p in gone) DropPage(p);
         }
 
@@ -799,39 +802,123 @@ namespace BetterNotifications
         /// <summary>The pages: the open one as a pill with its name, the others as icons.</summary>
         void DrawPicker(Graphics g, int dx, int dy, float alpha, float now)
         {
-            var row = IslandPicker.Row(layout.PickerTop, k);
             var st = g.Save();
             g.TranslateTransform(dx, dy);
             canvas.G = g;
-            for (int i = 0; i < layout.Picker.Length && i < pages.Count; i++)
+            // How wide a button that is not the open one is
+            int open_ = pages.FindIndex(p => p.Info.Key == pageKey), n = Math.Min(layout.Picker.Length, pages.Count);
+            float cell = layout.Picker[open_ == 0 ? 1 : 0].Width;
+            for (int i = 0; i < n; i++)
             {
-                RectangleF r = layout.Picker[i];
-                bool open = pages[i].Info.Key == pageKey;
-                if (pickerFrom != null && pickerFrom.Length == layout.Picker.Length)
-                {
-                    var o = pickerFrom[i];
-                    r = new RectangleF(o.X + (r.X - o.X) * now, r.Y, o.Width + (r.Width - o.Width) * now, r.Height);
-                }
-                float a = alpha * (layout.PickerScrolls ? IslandPicker.Fade(Rectangle.Round(r), row, k) : 1);
-                if (a <= .02f) continue;
+                RectangleF r = PickerPlace(i, now);
+                if (!IslandPicker.Whole(r, layout.PickerRow)) continue;
+                bool open = i == open_;
                 bool lit = hot != null && hot.Kind == Kind.Page && hot.Index == i;
-                float grown = Math.Max(0, Math.Min(1, (r.Width - IslandPicker.Cell * k) / (24 * k)));       // the pill grows out of the icon
-                if (open) canvas.Fill(r, IslandCanvas.White((int)(36 * a)), 14);
-                else if (lit) canvas.Fill(new RectangleF(r.X + k, r.Y, r.Width - 2 * k, r.Height), IslandCanvas.White((int)(22 * a)), 14);
-                float d = S(IslandPicker.Icon), pad = open ? (IslandPicker.Cell - IslandPicker.Icon) / 2 * k + (12 - (IslandPicker.Cell - IslandPicker.Icon) / 2) * k * grown : (r.Width - d) / 2;
+                float grown = Math.Max(0, Math.Min(1, (r.Width - cell) / (24 * k)));       // the pill grows out of the icon
+                if (open) canvas.Fill(r, IslandCanvas.White((int)(36 * alpha)), 14);
+                else if (lit) canvas.Fill(new RectangleF(r.X + k, r.Y, r.Width - 2 * k, r.Height), IslandCanvas.White((int)(22 * alpha)), 14);
+                float d = S(IslandPicker.Icon), pad = (r.Width - d) / 2;
+                if (open) { pad = (Math.Min(r.Width, cell) - d) / 2; pad += (12 * k - pad) * grown; }
                 float ix = Lang.RightToLeft && open ? r.Right - pad - d : r.X + pad;
-                DrawPageIcon(g, pages[i], new RectangleF(ix, r.Y + (r.Height - d) / 2, d, d), IslandCanvas.White((int)((open ? 245 : lit ? 225 : 150) * a)));
+                DrawPageIcon(g, pages[i], new RectangleF(ix, r.Y + (r.Height - d) / 2, d, d), IslandCanvas.White((int)((open ? 245 : lit ? 225 : 150) * alpha)));
                 if (!open) continue;
-                float nameW = layout.Picker[i].Width - (12 + IslandPicker.Icon + 7 + 13) * k + 2;       // while the pill grows, it uncovers the name
-                int shade = (int)Math.Round(245 * a * (pickerFrom == null ? 1 : now) / 15) * 15;       // few steps, so few lines of text are kept
+                float nameW = layout.Picker[i].Width - IslandPicker.Chrome * k + 2;       // while the pill grows, it uncovers the name
+                if (nameW <= 8 * k) continue;       // left out: the row is full
+                int shade = (int)Math.Round(245 * alpha * (pickerFrom == null ? 1 : now) / 15) * 15;       // few steps, so few lines of text are kept
                 var name = new Rectangle((int)Math.Round(Lang.RightToLeft ? ix - 7 * k - nameW : ix + d + 7 * k), (int)r.Y, (int)Math.Ceiling(nameW), (int)r.Height);
                 var clip = g.Save();
                 g.SetClip(new RectangleF(r.X + 6 * k, r.Y, r.Width - 12 * k, r.Height), CombineMode.Intersect);
                 canvas.Label(Lang.T(pages[i].Info.NameKey), name, NameSize, true, shade);
                 g.Restore(clip);
             }
+            if (layout.PickerScrolls) DrawMarks(g, alpha);
+            int said = tip.Shown;
+            if (said >= 0 && said < n)
+            {
+                string text = Lang.T(pages[said].Info.NameKey);
+                var at = TipPlace(said);
+                canvas.Fill(at, Color.FromArgb((int)(245 * alpha), 62, 62, 68), 7);
+                canvas.Label(text, at, IslandCanvas.Small, false, (int)(240 * alpha), true);
+            }
             g.Restore(st);
         }
+
+        /// <summary>A button of the picker as it is drawn in this frame.</summary>
+        RectangleF PickerPlace(int i, float now)
+        {
+            return pickerFrom != null && pickerFrom.Length == layout.Picker.Length ? IslandPicker.Between(pickerFrom[i], layout.Picker[i], now) : (RectangleF)layout.Picker[i];
+        }
+
+        /// <summary>A small arrow head at each side of a scrolled row that has more pages behind it.</summary>
+        void DrawMarks(Graphics g, float alpha)
+        {
+            var row = layout.PickerRow;
+            using (var pen = new Pen(IslandCanvas.White((int)(150 * alpha)), 1.4f * k))
+            {
+                pen.StartCap = pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                foreach (int way in new[] { -1, 1 })
+                {
+                    if (!Array.Exists(layout.Picker, p => way < 0 ? p.Left < row.Left - 1 : p.Right > row.Right + 1)) continue;
+                    float x = (way < 0 ? row.Left : row.Right) + way * IslandPicker.Mark / 2 * k, y = row.Top + row.Height / 2f, a = 1.75f * k * way, b = 3.5f * k;
+                    g.DrawLines(pen, new[] { new PointF(x - a, y - b), new PointF(x + a, y), new PointF(x - a, y + b) });
+                }
+            }
+        }
+
+        /// <summary>
+        /// The item under a point of the layout. The pages are where they are drawn now, so that a click while the row moves
+        /// or the island changes its height hits the icon that is seen.
+        /// </summary>
+        Item At(Point p)
+        {
+            var it = layout.At(p);
+            // The row stays at the bottom edge while the height glides, see ComposeOpen
+            int slide = expanded && move == IslandMotion.Move.Glide ? bounds.Height - layout.Size.Height : 0;
+            if (layout.Picker == null || pickerFrom == null && slide == 0) return it;
+            if (it != null && it.Kind == Kind.Page) it = null;
+            float now = Ease(pageA);
+            for (int i = 0; i < layout.Picker.Length; i++)
+            {
+                var r = PickerPlace(i, now);
+                r.Y += slide;
+                if (IslandPicker.Whole(r, layout.PickerRow) && p.X >= r.Left && p.X < r.Right && p.Y >= r.Top && p.Y < r.Bottom) return new Item { Kind = Kind.Page, Index = i, Rect = Rectangle.Round(r) };
+            }
+            return it;
+        }
+
+        // ------------------------------------------------------------------ the name of a page under a resting mouse
+
+        readonly PickerTip tip = new PickerTip();
+
+        /// <summary>The mouse is on the button of this page, or on none (-1).</summary>
+        void TipOver(int i)
+        {
+            // The open page needs none while its pill says the name in full
+            if (i >= 0 && i < pages.Count && pages[i].Info.Key == pageKey && layout.Picker[i].Width >= IslandCanvas.TextWidth(Lang.T(pages[i].Info.NameKey), NameSize, true, k) + IslandPicker.Chrome * k - 1) i = -1;
+            bool gone = tip.Over(i, Ticks);
+            ArmTip();
+            if (gone && expanded) Kick();
+        }
+
+        void DismissTip() { bool gone = tip.Dismiss(); ArmTip(); if (gone && expanded) Kick(); }
+
+        /// <summary>The timer runs only while a name is waiting to appear.</summary>
+        void ArmTip()
+        {
+            tipTimer.Stop();
+            double wait = tip.Wait(Ticks);
+            if (wait < 0) return;
+            tipTimer.Interval = Math.Max(1, (int)Math.Ceiling(wait)); tipTimer.Start();
+        }
+
+        void TipTick(double now)
+        {
+            bool came = tip.Due(now);
+            ArmTip();
+            if (came && expanded) Kick();
+        }
+
+        Rectangle TipPlace(int i) { return IslandPicker.Label(layout.Picker[i], IslandCanvas.TextWidth(Lang.T(pages[i].Info.NameKey), IslandCanvas.Small, false, k), layout.Size.Width, k); }
 
         const float NameSize = 12;
 
@@ -1468,6 +1555,7 @@ namespace BetterNotifications
             Discord.ClearJoin();
             ds.Join = JoinResult.None;
             closeTimer.Stop(); volTimer.Stop();
+            TipOver(-1);
             Fade();
             if (flash != null) { flashFrom = flashA; flashStart = motion ? Ticks : Never; }       // closed again before it was gone
             dragging = Kind.Empty; dragItem = null; moving = moved = false; Capture = false;
@@ -1476,6 +1564,7 @@ namespace BetterNotifications
             CloseIcons();
             windows = new List<ShareWindow>();
             hot = pressed = null;
+            turnedAt = 0;
             Cursor = Cursors.Default;
             if (shown) { Retarget(IslandMotion.Move.Close); Kick(); }
         }
@@ -1486,6 +1575,7 @@ namespace BetterNotifications
             if (pageKey == key || !PageOn(key)) return;
             bool open = expanded;
             StopTyping();
+            DismissTip();
             ClosePanel();
             if (open && !expanded) return;       // the page that was left closed the island: nothing may be opened on it
             if (motion && expanded && content != null)
@@ -1493,8 +1583,13 @@ namespace BetterNotifications
                 // The page before fades out as the picture it is now
                 Surface.Drop(ref before);
                 before = content; content = null;
-                pageStart = Ticks;
-                pickerFrom = layout.Picker;
+                // From where the icons are drawn now, also in the middle of a turn
+                if (layout.Picker != null)
+                {
+                    float now = Ease(pageA);
+                    pickerFrom = layout.Picker.Select((r, i) => Rectangle.Round(PickerPlace(i, now))).ToArray();
+                }
+                pageStart = Ticks; pageA = 0;
             }
             Use(key);
             menu = IslandMenu.None; scroll = 0;
@@ -1635,13 +1730,14 @@ namespace BetterNotifications
             Point at;
             if (expanded || moving || !cfg.IslandHover || !Native.VisibleCursor(out at) || !bounds.Contains(at)) return;      // in a game the hidden cursor may be anywhere
             Expand();
-            if (expanded) hoverOpened = Environment.TickCount | 1;
+            if (expanded) hoverOpened = Mark(Environment.TickCount);
         }
 
         protected override void OnMouseLeave(EventArgs e)
         {
             base.OnMouseLeave(e);
             hoverTimer.Stop();
+            TipOver(-1);
             TellMouse(false);
             if (dragging != Kind.Empty || moving) return;
             SetHot(null);
@@ -1701,8 +1797,9 @@ namespace BetterNotifications
             if (dragging == Kind.Panel) { dragAt = ToLayout(e.Location); Ask(panel, "Drag", () => panel.Drag(dragItem, dragAt, DragStep.Move)); return; }
             if (dragging != Kind.Empty) { Drag(e.X); return; }
             if (pressed != null && pressed.DragsOut && (e.Button & MouseButtons.Left) != 0 && Pulled(ToLayout(e.Location))) { PullOut(pressed); return; }
-            var it = layout.At(ToLayout(e.Location));
+            var it = At(ToLayout(e.Location));
             SetHot(it != null && it.Enabled ? it : null);
+            TipOver(it != null && it.Kind == Kind.Page ? it.Index : -1);
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -1715,10 +1812,13 @@ namespace BetterNotifications
             if (spent) return;
             closedByPage = 0;
             hoverTimer.Stop();
+            DismissTip();
             // Right after the mouse alone opened it, a click was meant to open it: it must not press what has just appeared there. It can still become a move.
             bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;
             hoverOpened = 0;
-            var it = expanded && !early ? layout.At(ToLayout(e.Location)) : null;
+            var it = expanded && !early ? At(ToLayout(e.Location)) : null;
+            // The row has moved since the click that turned the page: a double click must not open what came under the mouse
+            if (it != null && it.Kind == Kind.Page && TurnedHere(e.Location)) { spent = true; return; }
             pressedAt = ToLayout(e.Location);
             if (!expanded || it == null)
             {
@@ -1783,10 +1883,31 @@ namespace BetterNotifications
                 return;
             }
             if (!expanded) { if (bounds.Contains(world.Mouse)) Expand(); return; }
-            var it = layout.At(ToLayout(e.Location));
+            var it = At(ToLayout(e.Location));
             var was = pressed;
             pressed = null;
-            if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index && Equals(it.Tag, was.Tag)) Activate(it);
+            // The row may have moved on under a mouse that rests: the place where a page was pressed still counts for it
+            if (was != null && was.Kind == Kind.Page && was.Rect.Contains(ToLayout(e.Location))) it = was;
+            if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index && Equals(it.Tag, was.Tag))
+            {
+                string before = pageKey;
+                var spot = OnScreenAt(e.Location);       // before the island changes under it
+                Activate(it);
+                if (it.Kind == Kind.Page && pageKey != before) { turnedAt = Mark(Environment.TickCount); turnedSpot = spot; }
+            }
+        }
+
+        int turnedAt;           // when a click last turned the page, or 0
+        Point turnedSpot;       // and where, on the screen: the island may change its size under it
+
+        Point OnScreenAt(Point p) { return new Point(bounds.X + p.X, bounds.Y + p.Y); }
+
+        bool TurnedHere(Point p)
+        {
+            if (turnedAt == 0 || unchecked((uint)(Environment.TickCount - turnedAt)) >= IslandPanel.SettleTime.TotalMilliseconds) return false;
+            var at = OnScreenAt(p);
+            var d = SystemInformation.DragSize;
+            return Math.Abs(at.X - turnedSpot.X) <= Math.Max(4, d.Width) && Math.Abs(at.Y - turnedSpot.Y) <= Math.Max(4, d.Height);
         }
 
         bool Pulled(Point p) { var d = SystemInformation.DragSize; return Math.Abs(p.X - pressedAt.X) > Math.Max(4, d.Width) || Math.Abs(p.Y - pressedAt.Y) > Math.Max(4, d.Height); }
@@ -1799,7 +1920,7 @@ namespace BetterNotifications
             var p = panel;
             if (p != null) Ask(p, "DragOut", () => files = p.DragOut(it));
             if (files == null || files.Length == 0) return;
-            SetHot(null);
+            SetHot(null); DismissTip();
             pulling = true;
             try
             {
@@ -1896,8 +2017,10 @@ namespace BetterNotifications
         {
             base.OnMouseWheel(e);
             if (!expanded) return;
-            var it = layout.At(ToLayout(e.Location));
-            if (it != null && it.Kind == Kind.Page) { int by = Notches(ref wheelRow, -e.Delta); if (by != 0) NextPage(Math.Sign(by)); return; }
+            var p = ToLayout(e.Location);
+            var it = At(p);
+            // Also over the marks of a scrolled row
+            if (it != null && it.Kind == Kind.Page || layout.PickerScrolls && p.Y >= layout.PickerTop && p.Y < layout.PickerRow.Bottom) { int by = Notches(ref wheelRow, -e.Delta); if (by != 0) NextPage(Math.Sign(by)); return; }
             if (page == IslandPage.Panel) { int by = Notches(ref wheelPanel, -e.Delta); if (by != 0 && panel != null) TurnWheel(it, by); return; }
             if (it != null && (it.Kind == Kind.VolPc || it.Kind == Kind.VolApp) && it.Enabled)
             {
@@ -2361,6 +2484,15 @@ namespace BetterNotifications
         internal void Key_(Keys k, bool down) { if (down) OnKeyDown(new KeyEventArgs(k)); else OnKeyUp(new KeyEventArgs(k)); }
         internal void Move_(Item it) { OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
         internal void Leave_() { OnMouseLeave(EventArgs.Empty); }
+        /// <summary>Tests and pictures: a mouse move at a point of the layout, what is there, and the passing of time for the label.</summary>
+        internal void MoveAt_(Point p) { OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, p.X + (bounds.Width - layout.Size.Width) / 2, p.Y, 0)); }
+        internal Item At_(Point p) { return At(p); }
+        internal RectangleF PickerDrawn_(int i) { return PickerPlace(i, Ease(pageA)); }
+        internal void Sync_() { SyncPages(true, false); PreviewAgain(); }
+        internal void TipLater_(double ms) { TipTick(Ticks + ms); }
+        internal int TipShown { get { return tip.Shown; } }
+        internal bool TipWaiting { get { return tipTimer.Enabled; } }
+        internal void Hint_(int i) { TipOver(i); TipTick(Ticks + PickerTip.Ms); contentOld = true; }
         /// <summary>Tests: the mouse moves with the button held, this many pixels from where Press_ put it.</summary>
         internal void Pull_(Item it, int by) { OnMouseMove(new MouseEventArgs(MouseButtons.Left, 0, it.Rect.X + 3 + by + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
         internal void Release_(Item it) { OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }

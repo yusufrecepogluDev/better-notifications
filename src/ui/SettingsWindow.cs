@@ -192,6 +192,7 @@ namespace BetterNotifications.Ui
         internal bool Editable { get { return column.IsEnabled; } }
         internal string StoredIn = Settings.Dir;      // the tests look elsewhere
         internal bool Says(string text) { return Under(column).OfType<TextBlock>().Any(t => t.Text == text); }
+        internal CheckBox Box(string title) { return Under(column).OfType<CheckBox>().First(b => AutomationProperties.GetName(b) == title); }
         internal Button Offers(string text) { return Under(column).OfType<Button>().FirstOrDefault(b => text.Equals(b.Content)); }
         static IEnumerable<DependencyObject> Under(DependencyObject o)
         {
@@ -851,7 +852,13 @@ namespace BetterNotifications.Ui
             var themes = new[] { "auto", "light", "dark" };
             Choice("general.theme", Options("general.theme", themes), () => Math.Max(0, Array.IndexOf(themes, S.Theme)), n => { S.Theme = themes[n]; Rebuild(); });
             Group(null);
-            Switch("general.internet", () => S.Internet, v => S.Internet = v);
+            Switch("general.internet", () => S.Internet, v => { S.Internet = v; S.InternetDamaged = false; });
+            if (!S.Internet && S.InternetDamaged)
+            {
+                var why = Soft(Lang.T("general.internet.damaged"), 12);
+                why.Margin = new Thickness(14, 0, 14, 11);
+                group.Children.Add(why);
+            }
             Group(null);
             Switch("general.autostart", () => Settings.Autostart, v => Settings.Autostart = v);
             pauseBox = Switch("general.pause", () => app.Paused, v => { if (v != app.Paused) app.TogglePause(); });
