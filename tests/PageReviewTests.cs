@@ -680,6 +680,7 @@ namespace BetterNotifications
 
         static void PressAfterClose()
         {
+            foreach (int t in new[] { 0, 1, 1000, -2, int.MinValue, int.MaxValue }) Eq(true, IslandForm.Mark(t) != 0 && unchecked((uint)(t - IslandForm.Mark(t))) <= 1, "the moment it closed is never in the future: " + t);
             WithFolder(dir =>
             {
                 string a = Path.Combine(dir, "a.txt");

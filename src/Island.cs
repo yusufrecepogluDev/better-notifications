@@ -185,6 +185,8 @@ namespace BetterNotifications
         bool pulling;                       // one of our rows is being dragged out as a file
         int closedByPage;                   // when a page last closed the island, or 0
         internal int ClosedByPage_ { set { closedByPage = value; } }
+        /// <summary>A moment to remember where 0 means none. Never later than it was: a click in the same tick would lie before it.</summary>
+        internal static int Mark(int tick) { return tick == 0 ? -1 : tick; }
         bool spent;                         // the press under way is the second click of a double click that closed it
         /// <summary>Starts the Windows drag of files; returns when it is over. A copy only: the target may not move them. Tests give their own.</summary>
         internal Action<string[]> StartDrag;
@@ -2072,7 +2074,7 @@ namespace BetterNotifications
         Settings IIslandHost.Settings { get { return cfg; } }
         void IIslandHost.Rebuild(IslandPanel p) { Rebuild(p); }
         void IIslandHost.Redraw(IslandPanel p) { if (!IsDisposed && shown && expanded && p == panel && p.IsOpen && !inPanel && !settling) Draw(); }
-        void IIslandHost.CloseIsland() { closedByPage = Environment.TickCount | 1; if (inPanel) post(Collapse); else Collapse(); }
+        void IIslandHost.CloseIsland() { closedByPage = Mark(Environment.TickCount); if (inPanel) post(Collapse); else Collapse(); }
         void IIslandHost.OpenSettings(string name) { if (inPanel) { post(delegate { ((IIslandHost)this).OpenSettings(name); }); return; } if (OpenSettings != null) OpenSettings(name); Collapse(); }
         void IIslandHost.EndTyping() { StopTyping(); if (!inPanel) Kick(); }
         void IIslandHost.Post(Action a) { post(delegate { if (!IsDisposed) Ask(null, "Post", a); }); }
