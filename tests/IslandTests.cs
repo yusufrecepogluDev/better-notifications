@@ -133,7 +133,7 @@ namespace BetterNotifications
         static void Island()
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
-            Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
+            PanelSteps(); FocusSteps(); Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
         }
 
         // Mostly waiting for a fake Discord with a pipe and a folder of its own, so each can run beside the others: part "link0", "link1"...
@@ -274,16 +274,16 @@ namespace BetterNotifications
             string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), path = Path.Combine(dir, "i.ini");
             try
             {
-                var m = new IslandMemory { Page = IslandPage.Discord };
+                var m = new IslandMemory { Page = "discord" };
                 m.Sounds.AddRange(new[] { "0:1", "55:66" });
                 m.Save(path);
                 var b = IslandMemory.Load(path);
-                Eq("Discord 0:1,55:66", b.Page + " " + string.Join(",", b.Sounds), "open page and favourites are remembered");
-                new IslandMemory { Page = IslandPage.Hub }.Save(path);
-                Eq(IslandPage.Hub, IslandMemory.Load(path).Page, "hub page can be remembered");
+                Eq("discord 0:1,55:66", b.Page + " " + string.Join(",", b.Sounds), "open page and favourites are remembered");
+                File.WriteAllText(path, "Page=Hub");
+                Eq("hub", IslandMemory.Load(path).Page, "the page an older version remembered is still known");
                 File.WriteAllText(path, "Sounds=" + string.Join("|", Enumerable.Range(1, 20).Select(i => "0:" + i)) + "\r\nPage=Nonsense");
                 var many = IslandMemory.Load(path);
-                Eq("8 Media", many.Sounds.Count + " " + many.Page, "no more than eight favourites; a bad page is the media page");
+                Eq("8 media", many.Sounds.Count + " " + many.Page, "no more than eight favourites; a bad page is the media page");
             }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
         }
@@ -311,10 +311,8 @@ namespace BetterNotifications
 
         static IslandView View(IslandPage page, int pages = 3, bool rtl = false, bool media = true, DiscordStatus discord = DiscordStatus.Ready, bool voice = true, IslandMenu menu = IslandMenu.None, int favs = 0, int sounds = 0, int windows = 0, int scroll = 0, bool streaming = false, int channels = 0, bool openApp = false, bool seek = false, bool canSeek = true, int outputs = 0, int hub = 0)
         {
-            bool sm = pages == 3 || (pages == 2 ? (page == IslandPage.Media || page == IslandPage.Discord || page == IslandPage.Hub) : page == IslandPage.Media);
-            bool sd = pages == 3 || (pages == 2 ? (page == IslandPage.Media || page == IslandPage.Discord) : page == IslandPage.Discord);
-            bool sh = pages == 3 || (pages == 2 ? page == IslandPage.Hub : page == IslandPage.Hub);
-            return new IslandView { Page = page, ShowMedia = sm, ShowDiscord = sd, ShowHub = sh, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, OutputCount = outputs, HubCount = hub, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
+            int at = page == IslandPage.Media ? 0 : page == IslandPage.Discord ? 1 : 2;
+            return new IslandView { Page = page, Pages = pages, Current = Math.Min(at, pages - 1), NameWidth = 40, Rtl = rtl, HasMedia = media, CanPrev = true, CanNext = true, CanToggle = true, HasSeek = seek, CanSeek = seek && canSeek, AppVolume = true, Discord = discord, InVoice = voice, ShareOk = true, StopKnown = true, ChannelCount = channels, OutputCount = outputs, HubCount = hub, CanOpenApp = openApp, Menu = menu, FavCount = favs, SoundCount = sounds, WindowCount = windows, Scroll = scroll, Streaming = streaming };
         }
 
         static void IslandPlaces()
@@ -322,11 +320,11 @@ namespace BetterNotifications
             Eq(new Size(46, 13), IslandLayout.RestSize(IslandMode.Notch, false, 1f, false), "notch size at 100 %");
             Eq(new Size(46, 13), IslandLayout.RestSize(IslandMode.Notch, true, 1f, false), "the notch does not grow when something plays");
             Eq(new Size(46, 13), IslandLayout.RestSize(IslandMode.Compact, false, 1f, false), "compact bar is the notch while nothing plays");
-            Eq(new Size(120, 26), IslandLayout.RestSize(IslandMode.Compact, true, 1f, false), "compact bar size at 100 %");
-            Eq(true, IslandLayout.RestSize(IslandMode.Title, true, 1f, false).Width > 120, "the bar with the title is a little larger");
-            Eq(new Size(180, 39), IslandLayout.RestSize(IslandMode.Compact, true, 1.5f, false), "compact bar at 150 %");
-            Eq(true, IslandLayout.RestSize(IslandMode.Compact, true, 1f, true).Width > 120, "hovering grows it a little");
-            Eq(true, IslandLayout.RestSize(IslandMode.Compact, true, 1f, true).Width < 140, "but only a little");
+            Eq(new Size(124, 28), IslandLayout.RestSize(IslandMode.Compact, true, 1f, false), "compact bar size at 100 %");
+            Eq(true, IslandLayout.RestSize(IslandMode.Title, true, 1f, false).Width > 124, "the bar with the title is a little larger");
+            Eq(new Size(186, 42), IslandLayout.RestSize(IslandMode.Compact, true, 1.5f, false), "compact bar at 150 %");
+            Eq(true, IslandLayout.RestSize(IslandMode.Compact, true, 1f, true).Width > 124, "hovering grows it a little");
+            Eq(true, IslandLayout.RestSize(IslandMode.Compact, true, 1f, true).Width < 144, "but only a little");
 
             var rest = IslandLayout.RestSize(IslandMode.Title, true, 1f, false);
             var cover = IslandLayout.RestCover(rest, 1f);
@@ -367,33 +365,25 @@ namespace BetterNotifications
                     kinds.Add(View(IslandPage.Hub, pages, rtl, hub: 12, scroll: 3));
                     kinds.Add(View(IslandPage.Hub, pages, rtl, hub: 12, scroll: 99));
                 }
-            // Also Discord + Hub without Media
-            foreach (var rtl in new[] { false, true })
-            {
-                var dh = View(IslandPage.Hub, 2, rtl, hub: 5); dh.ShowMedia = false; dh.ShowDiscord = true; dh.ShowHub = true;
-                kinds.Add(dh);
-            }
             foreach (float k in new[] { 1f, 1.25f, 2f })
                 foreach (var v in kinds)
                 {
                     var l = IslandLayout.Expanded(v, k);
-                    string what = v.Page + "/" + v.Menu + "/" + v.Discord + " rtl=" + v.Rtl + " pages=" + v.PageCount + " k=" + k;
+                    string what = v.Page + "/" + v.Menu + "/" + v.Discord + " rtl=" + v.Rtl + " pages=" + v.Pages + " k=" + k;
                     var all = new Rectangle(Point.Empty, l.Size);
                     Eq(true, l.Items.All(i => all.Contains(i.Rect)), "everything is inside the island: " + what);
-                    Eq(300 * k, (float)l.Size.Width, "island is 300 wide: " + what);
-                    Eq(true, l.Size.Height <= 200 * k, "island stays small: " + what);
+                    Eq(360 * k, (float)l.Size.Width, "island is 360 wide: " + what);
+                    Eq(true, l.Size.Height <= 300 * k, "island stays small: " + what);
                     bool overlap = false;
                     for (int a = 0; a < l.Items.Count; a++) for (int b = a + 1; b < l.Items.Count; b++) if (l.Items[a].Rect.IntersectsWith(l.Items[b].Rect)) overlap = true;
                     Eq(false, overlap, "nothing lies on something else: " + what);
-                    bool wantSwitch = v.PageCount >= 2;
-                    Eq(wantSwitch && v.ShowMedia, l.Find(Kind.PageMedia) != null, "media switch matches: " + what);
-                    Eq(wantSwitch && v.ShowDiscord, l.Find(Kind.PageDiscord) != null, "discord switch matches: " + what);
-                    Eq(wantSwitch && v.ShowHub, l.Find(Kind.PageHub) != null, "hub switch matches: " + what);
+                    var picks = l.Items.Where(x => x.Kind == Kind.Page).Select(x => x.Index).ToArray();
+                    Eq(v.Pages < 2 ? "" : string.Join(" ", Enumerable.Range(0, v.Pages)), string.Join(" ", picks), "one icon for each page, none for a single page: " + what);
                 }
 
             var m = IslandLayout.Expanded(View(IslandPage.Media), 1f);
-            Eq(300, m.Size.Width, "media page width");
-            Eq(true, m.Size.Height >= 80 && m.Size.Height <= 100, "media page is about 90 high");
+            Eq(360, m.Size.Width, "media page width");
+            Eq(true, m.Size.Height >= 180 && m.Size.Height <= 260, "media page is about 220 high");
             var play = m.Find(Kind.Play);
             Eq(Kind.Play, m.At(new Point(play.Rect.X + 3, play.Rect.Y + 3)).Kind, "a click on the play key lands on it");
             Eq(null, m.At(new Point(2, m.Size.Height - 2)), "no key in the corner");
@@ -405,10 +395,10 @@ namespace BetterNotifications
             Eq(true, noKeys.Find(Kind.VolPc).Enabled, "computer volume is always there");
 
             var rtlMedia = IslandLayout.Expanded(View(IslandPage.Media, rtl: true), 1f);
-            Eq(true, rtlMedia.Find(Kind.Cover).Rect.X > 150, "cover on the right in a right-to-left language");
+            Eq(true, rtlMedia.Find(Kind.Cover).Rect.X > 180, "cover on the right in a right-to-left language");
             Eq(true, rtlMedia.Find(Kind.Prev).Rect.X < rtlMedia.Find(Kind.Play).Rect.X && rtlMedia.Find(Kind.Play).Rect.X < rtlMedia.Find(Kind.Next).Rect.X, "keys keep their order in a right-to-left language");
-            Eq(true, rtlMedia.Find(Kind.Prev).Rect.X < rtlMedia.Find(Kind.Cover).Rect.X, "keys sit under the title, beside the cover");
-            Eq(true, rtlMedia.Find(Kind.PageMedia).Rect.X < 100, "page switch on the left in a right-to-left language");
+            Eq(true, rtlMedia.Find(Kind.Prev).Rect.Y > rtlMedia.Find(Kind.Cover).Rect.Bottom, "keys sit below the cover");
+            Eq("2 1 0", string.Join(" ", rtlMedia.Items.Where(x => x.Kind == Kind.Page).OrderBy(x => x.Rect.X).Select(x => x.Index.ToString())), "the first page is on the right in a right-to-left language");
 
             var d = IslandLayout.Expanded(View(IslandPage.Discord), 1f);
             Eq("Mic Deaf Sounds Share", string.Join(" ", new[] { Kind.Mic, Kind.Deaf, Kind.Sounds, Kind.Share }.OrderBy(x => d.Find(x).Rect.X)), "buttons in a row: mute, deafen, soundboard, share");
@@ -422,8 +412,8 @@ namespace BetterNotifications
             Eq(false, IslandLayout.Expanded(noScope, 1f).Find(Kind.Share).Enabled, "sharing is off while Discord does not tell us about it");
             Eq(true, IslandLayout.Expanded(noScope, 1f).Find(Kind.Sounds).Enabled, "the soundboard does not depend on that");
             var tight = IslandLayout.Expanded(View(IslandPage.Media), 1f);
-            Eq(true, tight.Find(Kind.Play).Rect.Top - tight.Find(Kind.Artist).Rect.Bottom >= 2 && tight.Find(Kind.VolApp).Rect.Top - tight.Find(Kind.Play).Rect.Bottom >= 2, "the keys have room above and below");
-            Eq(150, tight.Find(Kind.Play).Rect.X + tight.Find(Kind.Play).Rect.Width / 2, "and sit in the middle of the island");
+            Eq(true, tight.Find(Kind.Play).Rect.Top - tight.Find(Kind.Cover).Rect.Bottom >= 2 && tight.Find(Kind.VolApp).Rect.Top - tight.Find(Kind.Play).Rect.Bottom >= 2, "the keys have room above and below");
+            Eq(180, tight.Find(Kind.Play).Rect.X + tight.Find(Kind.Play).Rect.Width / 2, "and sit in the middle of the island");
             Eq(true, IslandForm.IsPlainMaximized(true, 0xC00000 | 0x10000000) && !IslandForm.IsPlainMaximized(true, unchecked((int)0x90000000)) && !IslandForm.IsPlainMaximized(false, 0xC00000), "a maximized window with a title bar is not a game; one without is");
             Eq(true, IslandForm.MatterMove(0, new IntPtr(5), new IntPtr(5)) && !IslandForm.MatterMove(0, new IntPtr(5), new IntPtr(6)) && !IslandForm.MatterMove(-4, new IntPtr(5), new IntPtr(5)) && !IslandForm.MatterMove(0, IntPtr.Zero, IntPtr.Zero), "only the move of the window in front counts");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.Setup) != null, "not set up: a button to the settings");
@@ -457,7 +447,7 @@ namespace BetterNotifications
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, discord: DiscordStatus.NoSetup), 1f).Find(Kind.OpenDiscord).Enabled, "and when it is not set up");
             var chans = IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 40, scroll: 9), 1f);
             Eq("9 10 11 12 13", string.Join(" ", chans.Items.Where(i => i.Kind == Kind.ChannelRow).Select(i => i.Index.ToString())), "five channels at a time, scrolled");
-            Eq(true, chans.Size.Width == 300 && chans.Size.Height <= 200, "the list keeps the width of the island");
+            Eq(true, chans.Size.Width == 360 && chans.Size.Height <= 300, "the list keeps the width of the island");
             Eq(Kind.ChannelStar, chans.At(new Point(chans.Find(Kind.ChannelStar).Rect.X + 2, chans.Find(Kind.ChannelStar).Rect.Y + 2)).Kind, "the star is its own button, left of the name");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Discord, menu: IslandMenu.Channels, channels: 0), 1f).Find(Kind.Empty) != null, "nothing to list: a line says so");
 
@@ -466,14 +456,14 @@ namespace BetterNotifications
             Eq(null, IslandLayout.Expanded(View(IslandPage.Media, outputs: 1), 1f).Find(Kind.Outputs), "only one output: button hidden");
             var withOut = IslandLayout.Expanded(View(IslandPage.Media, outputs: 3), 1f);
             var outBtn = withOut.Find(Kind.Outputs);
-            Eq(true, outBtn != null && withOut.Size.Width == 300, "two or more outputs: button shown without widening the page");
-            Eq(150, withOut.Find(Kind.Play).Rect.X + withOut.Find(Kind.Play).Rect.Width / 2, "keys stay centred with the output button");
-            Eq(true, outBtn.Rect.Y == withOut.Find(Kind.Next).Rect.Y && outBtn.Rect.Left > withOut.Find(Kind.Next).Rect.Right, "output button sits at the end of the key row");
+            Eq(true, outBtn != null && withOut.Size.Width == 360, "two or more outputs: button shown without widening the page");
+            Eq(180, withOut.Find(Kind.Play).Rect.X + withOut.Find(Kind.Play).Rect.Width / 2, "keys stay centred with the output button");
+            Eq(true, outBtn.Rect.Y < withOut.Find(Kind.Next).Rect.Bottom && outBtn.Rect.Bottom > withOut.Find(Kind.Next).Rect.Y && outBtn.Rect.Left > withOut.Find(Kind.Next).Rect.Right, "output button sits at the end of the key row");
             Eq(false, outBtn.Rect.IntersectsWith(withOut.Find(Kind.Cover).Rect), "output button does not touch the cover");
             Eq(Kind.Outputs, withOut.At(new Point(outBtn.Rect.X + 4, outBtn.Rect.Y + 4)).Kind, "output button hit test");
             var rtlOut = IslandLayout.Expanded(View(IslandPage.Media, rtl: true, outputs: 3), 1f);
             var rtlBtn = rtlOut.Find(Kind.Outputs);
-            Eq(150, rtlOut.Find(Kind.Play).Rect.X + rtlOut.Find(Kind.Play).Rect.Width / 2, "keys stay centred in right-to-left with the output button");
+            Eq(180, rtlOut.Find(Kind.Play).Rect.X + rtlOut.Find(Kind.Play).Rect.Width / 2, "keys stay centred in right-to-left with the output button");
             Eq(true, rtlBtn.Rect.Right < rtlOut.Find(Kind.Prev).Rect.Left && rtlBtn.Rect.Left < 50, "output button moves to the far end in right-to-left");
             Eq(false, rtlBtn.Rect.IntersectsWith(rtlOut.Find(Kind.Cover).Rect), "output button does not touch the cover in right-to-left");
             Eq(Kind.Outputs, rtlOut.At(new Point(rtlBtn.Rect.X + 4, rtlBtn.Rect.Y + 4)).Kind, "output button hit test in right-to-left");
@@ -496,13 +486,13 @@ namespace BetterNotifications
             var hubHitAt = hubList.At(new Point(hubHitRow.Rect.X + 8, hubHitRow.Rect.Y + 6));
             Eq(true, hubHitAt != null && hubHitAt.Kind == Kind.HubRow && hubHitAt.Index == 3, "hub row hit test returns the scrolled index");
             Eq(null, hubList.At(new Point(hubList.Find(Kind.Line).Rect.X + 4, hubList.Find(Kind.Line).Rect.Y + 4)), "hub header line is not a button");
-            var hubBtn = hubList.Find(Kind.PageHub);
-            Eq(Kind.PageHub, hubList.At(new Point(hubBtn.Rect.X + 4, hubBtn.Rect.Y + 4)).Kind, "hub switch hit test");
+            var hubBtn = hubList.Items.Last(x => x.Kind == Kind.Page);
+            Eq(2, hubList.At(new Point(hubBtn.Rect.X + 4, hubBtn.Rect.Y + 4)).Index, "hub switch hit test");
             var rtlHub = IslandLayout.Expanded(View(IslandPage.Hub, 3, rtl: true, hub: 5), 1f);
-            Eq(Kind.PageHub, rtlHub.At(new Point(rtlHub.Find(Kind.PageHub).Rect.X + 4, rtlHub.Find(Kind.PageHub).Rect.Y + 4)).Kind, "hub switch hit test in right-to-left");
+            Eq(Kind.Page, rtlHub.At(new Point(rtlHub.Items.Last().Rect.X + 4, rtlHub.Items.Last().Rect.Y + 4)).Kind, "hub switch hit test in right-to-left");
             Eq(true, IslandLayout.Expanded(View(IslandPage.Hub, 1, hub: 2), 1f).Size.Height < hubList.Size.Height, "a short hub list is a short island");
             var emptyHub = IslandLayout.Expanded(View(IslandPage.Hub, 1, hub: 0), 1f);
-            Eq(true, emptyHub.Find(Kind.Empty) != null && emptyHub.Find(Kind.HubRow) == null && emptyHub.Find(Kind.PageHub) == null, "hub alone with no rows: empty line, no switch");
+            Eq(true, emptyHub.Find(Kind.Empty) != null && emptyHub.Find(Kind.HubRow) == null && emptyHub.Find(Kind.Page) == null, "hub alone with no rows: empty line, no switch");
             Eq(null, emptyHub.At(new Point(emptyHub.Find(Kind.Empty).Rect.X + 4, emptyHub.Find(Kind.Empty).Rect.Y + 4)), "empty hub line is not a button");
         }
 
@@ -532,10 +522,10 @@ namespace BetterNotifications
             var withSeek = IslandLayout.Expanded(View(IslandPage.Media, seek: true, canSeek: true), 1f);
             var readOnly = IslandLayout.Expanded(View(IslandPage.Media, seek: true, canSeek: false), 1f);
             Eq(null, plain.Find(Kind.Seek), "no seek bar without a length");
-            Eq(true, withSeek.Size.Height > plain.Size.Height && withSeek.Size.Height - plain.Size.Height <= 12, "seek bar grows the media page by at most 12 px");
+            Eq(true, withSeek.Size.Height > plain.Size.Height && withSeek.Size.Height - plain.Size.Height <= 40, "the seek bar and its times grow the media page a little");
             var bar = withSeek.Find(Kind.Seek);
             Eq(true, bar != null && bar.Rect.Height >= 10, "seek bar has a bigger hit area than its thin line");
-            Eq(true, bar.Rect.Top >= withSeek.Find(Kind.Play).Rect.Bottom && bar.Rect.Bottom <= withSeek.Find(Kind.VolApp).Rect.Top, "seek bar sits between the keys and the volume row");
+            Eq(true, bar.Rect.Top >= withSeek.Find(Kind.Cover).Rect.Bottom && bar.Rect.Bottom <= withSeek.Find(Kind.Play).Rect.Top, "seek bar sits between the cover and the keys");
             Eq(false, bar.Rect.IntersectsWith(withSeek.Find(Kind.Cover).Rect), "seek bar does not touch the cover");
             Eq(true, new Rectangle(Point.Empty, withSeek.Size).Contains(bar.Rect), "seek bar sits inside the page");
             Eq(Kind.Seek, withSeek.At(new Point(bar.Rect.X + bar.Rect.Width / 2, bar.Rect.Y + 1)).Kind, "hit test finds the seek bar near its top edge");
@@ -560,7 +550,7 @@ namespace BetterNotifications
             Eq(TimeSpan.Zero, IslandLayout.SeekValue(rtlBar.Rect, rightEdge, trackLen, 1f, true), "right-to-left starts at the right end");
             Eq(TimeSpan.FromSeconds(100), IslandLayout.SeekValue(rtlBar.Rect, mid, trackLen, 1f, true), "right-to-left middle is still half");
             Eq(trackLen, IslandLayout.SeekValue(rtlBar.Rect, leftEdge, trackLen, 1f, true), "right-to-left ends at the left end");
-            Eq(trackLen, IslandLayout.SeekValue(bar.Rect, leftEdge + 67, trackLen, 1f, false) + IslandLayout.SeekValue(rtlBar.Rect, leftEdge + 67, trackLen, 1f, true), "right-to-left mirrors every point along the bar");
+            Eq(trackLen.TotalMilliseconds, Math.Round((IslandLayout.SeekValue(bar.Rect, leftEdge + 67, trackLen, 1f, false) + IslandLayout.SeekValue(rtlBar.Rect, leftEdge + 67, trackLen, 1f, true)).TotalMilliseconds), "right-to-left mirrors every point along the bar");
             Eq(TimeSpan.Zero, IslandLayout.SeekValue(bar.Rect, mid, TimeSpan.Zero, 1f, false), "zero length always maps to zero");
         }
 
@@ -608,7 +598,7 @@ namespace BetterNotifications
                         }
                     }
                     foreach (var menu in new[] { IslandMenu.None, IslandMenu.Sounds, IslandMenu.Edit, IslandMenu.Windows })
-                        using (var b = f.Preview(true, IslandPage.Discord, menu, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 300, "Discord page " + menu + " draws");
+                        using (var b = f.Preview(true, IslandPage.Discord, menu, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 360, "Discord page " + menu + " draws");
                     using (var b = f.Preview(true, IslandPage.Discord, IslandMenu.None, new DiscordState { Status = DiscordStatus.NoSetup }, info, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "not set up draws");
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, null, windows, 1f, 0, 0, false)) Eq(true, b.Height > 0, "nothing playing draws");
                     var seekInfo = new MediaInfo { AppId = "Fake.Player", Title = "Song", Artist = "Band", Playing = true, CanToggle = true, CanSeek = true, Position = TimeSpan.FromSeconds(40), Length = TimeSpan.FromSeconds(120), PositionAt = DateTime.UtcNow, Cover = info.Cover };
@@ -626,35 +616,35 @@ namespace BetterNotifications
                     f.SetOutputs(outs, false);
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false))
                     {
-                        Eq(300, b.Width, "outputs list draws at island width");
+                        Eq(360, b.Width, "outputs list draws at island width");
                         var r0 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 0).Rect;
                         var r1 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 1).Rect;
-                        Eq(true, MaxRed(b, new Rectangle(r0.X + 4, r0.Y + 4, 14, 14)) > 140, "check mark is drawn on the current output");
-                        Eq(true, MaxRed(b, new Rectangle(r1.X + 4, r1.Y + 4, 14, 14)) < 40, "no check mark on other outputs");
+                        Eq(true, MaxRed(b, new Rectangle(r0.X + 8, r0.Y + 7, 14, 14)) > 140, "check mark is drawn on the current output");
+                        Eq(true, MaxRed(b, new Rectangle(r1.X + 8, r1.Y + 7, 14, 14)) < 40, "no check mark on other outputs");
                     }
                     f.SetOutputs(outs, true);
-                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false)) Eq(300, b.Width, "outputs list with failure line draws");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false)) Eq(360, b.Width, "outputs list with failure line draws");
                     f.SetOutputs(new AudioDevice[0], false);
-                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false)) Eq(300, b.Width, "empty outputs list draws");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false)) Eq(360, b.Width, "empty outputs list draws");
                     f.SetOutputs(outs, false);
                     Lang.Use("ar");
                     using (var b = f.Preview(true, IslandPage.Media, IslandMenu.Outputs, ready, info, windows, 1f, .5f, .5f, false))
                     {
-                        Eq(300, b.Width, "outputs list right to left draws");
+                        Eq(360, b.Width, "outputs list right to left draws");
                         var r0 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 0).Rect;
                         var r1 = f.CurrentLayout.Items.First(i => i.Kind == Kind.OutputRow && i.Index == 1).Rect;
-                        Eq(true, MaxRed(b, new Rectangle(r0.Right - 18, r0.Y + 4, 14, 14)) > 140, "check mark sits on the right in right-to-left");
-                        Eq(true, MaxRed(b, new Rectangle(r1.Right - 18, r1.Y + 4, 14, 14)) < 40, "no check mark on other outputs in right-to-left");
+                        Eq(true, MaxRed(b, new Rectangle(r0.Right - 22, r0.Y + 7, 14, 14)) > 140, "check mark sits on the right in right-to-left");
+                        Eq(true, MaxRed(b, new Rectangle(r1.Right - 22, r1.Y + 7, 14, 14)) < 40, "no check mark on other outputs in right-to-left");
                     }
-                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
-                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 300, "right to left draws");
-                    using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 120, "compact bar right to left draws");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 360, "right to left draws");
+                    using (var b = f.Preview(true, IslandPage.Media, IslandMenu.None, ready, seekInfo, windows, 1f, .3f, .9f, false)) Eq(true, b.Width == 360, "right to left draws");
+                    using (var b = f.Preview(false, IslandPage.Media, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(true, b.Width == 124, "compact bar right to left draws");
                     f.SetHub(new[] { new HubRow { Handle = new IntPtr(1), Title = "Discord" }, new HubRow { Handle = new IntPtr(2), Title = new string('H', 160), IsTab = true } });
-                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(300, b.Width, "hub page right to left draws");
+                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(360, b.Width, "hub page right to left draws");
                     Lang.Use("en");
-                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(300, b.Width, "hub page draws");
+                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(360, b.Width, "hub page draws");
                     f.SetHub(new HubRow[0]);
-                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(300, b.Width, "empty hub page draws");
+                    using (var b = f.Preview(true, IslandPage.Hub, IslandMenu.None, ready, info, windows, 1f, 0, 0, false)) Eq(360, b.Width, "empty hub page draws");
 
                     // Drawing again and again must not leave anything behind
                     GC.Collect(); GC.WaitForPendingFinalizers();

@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 
 namespace BetterNotifications
 {
-    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Exit, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs }
+    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Exit, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs, Caps, Bell }
 
     /// <summary>The small pictures on the island, drawn as lines so they stay sharp at any scale and need no font.</summary>
     static class IslandIcons
@@ -122,6 +122,24 @@ namespace BetterNotifications
                         g.FillEllipse(br, box(.16f, .56f, .3f, .24f));
                         g.DrawLine(pen, p(.44f, .66f), p(.44f, .16f));
                         g.DrawLine(pen, p(.44f, .16f), p(.8f, .32f));
+                        break;
+                    case Glyph.Caps:
+                        // an arrow up on a line, as on the key
+                        var up = new[] { p(.5f, .1f), p(.86f, .46f), p(.66f, .46f), p(.66f, .68f), p(.34f, .68f), p(.34f, .46f), p(.14f, .46f) };
+                        if (on) g.FillPolygon(br, up);
+                        g.DrawPolygon(pen, up);
+                        g.DrawLine(pen, p(.34f, .88f), p(.66f, .88f));
+                        break;
+                    case Glyph.Bell:
+                        using (var path = new GraphicsPath())
+                        {
+                            path.AddBezier(p(.14f, .72f), p(.3f, .58f), p(.18f, .14f), p(.5f, .14f));
+                            path.AddBezier(p(.5f, .14f), p(.82f, .14f), p(.7f, .58f), p(.86f, .72f));
+                            path.CloseFigure();
+                            if (on) g.FillPath(br, path);
+                            g.DrawPath(pen, path);
+                        }
+                        g.DrawArc(pen, box(.38f, .7f, .24f, .22f), 10, 160);
                         break;
                     case Glyph.Outputs:
                         // a speaker beside three short lines: pick a sound output

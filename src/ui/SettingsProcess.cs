@@ -36,7 +36,7 @@ namespace BetterNotifications.Ui
             // The answer to Hello comes before Send returns
             if (!Link.Send(app.tray, Note.Hello, app.link.Handle.ToString()) || app.Settings == null) return;
             var wpf = new Application();
-            wpf.DispatcherUnhandledException += (s, e) => { Log.Write("UI error: " + e.Exception); e.Handled = true; };
+            wpf.DispatcherUnhandledException += (s, e) => { Log.Write("UI error: " + Log.Describe(e.Exception)); e.Handled = true; };
             using (var parent = Process.GetProcessById(int.Parse(args[2])))
             {
                 parent.EnableRaisingEvents = true;

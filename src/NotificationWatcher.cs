@@ -98,7 +98,7 @@ namespace BetterNotifications
                 catch (Exception ex)
                 {
                     errors++;
-                    Log.Write("Read error: " + ex.GetType().Name + " " + ex.Message);
+                    Log.Write("Read error: " + ex.GetType().Name + " 0x" + ex.HResult.ToString("X8"));
                     if (errors >= 5) SetState(WatcherState.Error);
                     listener = null;
                     Thread.Sleep(Math.Min(10000, 1000 * errors));

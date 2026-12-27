@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Linq;
 
 namespace BetterNotifications
 {
@@ -83,13 +84,16 @@ namespace BetterNotifications
             var playing = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), PositionAt = DateTime.UtcNow, Cover = Cover() };
             var paused = new MediaInfo { AppId = "Fake.Player", Title = "Midnight Drive", Artist = "The Example Band", Playing = false, CanToggle = true, CanNext = true, CanSeek = true, Position = TimeSpan.FromSeconds(82), Length = TimeSpan.FromSeconds(214), Cover = playing.Cover };
             var longTitle = new MediaInfo { AppId = "Fake.Player", Title = "A very long song title that cannot fit into the small bar at once", Artist = "The Example Band", Playing = true, CanToggle = true, Cover = playing.Cover };
+            var hour = new MediaInfo { AppId = "Fake.Player", Title = "A very long song title that cannot fit into the small bar at once", Artist = "Somebody with quite a long name as well, and friends", Playing = true, CanToggle = true, CanPrev = true, CanNext = true, Position = TimeSpan.FromSeconds(4082), Length = TimeSpan.FromSeconds(7714), PositionAt = DateTime.UtcNow };
             var none = new DiscordState { Status = DiscordStatus.Ready };
             var setup = new DiscordState { Status = DiscordStatus.NoSetup };
 
             var shots = new[]
             {
-                new Shot("notch", IslandMode.Notch, false, IslandPage.Media, IslandMenu.None, null, none, false),
+                new Shot("notch", IslandMode.Notch, false, IslandPage.Media, IslandMenu.None, null, none, false) { Clock = IslandClock.Off },
                 new Shot("notch-playing", IslandMode.Notch, false, IslandPage.Media, IslandMenu.None, playing, none, false),
+                new Shot("clock", IslandMode.Notch, false, IslandPage.Media, IslandMenu.None, null, none, false),
+                new Shot("clock-date", IslandMode.Notch, false, IslandPage.Media, IslandMenu.None, null, none, false) { Clock = IslandClock.Date },
                 new Shot("compact", IslandMode.Compact, false, IslandPage.Media, IslandMenu.None, playing, none, false),
                 new Shot("compact-hover", IslandMode.Compact, false, IslandPage.Media, IslandMenu.None, playing, none, true),
                 new Shot("title", IslandMode.Title, false, IslandPage.Media, IslandMenu.None, playing, none, false),
@@ -112,38 +116,135 @@ namespace BetterNotifications
                 new Shot("soundboard-elsewhere", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Sounds, playing, Said(DiscordNotice.SoundElsewhere), false),
                 new Shot("stream-list", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.Windows, playing, Voice(false, false, false, true), false),
                 new Shot("hub", IslandMode.Compact, true, IslandPage.Hub, IslandMenu.None, playing, none, false),
+                new Shot("media-hour", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, hour, none, false),
+                new Shot("discord-grey", IslandMode.Compact, true, IslandPage.Discord, IslandMenu.None, null, Voice(false, false, false, true), false),
+                new Shot("pages-1", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, playing, none, false) { Pages = 1 },
+                new Shot("pages-15-first", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, playing, none, false) { Pages = 15 },
+                new Shot("pages-15-middle", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, playing, none, false) { Pages = 15, Key = "outputs" },
+                new Shot("pages-15-typing", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, null, none, false) { Pages = 15, Key = "outputs", Typing = true },
             };
+            Action<string, FlashInfo> said = (name, info) => shots = shots.Concat(new[] { new Shot("flash-" + name, IslandMode.Compact, false, IslandPage.Media, IslandMenu.None, null, none, false) { Flash = info } }).ToArray();
+            said("volume", new FlashInfo { Kind = "volume", Glyph = Glyph.Speaker, Text = "40 %", Level = .4f });
+            said("muted", new FlashInfo { Kind = "volume", Glyph = Glyph.Speaker, Off = true, Text = "40 %", Level = .4f });
+            said("caps", new FlashInfo { Kind = "caps", Glyph = Glyph.Caps, On = true, Text = "Caps Lock" });
+            said("reminder", new FlashInfo { Kind = "reminder", Glyph = Glyph.Bell, On = true, Text = "Take the washing out of the machine before the match begins" });
+            var panels = new List<Shot>();
+            foreach (var info in IslandPanels.All)
+                if (info.Make != null)
+                    using (var p = info.Make())
+                        foreach (var sc in p.Scenes) panels.Add(new Shot("page-" + info.Key + (sc.Length > 0 ? "-" + sc : ""), IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, null, none, false) { Key = info.Key, Scene = sc });
             using (var back = Image.FromStream(typeof(IslandShots).Assembly.GetManifestResourceStream("scene.jpg")))
                 foreach (var light in new[] { false, true })
-                    foreach (var s in shots)
+                    foreach (var s in shots.Concat(panels))
                     {
-                        var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = true, IslandHub = true };
-                        using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")))
+                        var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = s.Pages != 1, IslandHub = s.Pages != 1, IslandClock = s.Clock };
+                        using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 47, 0) })
                         {
+                            if (s.Pages == 15) f.Registry = IslandPanels.All.Take(3).Concat(DemoPanel.Pages(12)).ToArray();
                             f.ChannelSource = Channels;
                             f.ShowServer(s.Guild);
                             f.SetOutputs(fakeOutputs, false);
                             f.SetHub(fakeHub);
-                            using (var bmp = f.Preview(s.Open, s.Page, s.Menu, s.State, s.Media, fake, 1.5f, .72f, .5f, s.Hover))
-                            using (var canvas = new Bitmap(520, Math.Max(150, bmp.Height + 40)))
-                            using (var g = Graphics.FromImage(canvas))
-                            {
-                                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                                if (light) using (var br = new LinearGradientBrush(new Rectangle(0, 0, canvas.Width, canvas.Height), Color.FromArgb(236, 240, 245), Color.FromArgb(205, 214, 226), 90f)) g.FillRectangle(br, 0, 0, canvas.Width, canvas.Height);
-                                else g.DrawImage(back, new Rectangle(0, 0, canvas.Width, canvas.Height), new Rectangle(0, 0, back.Width, Math.Min(back.Height, back.Width * canvas.Height / canvas.Width)), GraphicsUnit.Pixel);
-                                g.DrawImage(bmp, (canvas.Width - bmp.Width) / 2, 9);
-                                canvas.Save(Path.Combine(dir, s.Name + (light ? "-light" : "") + ".png"), System.Drawing.Imaging.ImageFormat.Png);
-                            }
+                            var bmp = f.Preview(s.Open, s.Key ?? (s.Page == IslandPage.Media ? "media" : s.Page == IslandPage.Discord ? "discord" : "hub"), s.Scene, s.Menu, s.State, s.Media, fake, Scale, .72f, .5f, s.Hover);
+                            if (s.Typing) { bmp.Dispose(); f.Focus_(f.CurrentLayout.Items.Find(i => i.Field != null).Field); bmp = f.Snapshot(); }
+                            if (s.Flash != null) { bmp.Dispose(); bmp = f.PreviewFlash(s.Flash, 5000); }
+                            using (bmp) Save(bmp, light ? null : back, Path.Combine(dir, s.Name + (light ? "-light" : "") + ".png"));
                         }
                     }
             File.Delete(memory);
         }
 
+        const float Scale = 1.5f;
+
+        /// <summary>The island as it looks on a screen, with its shadow.</summary>
+        internal static void Save(Bitmap bmp, Image back, string path)
+        {
+            using (var canvas = new Bitmap(620, Math.Max(150, bmp.Height + 60)))
+            using (var g = Graphics.FromImage(canvas))
+            {
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                if (back == null) using (var br = new LinearGradientBrush(new Rectangle(0, 0, canvas.Width, canvas.Height), Color.FromArgb(236, 240, 245), Color.FromArgb(205, 214, 226), 90f)) g.FillRectangle(br, 0, 0, canvas.Width, canvas.Height);
+                else g.DrawImage(back, new Rectangle(0, 0, canvas.Width, canvas.Height), new Rectangle(0, 0, back.Width, Math.Min(back.Height, back.Width * canvas.Height / canvas.Width)), GraphicsUnit.Pixel);
+                int x = (canvas.Width - bmp.Width) / 2;
+                Point at;
+                using (var shade = IslandShadow.Picture(bmp.Size, Math.Min(bmp.Height / 2f, 22 * Scale), Scale, out at)) g.DrawImage(shade, new Rectangle(x - at.X, 12 - at.Y, shade.Width, shade.Height));
+                g.DrawImage(bmp, new Rectangle(x, 12, bmp.Width, bmp.Height));
+                canvas.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+            }
+        }
+
         sealed class Shot
         {
-            public string Guild = ""; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
+            public string Guild = "", Scene = "", Key; public int Pages = 3; public bool Typing; public FlashInfo Flash; public IslandClock Clock = IslandClock.Time; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
             public Shot(string name, IslandMode mode, bool open, IslandPage page, IslandMenu menu, MediaInfo media, DiscordState state, bool hover)
             { Name = name; Mode = mode; Open = open; Page = page; Menu = menu; Media = media; State = state; Hover = hover; }
         }
+    }
+
+    /// <summary>A made-up page for the pictures and tests: a text box, a list and a slider. Also the shortest example of a page.</summary>
+    sealed class DemoPanel : IslandPanel
+    {
+        const int Box = 1, Line = 2, Level = 3, Head = 4;
+        readonly Glyph glyph;
+        public readonly List<string> Lines = new List<string>();
+        public readonly IslandTextField Field = new IslandTextField();
+        public readonly List<string> Log = new List<string>();         // what the island asked of it, for tests
+        public float Value = .4f;
+        int first;
+
+        public DemoPanel(Glyph glyph)
+        {
+            this.glyph = glyph;
+            Field.Hint = Lang.T("island.id");
+            Field.Submitted += delegate { if (Field.Text.Length == 0) return; Lines.Add(Field.Text); Field.Text = ""; OnChanged(); };
+        }
+
+        /// <summary>Keys that have a name in every language.</summary>
+        public static PanelInfo[] Pages(int n)
+        {
+            var keys = new[] { "clock", "pages", "game", "outputs", "link", "portal", "secret", "id", "setup", "mode", "hover", "connect" };
+            var glyphs = new[] { Glyph.Check, Glyph.Pencil, Glyph.Star, Glyph.Outputs, Glyph.Share, Glyph.Open, Glyph.Mic, Glyph.Monitor, Glyph.Enter, Glyph.Headphones, Glyph.Speaker, Glyph.Exit };
+            return keys.Take(n).Select((key, i) => new PanelInfo(key, true, () => new DemoPanel(glyphs[i]))).ToArray();
+        }
+
+        public override Glyph Glyph { get { return glyph; } }
+        public override void Start() { Log.Add("start"); }
+        public override void Opened() { Log.Add("open"); }
+        public override void Closed() { Log.Add("close"); }
+        public override void Dispose() { Log.Add("dispose"); }
+        public override void Fake(string scene) { Lines.Clear(); Lines.AddRange(new[] { "Buy milk", "Call the bank", "Water the plants", "Book the dentist", "Pack for the trip", "Return the books" }); }
+
+        public override float Build(PanelLayout l)
+        {
+            l.Text(Head, 0, 0, 0, PanelLayout.Width, 20);
+            l.Field(Box, Field, 0, 28, PanelLayout.Width, 32);
+            int n = Math.Min(3, Lines.Count);
+            first = Math.Max(0, Math.Min(first, Lines.Count - n));        // the list may have become shorter
+            for (int i = 0; i < n; i++) l.Add(Line, first + i, 0, 68 + i * PanelLayout.Row, PanelLayout.Width, PanelLayout.Row);
+            float y = 68 + n * PanelLayout.Row + 6;
+            l.Slider(Level, 0, -IslandLayout.SliderPad, y, PanelLayout.Width + 2 * IslandLayout.SliderPad, 20);
+            return y + 20;
+        }
+
+        public override void Draw(IslandCanvas c, PanelLayout l)
+        {
+            foreach (var it in l.Items)
+                switch (it.Id)
+                {
+                    case Head: c.Label(Lang.T("island." + Key), it.Rect, IslandCanvas.Body, true, 235); break;
+                    case Box: c.Field(it); break;
+                    case Line:
+                        Rectangle text;
+                        c.Row(it);
+                        c.Icon(Glyph.Check, c.Lead(it.Rect, 14, out text), 14, c.Accent);
+                        c.Label(Lines[it.Index], text, 12.5f, false, 230);
+                        break;
+                    case Level: c.Slider(it.Rect, Value, true, c.Lit(it)); break;
+                }
+        }
+
+        public override void Click(Item it) { if (it.Id == Line) { Lines.RemoveAt(it.Index); OnChanged(); } }
+        public override bool Wheel(Item it, int steps) { return Scroll(ref first, Lines.Count, 3, steps); }
+        public override void Drag(Item it, Point at, DragStep step) { Value = it.Rect.Width > 0 ? IslandLayout.SliderValue(it.Rect, at.X, it.Rect.Height / 20f, Lang.RightToLeft) : Value; Redraw(); }
     }
 }
