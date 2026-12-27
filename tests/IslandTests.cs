@@ -134,7 +134,24 @@ namespace BetterNotifications
         {
             Step("frames", IpcFraming); Step("messages", DiscordMessages); Step("sign-in", DiscordSignIn); Step("vault", DiscordVaultFile); Step("island settings", IslandSettings); Step("audio mapping", AudioMapping);
             Step("places", IslandPlaces); Step("seek bar", SeekBar); Step("title scroll", TitleScroll); Step("pictures", IslandPictures); Step("sound outputs", AudioOutputChoice); Step("hub", HubList); Step("cover tracking", CoverTracking); Step("app windows", AppWindows); Step("channel memory", ChannelMemory);
-            Step("fake Discord", DiscordWithFakeApp); Step("channels", DiscordChannelsWithFakeApp); Step("channel states", DiscordChannelStates); Step("Discord buttons", DiscordButtons); Step("Hub app icons", HubOwnApps); Step("join and read races", DiscordJoinAndReadRaces); Step("no token", DiscordWithoutToken); Step("no Discord", DiscordNotThere);
+        }
+
+        // Mostly waiting for a fake Discord with a pipe and a folder of its own, so each can run beside the others: part "link0", "link1"...
+        static readonly KeyValuePair<string, Action>[] Links =
+        {
+            new KeyValuePair<string, Action>("fake Discord", DiscordWithFakeApp),
+            new KeyValuePair<string, Action>("channels", DiscordChannelsWithFakeApp),
+            new KeyValuePair<string, Action>("channel states", DiscordChannelStates),
+            new KeyValuePair<string, Action>("Discord buttons", DiscordButtons),
+            new KeyValuePair<string, Action>("Hub app icons", HubOwnApps),
+            new KeyValuePair<string, Action>("join and read races", DiscordJoinAndReadRaces),
+            new KeyValuePair<string, Action>("no token", DiscordWithoutToken),
+            new KeyValuePair<string, Action>("no Discord", DiscordNotThere),
+        };
+
+        static void IslandLink(int only)
+        {
+            for (int i = 0; i < Links.Length; i++) if (only < 0 || only == i) Step(Links[i].Key, Links[i].Value);
         }
 
         /// <summary>A test that waits for something that never comes must fail, not hang the whole run.</summary>

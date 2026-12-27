@@ -33,7 +33,17 @@ namespace BetterNotifications
 
         static int Main(string[] args)
         {
-            WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); MoreSettings(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); Island();
+            // Parts that share nothing, so build.ps1 can run them side by side, each in a process of its own. No part: everything.
+            // The tests of the ring window use one file in the settings folder, so they stay together.
+            string part = args.Length > 1 ? args[1] : "";
+            if (part == "" || part == "cards") { WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); MoreSettings(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); }
+            if (part == "" || part == "ring") { RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); }
+            if (part == "" || part == "island") Island();
+            int link;
+            if (part == "") IslandLink(-1);
+            else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);
+            if (part == "count") { Console.WriteLine(Links.Length); return 0; }
+            if (passed + failed == 0) { Console.WriteLine("No tests in part " + part); return 2; }
             Console.WriteLine(passed + " passed, " + failed + " failed");
             return failed == 0 ? 0 : 1;
         }
