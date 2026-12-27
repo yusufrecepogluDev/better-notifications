@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -23,7 +24,7 @@ namespace BetterNotifications
         bool Has(string format);
         /// <summary>A DWORD stored in a registered format, or null if it cannot be read. Needs the clipboard open.</summary>
         int? Number(string format);
-        /// <summary>Files, else text, else a picture; null for anything else or anything above the limits. Needs the clipboard open.</summary>
+        /// <summary>Files, else text, else a picture (PNG or BMP); null for anything else or anything above the limits. Needs the clipboard open.</summary>
         ClipData Read(long maxBytes, long maxBitmapBytes);
         /// <summary>Replaces the contents, making the window the owner. Needs the clipboard open.</summary>
         bool Write(ClipData data);
@@ -31,73 +32,162 @@ namespace BetterNotifications
 
     /// <summary>
     /// Feeds a ClipHistory with what gets copied, while On. It starts off, and what was on the clipboard before is not taken.
-    /// Belongs to the thread that made it, which needs a message loop.
+    /// Belongs to the thread that made it, which needs a message loop. All talk with the clipboard happens on a thread of its own,
+    /// so a program that is slow to hand over its data holds up nothing but that thread.
     /// </summary>
-    sealed class ClipWatcher : NativeWindow, IDisposable
+    sealed class ClipWatcher : IDisposable
     {
         public const string Excluded = "ExcludeClipboardContentFromMonitorProcessing", History = "CanIncludeInClipboardHistory", ViewerIgnore = "Clipboard Viewer Ignore";
         internal const int WM_CLIPBOARDUPDATE = 0x031D;
-        const int WM_DONE = 0x8000 + 1;
         static readonly int[] Waits = { 20, 50, 100, 200, 400 };
 
-        [DllImport("user32.dll")]
-        static extern bool PostMessage(IntPtr window, int msg, IntPtr w, IntPtr l);
+        /// <summary>A message-only window that runs what is posted to it, on the thread that opened it.</summary>
+        sealed class Port : NativeWindow
+        {
+            const int WM_RUN = 0x8000 + 1;
 
-        sealed class Slot { public ClipData Data; public DateTime Time; public bool Ready; }
+            [DllImport("user32.dll")]
+            static extern bool PostMessage(IntPtr window, int msg, IntPtr w, IntPtr l);
+
+            readonly Queue<Action> queue = new Queue<Action>();
+            IntPtr window;
+            bool shut;
+            public Action Updated;
+            public IntPtr Window { get { lock (queue) return window; } }
+
+            public void Open()
+            {
+                CreateHandle(new CreateParams { Caption = "Better Notifications clipboard", Parent = new IntPtr(-3) });
+                lock (queue)
+                {
+                    window = Handle;
+                    for (int i = 0; i < queue.Count; i++) PostMessage(window, WM_RUN, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+
+            public void Post(Action a)
+            {
+                lock (queue)
+                {
+                    if (shut) return;
+                    queue.Enqueue(a);
+                    if (window != IntPtr.Zero) PostMessage(window, WM_RUN, IntPtr.Zero, IntPtr.Zero);
+                }
+            }
+
+            /// <summary>Lets go of everything waiting, then takes one last action.</summary>
+            public void Shut(Action last = null)
+            {
+                lock (queue)
+                {
+                    queue.Clear();
+                    if (last != null) Post(last);
+                    shut = true;
+                }
+            }
+
+            protected override void WndProc(ref Message m)
+            {
+                if (m.Msg == WM_CLIPBOARDUPDATE && Updated != null) Guard(Updated);
+                else if (m.Msg == WM_RUN)
+                {
+                    Action a = null;
+                    lock (queue) if (queue.Count > 0) a = queue.Dequeue();
+                    if (a != null) Guard(a);
+                }
+                else base.WndProc(ref m);
+            }
+        }
+
+        /// <summary>From one switching on to the switching off.</summary>
+        sealed class Session
+        {
+            public readonly Port Ui = new Port(), Clip = new Port();
+            public Thread Thread;
+            public volatile bool Over;
+            public bool ReadWaiting;       // clipboard thread only, like Reading
+            public int Reading;
+        }
 
         readonly ClipHistory history;
         readonly IClipboard clip;
         readonly Action<int, Action> later;
-        readonly Action<Action, Action> work;
-        readonly Queue<Slot> waiting = new Queue<Slot>();      // keeps the order while a picture is still being converted
-        readonly Queue<Action> done = new Queue<Action>();
-        int reading, writing;       // a newer attempt makes the older ones give up
+        Session session;
+        volatile int writing;       // a newer Put makes the older ones give up
 
-        /// <param name="later">runs an action after so many milliseconds, on this thread</param>
-        /// <param name="work">runs the first action off this thread, then the second one on it</param>
-        public ClipWatcher(ClipHistory history, IClipboard clip = null, Action<int, Action> later = null, Action<Action, Action> work = null)
+        /// <param name="later">runs an action after so many milliseconds, on the clipboard thread</param>
+        public ClipWatcher(ClipHistory history, IClipboard clip = null, Action<int, Action> later = null)
         {
             this.history = history;
             this.clip = clip ?? new WinClipboard();
             this.later = later ?? Later;
-            this.work = work ?? Work;
         }
 
         public bool On
         {
-            get { return Handle != IntPtr.Zero; }
+            get { return session != null; }
             set
             {
                 if (value == On) return;
-                if (value)
-                {
-                    CreateHandle(new CreateParams { Caption = "Better Notifications clipboard", Parent = new IntPtr(-3) });    // message-only window
-                    if (!clip.Listen(Handle)) { Log.Write("The clipboard could not be watched"); DestroyHandle(); }
-                }
-                else
-                {
-                    reading++; writing++;
-                    waiting.Clear();
-                    lock (done) done.Clear();
-                    clip.Unlisten(Handle);
-                    DestroyHandle();
-                }
+                if (value) Start();
+                else Stop();
             }
         }
 
         public void Dispose() { On = false; }
 
-        protected override void WndProc(ref Message m)
+        internal Thread ClipThread { get { return session == null ? null : session.Thread; } }
+        internal IntPtr Window { get { return session == null ? IntPtr.Zero : session.Clip.Window; } }
+        internal void OnClipThread(Action a) { if (session != null) session.Clip.Post(a); }
+        /// <summary>For the tests: an action that comes back once everything posted before it has run.</summary>
+        internal void Echo(Action back) { var s = session; s.Clip.Post(() => s.Ui.Post(back)); }
+
+        void Start()
         {
-            if (m.Msg == WM_CLIPBOARDUPDATE) Guard(() => ReadClipboard(++reading, 0));
-            else if (m.Msg == WM_DONE)
+            var s = new Session();
+            s.Ui.Open();
+            s.Clip.Updated = () =>
             {
-                // All of them: a job from before a switch off and on again may have left one without a message of its own
-                Action[] next;
-                lock (done) { next = done.ToArray(); done.Clear(); }
-                foreach (var a in next) Guard(a);
-            }
-            else base.WndProc(ref m);
+                // Several in a row, say while a picture was being converted, need one reading: of what is there now
+                if (s.ReadWaiting) return;
+                s.ReadWaiting = true;
+                s.Clip.Post(() => { s.ReadWaiting = false; ReadClipboard(s, ++s.Reading, 0); });
+            };
+            s.Thread = new Thread(() =>
+            {
+                try
+                {
+                    s.Clip.Open();
+                    if (clip.Listen(s.Clip.Window)) Application.Run();
+                    else
+                    {
+                        Log.Write("The clipboard could not be watched");
+                        s.Ui.Post(() => { if (session == s) Stop(); });
+                    }
+                }
+                catch (Exception ex) { Log.Write("The clipboard thread ended: " + ex.GetType().Name); }
+            });
+            s.Thread.IsBackground = true;
+            s.Thread.SetApartmentState(ApartmentState.STA);
+            session = s;
+            s.Thread.Start();
+        }
+
+        /// <summary>Does not wait for the clipboard thread: it may be in the middle of a slow read.</summary>
+        void Stop()
+        {
+            var s = session;
+            session = null;
+            s.Over = true;
+            writing++;
+            s.Ui.Shut();
+            s.Ui.DestroyHandle();
+            s.Clip.Shut(() =>
+            {
+                clip.Unlisten(s.Clip.Window);
+                s.Clip.DestroyHandle();
+                Application.ExitThread();
+            });
         }
 
         static void Guard(Action a)
@@ -106,55 +196,57 @@ namespace BetterNotifications
             catch (Exception ex) { Log.Write("Clipboard: " + ex.GetType().Name); }      // the type only: a message could quote what was copied
         }
 
-        void ReadClipboard(int attempt, int tried)
+        // Clipboard thread from here
+        void ReadClipboard(Session s, int attempt, int tried)
         {
-            if (attempt != reading || !On || clip.Owner == Handle) return;      // our own: something was put back
-            if (!clip.TryOpen(Handle))
+            if (attempt != s.Reading || s.Over || clip.Owner == s.Clip.Window) return;      // our own: something was put back
+            if (!clip.TryOpen(s.Clip.Window))
             {
-                if (tried < Waits.Length) later(Waits[tried], () => Guard(() => ReadClipboard(attempt, tried + 1)));
+                if (tried < Waits.Length) later(Waits[tried], () => Guard(() => ReadClipboard(s, attempt, tried + 1)));
                 return;
             }
             ClipData data = null;
+            long max = history.MaxItemBytes, maxBitmap = max * 5;      // 40 MB: a 4K screen fits
             try
             {
                 // Marked as secret: not even looked at. The clipboard is open, so it cannot change between these questions and the reading.
                 if (!clip.Has(Excluded) && !clip.Has(ViewerIgnore) && !(clip.Has(History) && (clip.Number(History) ?? 0) == 0))
-                    data = clip.Read(history.MaxItemBytes, history.MaxItemBytes * 8);       // a bitmap is several times the size of its PNG
+                    data = clip.Read(max, maxBitmap);
             }
             finally { clip.Close(); }
-            if (data != null) Take(data);
-        }
-
-        void Take(ClipData data)
-        {
-            var slot = new Slot { Data = data, Time = DateTime.UtcNow, Ready = data.Dib == null };
-            waiting.Enqueue(slot);
-            if (slot.Ready) { Flush(); return; }
-            byte[] png = null;
-            work(() => { try { png = DibImage.ToPng(data.Dib); } catch (Exception ex) { Log.Write("A copied picture could not be read: " + ex.GetType().Name); } },
-                () => { slot.Data = png == null ? null : ClipData.OfPicture(png); slot.Ready = true; Flush(); });
-        }
-
-        void Flush()
-        {
-            while (waiting.Count > 0 && waiting.Peek().Ready)
+            if (data == null || s.Over) return;
+            var time = DateTime.UtcNow;
+            if (data.Kind == ClipKind.Picture)
             {
-                var s = waiting.Dequeue();
-                if (s.Data != null) history.Add(s.Data, s.Time);
+                // One at a time, here, and with the clipboard closed again
+                if (data.Bmp != null)
+                {
+                    bool big = data.Bmp.Length > 8 << 20;
+                    data = ClipData.OfPicture(DibImage.ToPng(data.Bmp));
+                    if (big) GC.Collect();      // tens of megabytes that would otherwise stay with an app that is mostly idle
+                }
+                if (!DibImage.IsPng(data.Png, maxBitmap)) return;
             }
+            s.Ui.Post(() => { if (!s.Over) history.Add(data, time); });
         }
 
         /// <summary>Puts an entry back on the clipboard, waiting a little if another program has it. Works only while On.</summary>
         /// <param name="result">called once, on this thread; never if a newer Put or switching off came first</param>
-        public void Put(ClipItem item, Action<bool> result = null) { Write(item.Data, ++writing, 0, result ?? (ok => { })); }
-
-        void Write(ClipData data, int attempt, int tried, Action<bool> result)
+        public void Put(ClipItem item, Action<bool> result = null)
         {
-            if (attempt != writing) return;
-            if (!On) { result(false); return; }
-            if (!clip.TryOpen(Handle))
+            var s = session;
+            int attempt = ++writing;
+            if (s == null) { if (result != null) result(false); return; }
+            var data = item.Data;
+            s.Clip.Post(() => Write(s, data, attempt, 0, ok => s.Ui.Post(() => { if (attempt == writing && result != null) result(ok); })));
+        }
+
+        void Write(Session s, ClipData data, int attempt, int tried, Action<bool> result)
+        {
+            if (attempt != writing || s.Over) return;
+            if (!clip.TryOpen(s.Clip.Window))
             {
-                if (tried < Waits.Length) later(Waits[tried], () => Guard(() => Write(data, attempt, tried + 1, result)));
+                if (tried < Waits.Length) later(Waits[tried], () => Guard(() => Write(s, data, attempt, tried + 1, result)));
                 else result(false);
                 return;
             }
@@ -162,44 +254,44 @@ namespace BetterNotifications
             try { ok = clip.Write(data); }
             catch (Exception ex) { Log.Write("The clipboard could not be written: " + ex.GetType().Name); }
             finally { clip.Close(); }
-            reading++;      // a read still waiting for its turn would only find what was just put there
+            if (ok) s.Reading++;      // a read still waiting for its turn would only find what was just put there
             result(ok);
         }
 
-        static void Later(int ms, Action a)
+        /// <summary>Once, after so many milliseconds, on the calling thread.</summary>
+        internal static void Later(int ms, Action a)
         {
             var t = new System.Windows.Forms.Timer { Interval = ms };
             t.Tick += (s, e) => { t.Dispose(); a(); };
             t.Start();
-        }
-
-        void Work(Action background, Action then)
-        {
-            IntPtr window = Handle;
-            ThreadPool.QueueUserWorkItem(_ =>
-            {
-                background();
-                lock (done) done.Enqueue(then);
-                PostMessage(window, WM_DONE, IntPtr.Zero, IntPtr.Zero);
-            });
         }
     }
 
     /// <summary>Between the clipboard's bitmaps and PNG. No Windows clipboard calls in here.</summary>
     static class DibImage
     {
-        /// <summary>A CF_DIB is a BMP file without its first 14 bytes.</summary>
-        public static byte[] ToPng(byte[] dib)
+        /// <summary>A CF_DIB is a BMP file without its first 14 bytes: room for them is made before, so the pixels are copied once.</summary>
+        public static void FillBmpHeader(byte[] file)
         {
-            int header = BitConverter.ToInt32(dib, 0), bits = BitConverter.ToInt16(dib, 14), compression = BitConverter.ToInt32(dib, 16), colours = BitConverter.ToInt32(dib, 32);
+            int header = BitConverter.ToInt32(file, 14), bits = BitConverter.ToInt16(file, 28), compression = BitConverter.ToInt32(file, 30), colours = BitConverter.ToInt32(file, 46);
             if (colours == 0 && bits <= 8) colours = 1 << bits;
             int pixels = header + colours * 4 + (header == 40 && compression == 3 ? 12 : 0);      // 3: BI_BITFIELDS, the three masks follow the header
-            var file = new byte[14 + dib.Length];
             file[0] = (byte)'B'; file[1] = (byte)'M';
             BitConverter.GetBytes(file.Length).CopyTo(file, 2);
             BitConverter.GetBytes(14 + pixels).CopyTo(file, 10);
+        }
+
+        public static byte[] Bmp(byte[] dib)
+        {
+            var file = new byte[14 + dib.Length];
             dib.CopyTo(file, 14);
-            using (var source = new MemoryStream(file))
+            FillBmpHeader(file);
+            return file;
+        }
+
+        public static byte[] ToPng(byte[] bmp)
+        {
+            using (var source = new MemoryStream(bmp))
             using (var image = Image.FromStream(source))
             using (var target = new MemoryStream())
             {
@@ -208,6 +300,23 @@ namespace BetterNotifications
             }
         }
 
+        static bool Small(long w, long h, long max) { return w > 0 && h > 0 && w <= max / 4 && h <= max / 4 / w; }
+
+        /// <summary>From the first 40 bytes of a CF_DIB: would the picture, at 32 bits, stay within max? Asked before it is copied.</summary>
+        public static bool DibFits(byte[] header, long max)
+        {
+            return header != null && header.Length >= 40 && BitConverter.ToInt32(header, 0) >= 40 && Small(BitConverter.ToInt32(header, 4), Math.Abs((long)BitConverter.ToInt32(header, 8)), max);
+        }
+
+        static readonly byte[] PngStart = { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10, 0, 0, 0, 13, (byte)'I', (byte)'H', (byte)'D', (byte)'R' };
+
+        /// <summary>The signature, the header chunk and a size within max, from the first 24 bytes or more.</summary>
+        public static bool IsPng(byte[] b, long max)
+        {
+            if (b == null || b.Length < 24) return false;
+            for (int i = 0; i < PngStart.Length; i++) if (b[i] != PngStart[i]) return false;
+            return Small((uint)(b[16] << 24 | b[17] << 16 | b[18] << 8 | b[19]), (uint)(b[20] << 24 | b[21] << 16 | b[22] << 8 | b[23]), max);
+        }
         /// <summary>32 bits, bottom up: what every program that pastes pictures understands.</summary>
         public static byte[] FromPng(byte[] png)
         {
@@ -274,7 +383,7 @@ namespace BetterNotifications
         }
 
         /// <summary>null if there is none or it is bigger than max; "take" cuts off what is read.</summary>
-        static byte[] Bytes(uint format, long max, int take = int.MaxValue)
+        static byte[] Bytes(uint format, long max, int take = int.MaxValue, int room = 0)
         {
             if (!IsClipboardFormatAvailable(format)) return null;
             IntPtr h = GetClipboardData(format);
@@ -285,13 +394,14 @@ namespace BetterNotifications
             if (p == IntPtr.Zero) return null;
             try
             {
-                var b = new byte[Math.Min((int)size, take)];
-                Marshal.Copy(p, b, 0, b.Length);
+                var b = new byte[room + Math.Min((int)size, take)];
+                Marshal.Copy(p, b, room, b.Length - room);
                 return b;
             }
             finally { GlobalUnlock(h); }
         }
 
+        /// <summary>The size is asked from the first bytes, before the whole is copied.</summary>
         public ClipData Read(long maxBytes, long maxBitmapBytes)
         {
             if (IsClipboardFormatAvailable(CF_HDROP))
@@ -319,36 +429,50 @@ namespace BetterNotifications
                 return ClipData.OfText(end < 0 ? s : s.Substring(0, end));
             }
             // A PNG keeps transparency, which the bitmap loses
-            var png = Bytes(RegisterClipboardFormat("PNG"), maxBytes);
-            if (png != null && png.Length > 24 && png[0] == 0x89 && png[1] == 'P') return ClipData.OfPicture(png);
-            var dib = Bytes(CF_DIB, maxBitmapBytes);
-            return dib == null || dib.Length < 40 ? null : new ClipData { Kind = ClipKind.Picture, Dib = dib };
+            uint format = RegisterClipboardFormat("PNG");
+            if (DibImage.IsPng(Bytes(format, maxBytes, 24), maxBitmapBytes))
+            {
+                var png = Bytes(format, maxBytes);
+                if (png != null) return ClipData.OfPicture(png);
+            }
+            if (!DibImage.DibFits(Bytes(CF_DIB, long.MaxValue, 40), maxBitmapBytes)) return null;
+            var bmp = Bytes(CF_DIB, maxBitmapBytes + (1 << 16), int.MaxValue, 14);      // the header and masks come on top of the pixels
+            if (bmp == null) return null;
+            DibImage.FillBmpHeader(bmp);
+            return new ClipData { Kind = ClipKind.Picture, Bmp = bmp };
         }
 
         public bool Write(ClipData data)
         {
-            // Made before the clipboard is emptied, so a failure leaves it as it was
-            byte[] dib = data.Kind == ClipKind.Picture ? DibImage.FromPng(data.Png) : null;
-            if (!EmptyClipboard()) return false;
-            if (data.Kind == ClipKind.Text) return Set(CF_UNICODETEXT, Encoding.Unicode.GetBytes(data.Text + "\0"));
-            if (data.Kind == ClipKind.Files) return Set(CF_HDROP, DibImage.DropList(data.Files));
-            Set(RegisterClipboardFormat("PNG"), data.Png);
-            return Set(CF_DIB, dib);
+            var formats = new List<KeyValuePair<uint, byte[]>>();
+            if (data.Kind == ClipKind.Text) formats.Add(new KeyValuePair<uint, byte[]>(CF_UNICODETEXT, Encoding.Unicode.GetBytes(data.Text + "\0")));
+            else if (data.Kind == ClipKind.Files) formats.Add(new KeyValuePair<uint, byte[]>(CF_HDROP, DibImage.DropList(data.Files)));
+            else
+            {
+                formats.Add(new KeyValuePair<uint, byte[]>(RegisterClipboardFormat("PNG"), data.Png));
+                formats.Add(new KeyValuePair<uint, byte[]>(CF_DIB, DibImage.FromPng(data.Png)));
+            }
+            // All the memory is made ready before the clipboard is emptied, so that running short leaves it as it was
+            var handles = formats.Select(f => Global(f.Value)).ToArray();
+            bool ok = handles.All(h => h != IntPtr.Zero) && EmptyClipboard();
+            for (int i = 0; i < handles.Length; i++)
+            {
+                if (ok && SetClipboardData(formats[i].Key, handles[i]) != IntPtr.Zero) continue;      // Windows owns the memory now
+                ok = false;
+                if (handles[i] != IntPtr.Zero) GlobalFree(handles[i]);
+            }
+            return ok;
         }
 
-        static bool Set(uint format, byte[] bytes)
+        static IntPtr Global(byte[] bytes)
         {
             IntPtr h = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)(uint)bytes.Length);
-            if (h == IntPtr.Zero) return false;
+            if (h == IntPtr.Zero) return h;
             IntPtr p = GlobalLock(h);
-            if (p != IntPtr.Zero)
-            {
-                Marshal.Copy(bytes, 0, p, bytes.Length);
-                GlobalUnlock(h);
-                if (SetClipboardData(format, h) != IntPtr.Zero) return true;      // Windows owns the memory now
-            }
-            GlobalFree(h);
-            return false;
+            if (p == IntPtr.Zero) { GlobalFree(h); return IntPtr.Zero; }
+            Marshal.Copy(bytes, 0, p, bytes.Length);
+            GlobalUnlock(h);
+            return h;
         }
     }
 }

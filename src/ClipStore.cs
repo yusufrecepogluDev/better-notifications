@@ -2,131 +2,310 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 
 namespace BetterNotifications
 {
-    /// <summary>A file that is written off the caller's thread a moment after the last change, whole or not at all.</summary>
-    sealed class LazyFile : IDisposable
+    /// <summary>
+    /// Runs a writing job off the caller's thread a moment after it is given. A job that fails is kept and tried again, at growing
+    /// intervals, for as long as this lives, and once more on Dispose. A newer job takes the place of a waiting one.
+    /// </summary>
+    sealed class Saver : IDisposable
     {
-        public readonly string FilePath;
+        internal const int FirstWait = 250, MaxWait = 30000;
+
         readonly int delay;
         readonly Action<string> log;
+        readonly string name;
         readonly object gate = new object(), writing = new object();
         readonly Timer timer;
-        Func<byte[]> pending;
+        Action pending;
+        int wait;                       // 0 unless the last try failed
         bool disposed;
-        int failures;
+        public bool Failed { get; private set; }
 
-        public LazyFile(string path, int delay, Action<string> log)
+        public Saver(string name, int delay, Action<string> log)
         {
-            FilePath = path; this.delay = delay; this.log = log ?? Log.Write;
+            this.name = name; this.delay = delay; this.log = log ?? Log.Write;
             timer = new Timer(_ => Flush());
         }
 
-        /// <param name="content">makes the bytes, on another thread; null means there should be no file</param>
-        public void Put(Func<byte[]> content, bool now = false)
+        public void Put(Action job, bool now = false)
         {
             lock (gate)
             {
                 if (disposed) return;
-                pending = content;
-                failures = 0;
+                pending = job;
                 timer.Change(now ? 0 : delay, Timeout.Infinite);
             }
         }
 
-        /// <summary>Writes what is waiting, or returns once a write under way is done.</summary>
-        public void Flush()
+        /// <summary>Does what is waiting, or returns once a job under way is done.</summary>
+        /// <returns>false if the last job did not get through</returns>
+        public bool Flush()
         {
             lock (writing)
             {
-                Func<byte[]> make;
-                lock (gate) { make = pending; pending = null; }
-                if (make == null) return;
-                try
-                {
-                    var bytes = make();
-                    string tmp = FilePath + ".tmp";
-                    if (bytes == null) { File.Delete(tmp); File.Delete(FilePath); return; }      // no error when they are not there
-                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
-                    File.WriteAllBytes(tmp, bytes);
-                    if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null); else File.Move(tmp, FilePath);
-                }
-                catch (DirectoryNotFoundException) { }      // deleting from a folder that was never made
+                Action job;
+                lock (gate) { job = pending; pending = null; }
+                if (job == null) return !Failed;
+                try { job(); Failed = false; wait = 0; }
                 catch (Exception ex)
                 {
-                    log(Path.GetFileName(FilePath) + " could not be saved: " + ex.GetType().Name);
-                    // Something else (a virus scanner, say) may hold the file for a moment: what was cleared must not stay there
+                    Failed = true;
+                    if (wait == 0) log(name + " could not be saved: " + ex.GetType().Name);      // once, not at every try
                     lock (gate)
-                        if (pending == null && !disposed && ++failures < 4) { pending = make; timer.Change(Math.Max(delay, 250), Timeout.Infinite); }
+                        if (!disposed)
+                        {
+                            wait = wait == 0 ? FirstWait : Math.Min(wait * 2, MaxWait);
+                            if (pending == null) pending = job;
+                            timer.Change(wait, Timeout.Infinite);
+                        }
                 }
+                return !Failed;
             }
         }
 
-        public void Dispose()
+        /// <summary>Drops what is waiting, after any job under way.</summary>
+        public void Cancel()
         {
-            lock (gate) { if (disposed) return; disposed = true; timer.Dispose(); }
-            Flush();
+            lock (writing)
+                lock (gate)
+                {
+                    if (disposed) return;
+                    disposed = true; pending = null; timer.Dispose();
+                }
+        }
+
+        public void Dispose() { Flush(); Cancel(); }
+
+        /// <summary>Writes a file whole or not at all.</summary>
+        public static void WriteWhole(string path, byte[] bytes)
+        {
+            string tmp = path + ".tmp";
+            Directory.CreateDirectory(Path.GetDirectoryName(path));
+            File.WriteAllBytes(tmp, bytes);
+            if (File.Exists(path)) File.Replace(tmp, path, null); else File.Move(tmp, path);
+        }
+
+        /// <summary>Several steps that must not stop each other; the first failure is thrown at the end.</summary>
+        public sealed class Steps
+        {
+            Exception first;
+            public bool Try(Action step)
+            {
+                try { step(); return true; }
+                catch (Exception ex) { if (first == null) first = ex; return false; }
+            }
+            public void Done() { if (first != null) ExceptionDispatchInfo.Capture(first).Throw(); }
         }
     }
 
     /// <summary>
-    /// Keeps a ClipHistory on disk, encrypted for this Windows account. Only made when the person asks for that; without it the history
-    /// is in memory only. Dispose writes what is still waiting.
+    /// Keeps a ClipHistory on disk, encrypted for this Windows account: a small index, and each picture in a file of its own.
+    /// Only made when the person asks for that; without it the history is in memory only. Used on the history's thread.
+    /// What was removed does not come back: when the index cannot be rewritten, a marker file lists what the next start may load.
     /// </summary>
     sealed class ClipStore : IDisposable
     {
-        public const string FileName = "clipboard.dat";
-        const int Version = 1;
+        public const string FileName = "clipboard.dat", MarkerName = "clipboard.keep";
+        const string Pinned = "pinned";      // a line of the marker: whatever is pinned may stay too
+        const int Version = 2;
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BetterNotifications Clipboard 1");
+        static readonly Dictionary<string, Saver> erasing = new Dictionary<string, Saver>(StringComparer.OrdinalIgnoreCase);
 
         readonly ClipHistory history;
-        readonly LazyFile file;
+        readonly string folder;
+        readonly Saver saver;
+        readonly Action<string> log;
+        readonly Action<int, Action> later;
+        bool loaded, closed, cleared, clearedUnread, forgotten, noted;
+        int wait = 500;
 
-        sealed class Entry { public ClipData Data; public DateTime Time; public bool Pinned; }
+        sealed class Entry { public ClipData Data; public DateTime Time; public bool Pinned; public Guid Id; }
 
-        /// <summary>Loads what the folder holds into the history, then follows its changes.</summary>
-        public ClipStore(ClipHistory history, string folder, int delay = 1000, Action<string> log = null)
+        /// <summary>Loads what the folder holds into the history, then follows its changes. A file that cannot be read now is tried again later.</summary>
+        /// <param name="later">runs an action after so many milliseconds, on this thread</param>
+        public ClipStore(ClipHistory history, string folder, int delay = 1000, Action<string> log = null, Action<int, Action> later = null)
         {
             this.history = history;
-            log = log ?? Log.Write;
-            file = new LazyFile(Path.Combine(folder, FileName), delay, log);
-            bool hadSome = history.Items.Count > 0;
+            this.folder = Path.GetFullPath(folder);
+            this.log = log ?? Log.Write;
+            this.later = later ?? ClipWatcher.Later;
+            saver = new Saver(FileName, delay, this.log);
+            // A deletion still being tried would take the new files with it; its marker, or this, says what it was about
+            Saver old;
+            lock (erasing) { if (erasing.TryGetValue(this.folder, out old)) erasing.Remove(this.folder); }
+            if (old != null) { old.Cancel(); forgotten = old.Failed; }
+            history.Changed += Save;
+            history.Cleared += OnCleared;
+            Load(false);
+        }
+
+        string In(string name) { return Path.Combine(folder, name); }
+        static string PictureName(Guid id) { return "clip-" + id.ToString("N") + ".pic"; }
+
+        /// <returns>the lines of the marker, or null if there is none</returns>
+        HashSet<string> Marker()
+        {
+            if (forgotten) return new HashSet<string>();
+            return File.Exists(In(MarkerName)) ? new HashSet<string>(File.ReadAllLines(In(MarkerName))) : null;
+        }
+
+        void Load(bool last)
+        {
+            if (loaded || closed) return;
+            var found = new List<Entry>();
             try
             {
-                if (File.Exists(file.FilePath))
-                    foreach (var e in Decode(File.ReadAllBytes(file.FilePath))) history.Restore(e.Data, e.Time, e.Pinned);
+                var keep = Marker();
+                if (File.Exists(In(FileName)))
+                {
+                    var sealedBytes = File.ReadAllBytes(In(FileName));
+                    try { found = Decode(sealedBytes); }
+                    catch (Exception ex)
+                    {
+                        // Not ours to destroy: moved out of the way as it is. If even that fails, this is tried again.
+                        log("Clipboard history could not be understood and was set aside: " + ex.GetType().Name);
+                        File.Delete(In(FileName + ".bad"));
+                        File.Move(In(FileName), In(FileName + ".bad"));
+                    }
+                }
+                if (keep != null) found.RemoveAll(e => !keep.Contains(e.Id.ToString("N")) && !(e.Pinned && keep.Contains(Pinned)));
+                if (clearedUnread) found.RemoveAll(e => !e.Pinned);
+                foreach (var e in found.Where(e => e.Data.Kind == ClipKind.Picture))
+                {
+                    string path = In(PictureName(e.Id));
+                    if (!File.Exists(path)) continue;
+                    var bytes = File.ReadAllBytes(path);      // held by another program: the whole load waits, so that it is not swept away
+                    try { e.Data.Png = ProtectedData.Unprotect(bytes, Entropy, DataProtectionScope.CurrentUser); }
+                    catch (CryptographicException ex) { log("A stored picture is damaged: " + ex.GetType().Name); }
+                }
             }
-            catch (Exception ex) { log("Clipboard history could not be read: " + ex.GetType().Name); }
-            history.Changed += Save;
-            if (hadSome) Save(false);
+            catch (Exception ex)
+            {
+                if (!noted) log("Clipboard history could not be read: " + ex.GetType().Name);
+                noted = true;
+                if (!last) later(wait, () => Load(false));
+                wait = Math.Min(wait * 2, Saver.MaxWait);
+                return;
+            }
+            loaded = true;
+            foreach (var e in found) history.Restore(e.Data, e.Time, e.Pinned, e.Id);      // a picture without its file is left out here
+            history.Restored();      // which saves: that also sweeps away files nothing refers to
+        }
+
+        void OnCleared()
+        {
+            cleared = true;
+            if (loaded) return;
+            // The old file cannot be read yet, so it is noted that only its pinned entries are to stay
+            clearedUnread = true;
+            var lines = history.Items.Select(i => i.Id.ToString("N")).Concat(new[] { Pinned }).ToArray();
+            string marker = In(MarkerName);
+            saver.Put(() =>
+            {
+                if (File.Exists(marker) && new FileInfo(marker).Length == 0) return;      // nothing at all may stay already
+                Directory.CreateDirectory(Path.GetDirectoryName(marker));
+                File.WriteAllLines(marker, lines);
+            }, true);
         }
 
         void Save(bool now)
         {
-            var copy = history.Items.Select(i => new Entry { Data = i.Data, Time = i.Time, Pinned = i.Pinned }).ToList();
-            file.Put(() => copy.Count == 0 ? null : Encode(copy), now);
+            if (!loaded) return;      // never over what has not been read
+            var copy = history.Items.Select(i => new Entry { Data = i.Data, Time = i.Time, Pinned = i.Pinned, Id = i.Id }).ToList();
+            bool dropBad = cleared;
+            saver.Put(() => Sync(copy, dropBad), now);
         }
 
-        public void Flush() { file.Flush(); }
-
-        /// <summary>Stops keeping it and removes the file; the history stays in memory.</summary>
-        public void Forget()
+        void Sync(List<Entry> entries, bool dropBad)
         {
+            if (entries.Count == 0 && !Directory.Exists(folder)) return;
+            var steps = new Saver.Steps();
+            var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var e in entries.Where(e => e.Data.Kind == ClipKind.Picture))
+            {
+                string path = In(PictureName(e.Id));
+                wanted.Add(path);
+                if (!File.Exists(path)) steps.Try(() => Saver.WriteWhole(path, ProtectedData.Protect(e.Data.Png, Entropy, DataProtectionScope.CurrentUser)));
+            }
+            // What was removed goes first, whether or not the index can be written
+            steps.Try(() => { foreach (var f in Directory.GetFiles(folder, "clip-*.pic*").Where(f => !wanted.Contains(f))) steps.Try(() => File.Delete(f)); });
+            if (dropBad) steps.Try(() => File.Delete(In(FileName + ".bad")));
+            bool written = steps.Try(() =>
+            {
+                if (entries.Count > 0) Saver.WriteWhole(In(FileName), Encode(entries));
+                else { File.Delete(In(FileName + ".tmp")); File.Delete(In(FileName)); }
+            });
+            if (written) steps.Try(() => File.Delete(In(MarkerName)));
+            else steps.Try(() => File.WriteAllLines(In(MarkerName), entries.Select(e => e.Id.ToString("N")).ToArray()));
+            steps.Done();
+        }
+
+        /// <returns>false if something is not on disk yet; it is being tried again</returns>
+        public bool Flush() { return saver.Flush(); }
+
+        /// <summary>Stops keeping it and removes the files; the history stays in memory. See Delete for the result.</summary>
+        public bool Forget()
+        {
+            Detach();
+            saver.Cancel();
+            return Delete(folder, log);
+        }
+
+        void Detach()
+        {
+            closed = true;
             history.Changed -= Save;
-            file.Put(() => null);
-            file.Dispose();
+            history.Cleared -= OnCleared;
         }
 
-        public void Dispose() { history.Changed -= Save; file.Dispose(); }
-
-        /// <summary>For when storing is off but an old file may still be there.</summary>
-        public static void Delete(string folder)
+        /// <summary>Writes what is still waiting.</summary>
+        public void Dispose()
         {
-            using (var f = new LazyFile(Path.Combine(folder, FileName), 0, null)) f.Put(() => null);
+            if (closed) return;
+            Load(true);
+            Detach();
+            saver.Dispose();
+        }
+
+        /// <summary>
+        /// Removes everything stored in the folder. Also for a start with storing off: an earlier removal may not have got through.
+        /// If a file is held by another program, this keeps trying while the app runs, and a marker stops it from ever being loaded.
+        /// </summary>
+        /// <returns>true if it is all gone now; else see Gone, or call again</returns>
+        public static bool Delete(string folder, Action<string> log = null)
+        {
+            folder = Path.GetFullPath(folder);
+            Saver s;
+            lock (erasing) { if (!erasing.TryGetValue(folder, out s)) erasing[folder] = s = new Saver(FileName, 0, log); }
+            s.Put(() => Erase(folder), true);
+            return s.Flush();
+        }
+
+        static List<string> Stored(string folder)
+        {
+            if (!Directory.Exists(folder)) return new List<string>();
+            return Directory.GetFiles(folder, "clip-*.pic*").Concat(new[] { FileName, FileName + ".tmp", FileName + ".bad" }.Select(n => Path.Combine(folder, n)).Where(File.Exists)).ToList();
+        }
+
+        public static bool Gone(string folder) { return Stored(folder).Count == 0; }
+
+        static void Erase(string folder)
+        {
+            if (!Directory.Exists(folder)) return;
+            string marker = Path.Combine(folder, MarkerName);
+            var files = Stored(folder);
+            var steps = new Saver.Steps();
+            if (files.Count > 0) steps.Try(() => File.WriteAllBytes(marker, new byte[0]));      // empty: nothing may be loaded
+            bool all = true;
+            foreach (var f in files) all &= steps.Try(() => File.Delete(f));
+            if (all) steps.Try(() => File.Delete(marker));
+            steps.Done();
         }
 
         static byte[] Encode(List<Entry> entries)
@@ -138,17 +317,14 @@ namespace BetterNotifications
                 w.Write(entries.Count);
                 foreach (var e in entries)
                 {
-                    w.Write((byte)e.Data.Kind); w.Write(e.Pinned); w.Write(e.Time.Ticks);
-                    if (e.Data.Kind == ClipKind.Text) Write(w, Encoding.UTF8.GetBytes(e.Data.Text));
-                    else if (e.Data.Kind == ClipKind.Picture) Write(w, e.Data.Png);
-                    else { w.Write(e.Data.Files.Length); foreach (var f in e.Data.Files) w.Write(f); }
+                    w.Write((byte)e.Data.Kind); w.Write(e.Pinned); w.Write(e.Time.Ticks); w.Write(e.Id.ToByteArray());
+                    if (e.Data.Kind == ClipKind.Text) { var b = Encoding.UTF8.GetBytes(e.Data.Text); w.Write(b.Length); w.Write(b); }
+                    else if (e.Data.Kind == ClipKind.Files) { w.Write(e.Data.Files.Length); foreach (var f in e.Data.Files) w.Write(f); }
                 }
                 w.Flush();
                 return ProtectedData.Protect(m.ToArray(), Entropy, DataProtectionScope.CurrentUser);
             }
         }
-
-        static void Write(BinaryWriter w, byte[] b) { w.Write(b.Length); w.Write(b); }
 
         static List<Entry> Decode(byte[] sealedBytes)
         {
@@ -159,16 +335,15 @@ namespace BetterNotifications
                 if (r.ReadInt32() != Version) throw new InvalidDataException();
                 for (int n = r.ReadInt32(); n > 0; n--)
                 {
-                    var e = new Entry { Data = new ClipData { Kind = (ClipKind)r.ReadByte() }, Pinned = r.ReadBoolean(), Time = new DateTime(r.ReadInt64(), DateTimeKind.Utc) };
+                    var e = new Entry { Data = new ClipData { Kind = (ClipKind)r.ReadByte() }, Pinned = r.ReadBoolean(), Time = new DateTime(r.ReadInt64(), DateTimeKind.Utc), Id = new Guid(r.ReadBytes(16)) };
                     if (e.Data.Kind == ClipKind.Text) e.Data.Text = Encoding.UTF8.GetString(r.ReadBytes(r.ReadInt32()));
-                    else if (e.Data.Kind == ClipKind.Picture) e.Data.Png = r.ReadBytes(r.ReadInt32());
                     else if (e.Data.Kind == ClipKind.Files)
                     {
                         var files = new List<string>();
                         for (int k = r.ReadInt32(); k > 0; k--) files.Add(r.ReadString());
                         e.Data.Files = files.ToArray();
                     }
-                    else throw new InvalidDataException();
+                    else if (e.Data.Kind != ClipKind.Picture) throw new InvalidDataException();
                     list.Add(e);
                 }
             }

@@ -7,12 +7,12 @@ namespace BetterNotifications
 {
     enum ClipKind { Text, Picture, Files }
 
-    /// <summary>What was copied. A picture is a PNG, except on the way in from the clipboard, where it may still be a bare bitmap (Dib).</summary>
+    /// <summary>What was copied. A picture is a PNG, except on the way in from the clipboard, where it may still be a bitmap (a BMP file).</summary>
     sealed class ClipData
     {
         public ClipKind Kind;
         public string Text;
-        public byte[] Png, Dib;
+        public byte[] Png, Bmp;
         public string[] Files;
 
         public static ClipData OfText(string text) { return new ClipData { Kind = ClipKind.Text, Text = text }; }
@@ -26,6 +26,7 @@ namespace BetterNotifications
         public readonly ClipData Data;
         public bool Pinned { get; internal set; }
         public DateTime Time { get; internal set; }      // UTC, when it was last copied
+        internal Guid Id = Guid.NewGuid();              // what a stored picture's file is named after
         public readonly long Bytes;
         /// <summary>Picture size in pixels, else 0.</summary>
         public readonly int Width, Height;
@@ -96,6 +97,8 @@ namespace BetterNotifications
 
         /// <summary>After any change. The argument is true when the person removed something, which should reach the disk at once.</summary>
         public event Action<bool> Changed;
+        /// <summary>On Clear, before Changed.</summary>
+        public event Action Cleared;
 
         public ClipHistory(int maxCount = 50, long maxBytes = 24 << 20, long maxItemBytes = 8 << 20)
         {
@@ -137,12 +140,17 @@ namespace BetterNotifications
         }
 
         /// <summary>Puts back what was stored, newest first, behind anything copied since the start.</summary>
-        internal void Restore(ClipData data, DateTime time, bool pinned)
+        internal void Restore(ClipData data, DateTime time, bool pinned, Guid id)
         {
-            if (!Fits(data) || items.Any(i => Same(i.Data, data))) return;
-            items.Add(new ClipItem(data, time) { Pinned = pinned });
+            if (!Fits(data)) return;
+            var same = items.FirstOrDefault(i => Same(i.Data, data));
+            if (same != null) { same.Pinned |= pinned; return; }      // copied again before the old one could be read
+            items.Add(new ClipItem(data, time) { Pinned = pinned, Id = id });
             Trim();
         }
+
+        /// <summary>After a run of Restore.</summary>
+        internal void Restored() { Raise(false); }
 
         void Trim()
         {
@@ -167,7 +175,12 @@ namespace BetterNotifications
         public void Delete(ClipItem item) { if (items.Remove(item)) Raise(true); }
 
         /// <summary>Removes all but the pinned entries.</summary>
-        public void Clear() { items.RemoveAll(i => !i.Pinned); Raise(true); }
+        public void Clear()
+        {
+            items.RemoveAll(i => !i.Pinned);
+            var h = Cleared; if (h != null) h();
+            Raise(true);
+        }
 
         /// <summary>Entries whose text or file paths contain the words, ignoring case and accents. An empty search gives everything; pictures have no text.</summary>
         public List<ClipItem> Find(string query)

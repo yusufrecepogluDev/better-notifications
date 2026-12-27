@@ -24,23 +24,61 @@ namespace BetterNotifications
         public const string FileName = "shelf.json";
 
         readonly List<ShelfItem> items = new List<ShelfItem>();
-        readonly LazyFile file;
+        readonly Saver file;
+        readonly string path;
+        readonly Action<string> log;
+        readonly Action<int, Action> later;
+        bool loaded, closed, noted;
+        int wait = 500;
         public event Action Changed;
 
-        public FileShelf(string folder = null, int delay = 1000, Action<string> log = null)
+        public FileShelf(string folder = null, int delay = 1000, Action<string> log = null, Action<int, Action> later = null)
         {
             if (folder == null) return;
-            log = log ?? Log.Write;
-            file = new LazyFile(System.IO.Path.Combine(folder, FileName), delay, log);
+            this.log = log ?? Log.Write;
+            this.later = later ?? ClipWatcher.Later;
+            path = System.IO.Path.Combine(folder, FileName);
+            file = new Saver(FileName, delay, this.log);
+            Load(false);
+        }
+
+        /// <summary>A file that cannot be read now is tried again later, and nothing is written over it until then.</summary>
+        void Load(bool last)
+        {
+            if (loaded || closed || file == null) return;
+            var found = new List<string>();
             try
             {
-                if (!File.Exists(file.FilePath)) return;
-                var root = Json.Parse(File.ReadAllText(file.FilePath, Encoding.UTF8)) as Dictionary<string, object>;
-                object paths = null;
-                if (root == null || !root.TryGetValue("paths", out paths) || !(paths is object[])) throw new InvalidDataException();
-                foreach (var p in (object[])paths) Insert(p as string);
+                if (File.Exists(path))
+                {
+                    var text = File.ReadAllText(path, Encoding.UTF8);
+                    var root = Json.Parse(text) as Dictionary<string, object>;
+                    object paths = null;
+                    if (root != null && root.TryGetValue("paths", out paths) && paths is object[]) found.AddRange(((object[])paths).OfType<string>());
+                    else
+                    {
+                        log("The file shelf could not be understood and was set aside");
+                        File.Delete(path + ".bad");
+                        File.Move(path, path + ".bad");
+                    }
+                }
             }
-            catch (Exception ex) { log("The file shelf could not be read: " + ex.GetType().Name); }
+            catch (Exception ex)
+            {
+                if (!noted) log("The file shelf could not be read: " + ex.GetType().Name);
+                noted = true;
+                if (!last) later(wait, () => Load(false));
+                wait = Math.Min(wait * 2, Saver.MaxWait);
+                return;
+            }
+            loaded = true;
+            // The stored ones come first; if it gets too full, what was just dropped is the last to go
+            var added = items.ToList();
+            items.Clear();
+            foreach (var p in found) if (items.Count + added.Count < Limit) Insert(p);
+            foreach (var i in added) if (IndexOf(i.Path) < 0) items.Add(i);
+            if (added.Count > 0) Save(false);
+            else if (found.Count > 0 && Changed != null) Changed();
         }
 
         public IList<ShelfItem> Items { get { return items.AsReadOnly(); } }
@@ -116,19 +154,37 @@ namespace BetterNotifications
 
         public void Remove(ShelfItem item) { if (items.Remove(item)) Save(true); }
 
-        public void Clear() { items.Clear(); Save(true); }
+        public void Clear()
+        {
+            items.Clear();
+            loaded = true;      // whatever the file holds is to go
+            Save(true);
+        }
 
         void Save(bool now)
         {
-            if (file != null)
+            if (file != null && loaded)
             {
                 var paths = items.Select(i => i.Path).ToArray();
-                file.Put(() => paths.Length == 0 ? null : Encoding.UTF8.GetBytes(Json.Write(new Dictionary<string, object> { { "paths", paths } })), now);
+                string to = path;
+                file.Put(() =>
+                {
+                    if (paths.Length > 0) Saver.WriteWhole(to, Encoding.UTF8.GetBytes(Json.Write(new Dictionary<string, object> { { "paths", paths } })));
+                    else if (File.Exists(to)) File.Delete(to);
+                }, now);
             }
             if (Changed != null) Changed();
         }
 
-        public void Flush() { if (file != null) file.Flush(); }
-        public void Dispose() { if (file != null) file.Dispose(); }
+        /// <returns>false if something is not on disk yet</returns>
+        public bool Flush() { return file == null || file.Flush(); }
+
+        public void Dispose()
+        {
+            if (file == null || closed) return;
+            Load(true);
+            closed = true;
+            file.Dispose();
+        }
     }
 }

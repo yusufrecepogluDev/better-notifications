@@ -36,6 +36,13 @@ namespace BetterNotifications
             // Parts that share nothing, so build.ps1 can run them side by side, each in a process of its own. No part: everything.
             // The tests of the ring window use one file in the settings folder, so they stay together.
             string part = args.Length > 1 ? args[1] : "";
+            Log.Folder = Path.Combine(Path.GetTempPath(), "bn-test-log-" + Guid.NewGuid().ToString("N"));      // never the real log
+            try { return Run(args, part); }
+            finally { try { Directory.Delete(Log.Folder, true); } catch (Exception) { } }
+        }
+
+        static int Run(string[] args, string part)
+        {
             if (part == "" || part == "cards") { WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); MoreSettings(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); }
             if (part == "" || part == "ring") { RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); }
             if (part == "" || part == "island") Island();
