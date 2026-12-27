@@ -430,6 +430,10 @@ namespace BetterNotifications
             int before = handles(), windows = GetGuiResources(me.Handle, 1);
             run(200);
             int grown = handles() - before;
+            // Windows may close some a moment later, on its own threads; what is leaked never goes away
+            int atOnce = grown;
+            for (int i = 0; i < 50 && grown >= 50; i++) { System.Threading.Thread.Sleep(100); grown = handles() - before; }
+            if (atOnce >= 50) Console.WriteLine("Handles after 200 starts and stops: " + atOnce + " more at once, " + grown + " later");
             Eq(true, grown < 50, "200 starts and stops leak no handles (grew by " + grown + ")");
             Eq(true, GetGuiResources(me.Handle, 1) - windows < 5, "and no windows");
             w.Start(); w.Start();
