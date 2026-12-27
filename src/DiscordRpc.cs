@@ -687,23 +687,38 @@ namespace BetterNotifications
             }
         }
 
+        readonly SemaphoreSlim renewing = new SemaphoreSlim(1);
+
         async Task<bool> Renew(DiscordVault v, int gen, CancellationToken ct)
         {
             if (!Net.Enabled) return false;       // the old token stays, and is used for as long as Discord takes it
-            string id = clientId, used = v.Refresh;
-            string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(id, used, v.SecretOf(id)), ct).ConfigureAwait(false);
-            bool got = text != null && DiscordAuth.ReadTokens(text, v, DateTime.UtcNow);
-            // Discord may have made the old refresh token void: the new one is stored whatever has happened here since,
-            // unless the sign-in it replaces is gone (signed out) or another one
-            if (got)
-                lock (DiscordVault.Gate)
+            await renewing.WaitAsync().ConfigureAwait(false);      // one at a time: a refresh token is good once
+            try
+            {
+                if (gen != generation) return false;
+                string id = clientId, used = v.Refresh;
+                var now = DiscordVault.Load(vaultPath);
+                if (now.ClientId == id && now.Refresh != used && now.Access.Length > 0)
                 {
-                    var s = DiscordVault.Load(vaultPath);
-                    if (s.ClientId == id && s.Refresh == used) { s.Access = v.Access; s.Refresh = v.Refresh; s.Expires = v.Expires; s.Save(vaultPath); }
+                    // an earlier connection renewed in the meantime
+                    v.Access = now.Access; v.Refresh = now.Refresh; v.Expires = now.Expires;
+                    return true;
                 }
-            if (gen != generation) return false;
-            if (!got && Net.Enabled) v.Access = "";
-            return got;
+                string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(id, used, v.SecretOf(id)), ct).ConfigureAwait(false);
+                bool got = text != null && DiscordAuth.ReadTokens(text, v, DateTime.UtcNow);
+                // Discord may have made the old refresh token void: the new one is stored whatever has happened here since,
+                // unless the sign-in it replaces is gone (signed out) or another one
+                if (got)
+                    lock (DiscordVault.Gate)
+                    {
+                        var s = DiscordVault.Load(vaultPath);
+                        if (s.ClientId == id && s.Refresh == used) { s.Access = v.Access; s.Refresh = v.Refresh; s.Expires = v.Expires; s.Save(vaultPath); }
+                    }
+                if (gen != generation) return false;
+                if (!got && Net.Enabled) v.Access = "";
+                return got;
+            }
+            finally { renewing.Release(); }
         }
 
         /// <summary>Discord shows its own permission window; the code that comes out is traded for tokens at discord.com.</summary>

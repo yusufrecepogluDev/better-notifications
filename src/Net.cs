@@ -15,8 +15,8 @@ namespace BetterNotifications
         public int StepMs;                  // connecting, the answer's start and each read; 0: the system's usual
         public int TotalMs;                 // the whole exchange; 0: no limit of its own
         public int MaxBytes = 1 << 20;      // a longer answer is refused
-        public bool Redirect;               // whether the server may send us on
-        public bool Finish;                 // once sent, neither the switch nor ct ends it, only TotalMs: the answer must not be lost
+        internal Func<bool> Going;          // set by Send; asked right before the body leaves
+        public bool Finish;                 // once its body is leaving, neither the switch nor ct ends it, only TotalMs: the answer must not be lost
     }
 
     sealed class NetAnswer
@@ -74,20 +74,48 @@ namespace BetterNotifications
                 off = all.Token;
             }
             ct.ThrowIfCancellationRequested();
-            using (var cts = rq.Finish ? new CancellationTokenSource() : CancellationTokenSource.CreateLinkedTokenSource(ct, off))
+            using (var cts = new CancellationTokenSource())
             {
-                cts.Token.ThrowIfCancellationRequested();
-                var work = Transport(rq, cts.Token);
-                var stop = Task.Delay(rq.TotalMs > 0 ? rq.TotalMs : Timeout.Infinite, cts.Token);
-                var done = await Task.WhenAny(work, stop).ConfigureAwait(false);
-                bool cancelled = cts.IsCancellationRequested;
-                cts.Cancel();                   // ends the wait, and whatever of the request is still going on
-                if (cancelled) throw new OperationCanceledException();
-                if (done != work) throw new TimeoutException();
-                var answer = await work.ConfigureAwait(false);
-                if (answer != null && answer.Body != null && answer.Body.Length > rq.MaxBytes) throw new InvalidDataException("answer too large");
-                return answer;
+                // The switch and ct end it, except a request to be finished that has started to leave
+                var door = new object();
+                bool gone = false, stopped = false;
+                Action halt = () =>
+                {
+                    lock (door) { if (gone) return; stopped = true; }
+                    cts.Cancel();
+                };
+                rq.Going = () =>
+                {
+                    lock (door)
+                    {
+                        if (stopped || ct.IsCancellationRequested || !Enabled) return false;
+                        gone = rq.Finish;
+                        return true;
+                    }
+                };
+                using (ct.Register(halt))
+                using (off.Register(halt))
+                {
+                    cts.Token.ThrowIfCancellationRequested();
+                    var work = Transport(rq, cts.Token);
+                    var stop = Task.Delay(rq.TotalMs > 0 ? rq.TotalMs : Timeout.Infinite, cts.Token);
+                    var done = await Task.WhenAny(work, stop).ConfigureAwait(false);
+                    bool cancelled = cts.IsCancellationRequested;
+                    cts.Cancel();                   // ends the wait, and whatever of the request is still going on
+                    if (cancelled) throw new OperationCanceledException();
+                    if (done != work) throw new TimeoutException();
+                    var answer = await work.ConfigureAwait(false);
+                    if (answer != null && answer.Body != null && answer.Body.Length > rq.MaxBytes) throw new InvalidDataException("answer too large");
+                    return answer;
+                }
             }
+        }
+
+        /// <summary>The status a server refused with; 0: no server was reached.</summary>
+        public static int StatusOf(WebException ex)
+        {
+            var r = ex == null ? null : ex.Response as HttpWebResponse;
+            return r == null ? 0 : (int)r.StatusCode;
         }
 
         internal static Task<NetAnswer> Wire(NetRequest r, CancellationToken ct) { return Task.Run(() => Exchange(r, ct)); }
@@ -96,7 +124,7 @@ namespace BetterNotifications
         {
             var rq = (HttpWebRequest)WebRequest.Create(r.Url);
             if (r.StepMs > 0) rq.Timeout = rq.ReadWriteTimeout = r.StepMs;
-            rq.AllowAutoRedirect = r.Redirect;
+            rq.AllowAutoRedirect = false;       // nothing is sent anywhere but where it was meant to go
             rq.KeepAlive = false;       // no connection stays open behind a switch that goes off
             if (r.Agent != null) rq.UserAgent = r.Agent;
             using (ct.Register(rq.Abort))
@@ -107,8 +135,19 @@ namespace BetterNotifications
                     var bytes = Encoding.ASCII.GetBytes(r.Body);
                     rq.Method = "POST";
                     rq.ContentType = "application/x-www-form-urlencoded";
-                    using (var s = rq.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                    // the body follows the headers at once, and is not kept for a second sending
+                    rq.ServicePoint.Expect100Continue = false;
+                    rq.AllowWriteStreamBuffering = false;
+                    rq.ContentLength = bytes.Length;
+                    var s = rq.GetRequestStream();      // looks the name up, connects and shakes hands, which can take long
+                    if (r.Going != null && !r.Going())
+                    {
+                        rq.Abort();
+                        throw new OperationCanceledException();
+                    }
+                    using (s) s.Write(bytes, 0, bytes.Length);
                 }
+                else if (r.Going != null && !r.Going()) throw new OperationCanceledException();
                 using (var rs = (HttpWebResponse)rq.GetResponse())
                 {
                     var answer = new NetAnswer { Status = (int)rs.StatusCode };

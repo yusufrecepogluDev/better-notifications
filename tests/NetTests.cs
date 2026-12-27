@@ -19,6 +19,7 @@ namespace BetterNotifications
             public readonly List<TaskCompletionSource<NetAnswer>> Open = new List<TaskCompletionSource<NetAnswer>>();
             public readonly List<CancellationToken> Tokens = new List<CancellationToken>();
             public Func<NetRequest, NetAnswer> Answer;       // null: the test answers by hand
+            public bool Sends = true;                        // false: the request is still connecting
             readonly Func<NetRequest, CancellationToken, Task<NetAnswer>> before = Net.Transport;
 
             public FakeWeb()
@@ -27,6 +28,7 @@ namespace BetterNotifications
                 Net.Transport = (r, ct) =>
                 {
                     var t = new TaskCompletionSource<NetAnswer>();
+                    if (Sends && r.Going != null) r.Going();
                     lock (Asked) { Asked.Add(r); Open.Add(t); Tokens.Add(ct); }
                     if (Answer != null) try { t.SetResult(Answer(r)); } catch (Exception ex) { t.SetException(ex); }
                     return t.Task;
@@ -39,7 +41,7 @@ namespace BetterNotifications
 
         static void NetTests(string langDir)
         {
-            foreach (var test in new Action[] { NetOff, NetCancels, NetLimits, NetSignIn, NetPictures, NetSettings, NetKeepsNothingOpen, NetRenewal, NetOffDuringConnect }) test();
+            foreach (var test in new Action[] { NetOff, NetCancels, NetLimits, NetSignIn, NetPictures, NetSettings, NetKeepsNothingOpen, NetRenewal, NetOffDuringConnect, NetFinishFrom, NetStalls, NetPost, NetPageOffOn }) test();
             NetOneWayOut(Path.GetDirectoryName(Path.GetFullPath(langDir)));
         }
 
@@ -100,7 +102,7 @@ namespace BetterNotifications
             {
                 Eq("{\"access_token\":\"a\"}", DiscordAuth.Post("grant_type=x", CancellationToken.None).Result, "the answer as text");
                 var r = web.Asked.Single();
-                Eq("https://discord.com/api/oauth2/token|grant_type=x|BetterNotifications|15000|False", r.Url + "|" + r.Body + "|" + r.Agent + "|" + r.TotalMs + "|" + r.Redirect, "no redirect: the secret goes to discord.com and nowhere else");
+                Eq("https://discord.com/api/oauth2/token|grant_type=x|BetterNotifications|15000", r.Url + "|" + r.Body + "|" + r.Agent + "|" + r.TotalMs, "the same request as before");
                 Net.Switch(false);
                 Eq(null, DiscordAuth.Post("grant_type=x", CancellationToken.None).Result, "off: no sign-in step");
                 Eq(1, web.Count, "and nothing sent");
@@ -157,7 +159,7 @@ namespace BetterNotifications
                 Avatars.Download(t, b => { Interlocked.Exchange(ref got, b.Width); b.Dispose(); });
                 Eq(true, Until(() => Volatile.Read(ref got) == 8, 5000), "fetched and decoded");
                 var r = web.Asked.Single();
-                Eq("5000|False|null|4194304", r.StepMs + "|" + r.Redirect + "|" + (r.Agent ?? "null") + "|" + r.MaxBytes, "the same request as before");
+                Eq("5000|null|4194304", r.StepMs + "|" + (r.Agent ?? "null") + "|" + r.MaxBytes, "the same request as before");
             }
         }
 
@@ -187,6 +189,121 @@ namespace BetterNotifications
                 Eq("hi True", Encoding.ASCII.GetString(answer.Body) + " " + serve.Result, "no idle connection is left for the switch to miss");
             }
             finally { l.Stop(); }
+        }
+
+        /// <summary>A request that is to be finished is only that from the moment its body leaves.</summary>
+        static void NetFinishFrom()
+        {
+            foreach (var what in new[] { "switch", "ct" })
+                using (var web = new FakeWeb { Sends = false })
+                {
+                    var stop = new CancellationTokenSource();
+                    var t = Net.Send(new NetRequest { Url = "https://example.test/", Finish = true }, stop.Token);
+                    if (what == "switch") Net.Switch(false); else stop.Cancel();
+                    var going = web.Asked[0].Going;
+                    Eq("cancelled True False", Outcome(t) + " " + web.Tokens[0].IsCancellationRequested + " " + (going != null && going()), what + ": still connecting, so it is stopped and nothing leaves");
+                }
+            using (var web = new FakeWeb { Sends = false })
+            {
+                var stop = new CancellationTokenSource();
+                var t = Net.Send(new NetRequest { Url = "https://example.test/", Finish = true }, stop.Token);
+                var going = web.Asked[0].Going;
+                Eq(true, going != null && going(), "may leave");
+                Net.Switch(false); stop.Cancel();
+                Thread.Sleep(100);
+                Eq("False False", t.IsCompleted + " " + web.Tokens[0].IsCancellationRequested, "gone: let finish");
+                web.Open[0].SetResult(FakeWeb.Ok("x"));
+                Eq("done", Outcome(t), "with its answer");
+            }
+        }
+
+        /// <summary>Real requests, to a server on this machine that never gets on with the TLS handshake.</summary>
+        static void NetStalls()
+        {
+            var before = Net.Transport;
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try
+            {
+                Net.Switch(true);
+                Net.Transport = Net.Wire;
+                var serve = Task.Run(() =>
+                {
+                    using (var c = l.AcceptTcpClient())
+                    {
+                        var s = c.GetStream();
+                        s.ReadTimeout = 5000;
+                        var buf = new byte[4096];
+                        try { while (s.Read(buf, 0, buf.Length) > 0) { } return true; }
+                        catch (IOException ex) { var x = ex.InnerException as System.Net.Sockets.SocketException; return x == null || x.SocketErrorCode != System.Net.Sockets.SocketError.TimedOut; }
+                    }
+                });
+                var t = Net.Send(new NetRequest { Url = "https://127.0.0.1:" + ((System.Net.IPEndPoint)l.LocalEndpoint).Port + "/", Body = "client_secret=x", Finish = true, TotalMs = 8000 }, CancellationToken.None);
+                Thread.Sleep(300);
+                Net.Switch(false);
+                Eq("cancelled True", Outcome(t) + " " + (serve.Wait(2000) && serve.Result), "switched off while connecting: stopped, and the connection is closed");
+            }
+            finally { l.Stop(); Net.Transport = before; Net.Switch(true); }
+        }
+
+        /// <summary>The body follows the headers at once: there is no wait in which the switch could be too late.</summary>
+        static void NetPost()
+        {
+            var l = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            l.Start();
+            try
+            {
+                string got = "";
+                var serve = Task.Run(() =>
+                {
+                    using (var c = l.AcceptTcpClient())
+                    {
+                        var s = c.GetStream();
+                        s.ReadTimeout = 3000;
+                        var buf = new byte[1024];
+                        while (!got.EndsWith("a=b")) { int n = s.Read(buf, 0, buf.Length); if (n <= 0) return; got += Encoding.ASCII.GetString(buf, 0, n); }
+                        var say = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi");
+                        s.Write(say, 0, say.Length);
+                    }
+                });
+                var answer = Net.Wire(new NetRequest { Url = "http://127.0.0.1:" + ((System.Net.IPEndPoint)l.LocalEndpoint).Port + "/", Body = "a=b", StepMs = 3000 }, CancellationToken.None).Result;
+                serve.Wait(3000);
+                Eq("hi True False", Encoding.ASCII.GetString(answer.Body) + " " + got.EndsWith("\r\n\r\na=b") + " " + got.Contains("100-continue"), "posted without asking first whether to go on");
+            }
+            finally { l.Stop(); }
+        }
+
+        /// <summary>The Discord page off and on while a renewal runs: one renewal, and signed in with what it brought.</summary>
+        static void NetPageOffOn()
+        {
+            const string id = "323456789012345678";
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), vault = Path.Combine(dir, "d.dat");
+            var server = new FakeDiscord(null);
+            FakeDiscord second = null;
+            try
+            {
+                using (var web = new FakeWeb())
+                {
+                    new DiscordVault { ClientId = id, Access = "tok-old", Refresh = "r1", Expires = DateTime.UtcNow.AddDays(-1) }.Save(vault);
+                    server.Answer = (cmd, args) => cmd == "AUTHENTICATE" && Json.Str(args, "access_token") != "tok-new" ? (object)new Err { Code = 4004, Message = "expired" } : null;
+                    using (var link = new DiscordLink(a => a(), vault, server.Prefix))
+                    {
+                        link.Configure(true, id);
+                        Eq(true, Until(() => web.Count == 1, 8000), "renewing");
+                        link.Configure(false, id);
+                        server.Dispose();      // the pipe takes one connection
+                        second = new FakeDiscord(server.Prefix) { Answer = server.Answer };
+                        link.Configure(true, id);
+                        // a second renewal with the used up token would be refused
+                        if (Until(() => web.Count == 2, 1500)) web.Open[1].TrySetResult(FakeWeb.Ok("{}", 400));
+                        Thread.Sleep(300);
+                        web.Open[0].TrySetResult(FakeWeb.Ok(NewTokens));
+                        Eq(true, Until(() => second.Saw("AUTHENTICATE") && link.State.Status == DiscordStatus.Ready, 8000), "signed in with the new token");
+                        Eq(1, web.Count, "asked once");
+                    }
+                }
+            }
+            finally { server.Dispose(); if (second != null) second.Dispose(); try { Directory.Delete(dir, true); } catch (Exception) { } }
         }
 
         const string NewTokens = "{\"access_token\":\"tok-new\",\"refresh_token\":\"r2\",\"expires_in\":600000}";
@@ -251,6 +368,8 @@ namespace BetterNotifications
 
         static void NetSettings()
         {
+            var marks = TextRun.Make("\u200E\u200F", new System.Drawing.Font("Segoe UI", 13), 400, System.Drawing.Color.White, 200, 0);
+            Eq(true, marks.Width > 1, "a text of direction marks only is not blank");
             Eq(true, new Settings().Internet && Settings.Parse("").Internet, "on unless switched off");
             Eq(false, Settings.Parse(Settings.Parse("Internet=0").Serialize()).Internet, "and kept");
         }

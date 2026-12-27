@@ -72,11 +72,24 @@ namespace BetterNotifications
         }
 
         /// <summary>A forecast on screen says how old it is.</summary>
-        public override int TickMs { get { return Held > TimeSpan.Zero ? (int)Math.Ceiling(Held.TotalMilliseconds) : source != null && source.Forecast != null ? 30000 : 0; } }
+        public override int TickMs
+        {
+            get
+            {
+                int age = source != null && source.Forecast != null ? 30000 : 0;
+                // and once more when the box or "try again" takes clicks again
+                var wait = Held;
+                if (wait == TimeSpan.Zero && !Searcher && Online && Failed && !Loading && source != null) wait = source.RetryIn;
+                if (wait == TimeSpan.Zero) return age;
+                int ms = (int)Math.Ceiling(wait.TotalMilliseconds);
+                return age > 0 ? Math.Min(age, ms) : ms;
+            }
+        }
         public override void Tick() { OnChanged(); }
 
         /// <summary>How much longer the box takes no click.</summary>
         TimeSpan Held { get { var left = held == null || source == null ? TimeSpan.Zero : held.Value + SettleTime - source.Uptime; return left > TimeSpan.Zero ? left : TimeSpan.Zero; } }
+        bool CanRetry { get { return source == null || source.RetryIn == TimeSpan.Zero; } }
         WeatherPlace Place { get { return fake != null ? fakePlace : source == null ? null : source.Place; } }
         Forecast Answer { get { return fake != null ? fakeForecast : source == null ? null : source.Forecast; } }
         WeatherPlace[] Found { get { return fake != null ? fakeFound : source == null ? null : source.Found; } }
@@ -124,14 +137,14 @@ namespace BetterNotifications
                 else
                 {
                     l.Text(Status, 0, 0, Top, w, 120);
-                    if (Failed && !Loading) l.Add(Again, 0, (w - 180) / 2, Top + 80, 180, 32);
+                    if (Failed && !Loading) l.Add(Again, 0, (w - 180) / 2, Top + 80, 180, 32).Enabled = CanRetry;
                 }
                 return Height;
             }
             l.Text(Current, 0, 0, Top, w, 64);
             for (int i = 0; i < f.Days.Length; i++) l.Text(Day, i, i * w / f.Days.Length, 104, w / f.Days.Length, 82);
             if (!Online) l.Add(Setup, 1, 0, Foot, w - 110, 20);
-            else if (Failed && !Loading) l.Add(Again, 1, 0, Foot, w - 110, 20);
+            else if (Failed && !Loading) l.Add(Again, 1, 0, Foot, w - 110, 20).Enabled = CanRetry;
             else l.Text(Age, 0, 0, Foot, w - 110, 20);
             return Height;
         }
@@ -194,8 +207,9 @@ namespace BetterNotifications
                         else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : 170);
                         break;
                     case Again:
-                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : 28, 9); c.Label(Lang.T("wx.retry"), r, 12.5f, true, 235, true); }
-                        else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : 190);
+                        // grey while it would do nothing
+                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : it.Enabled ? 28 : 12, 9); c.Label(Lang.T("wx.retry"), r, 12.5f, true, it.Enabled ? 235 : 90, true); }
+                        else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : it.Enabled ? 190 : 100);
                         break;
                     case Result:
                         var p = (WeatherPlace)it.Tag;

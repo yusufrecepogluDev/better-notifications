@@ -156,6 +156,8 @@ namespace BetterNotifications
         public static WeatherService Current;
         public const int TimeoutMs = 10000, MaxBytes = 256 * 1024;
         public static readonly TimeSpan Fresh = TimeSpan.FromMinutes(30), FirstWait = TimeSpan.FromMinutes(1), LongestWait = TimeSpan.FromMinutes(60);
+        /// <summary>Between two tries the user asks for; longer when they say there are too many.</summary>
+        public static readonly TimeSpan AgainWait = TimeSpan.FromSeconds(5), TooManyWait = TimeSpan.FromSeconds(60);
 
         readonly Action<Action> post;
         readonly Action<WeatherPlace> save;
@@ -163,7 +165,7 @@ namespace BetterNotifications
         readonly Func<string> region;
         CancellationTokenSource fetching, searching;
         Forecast forecast;
-        TimeSpan at, retryAt;
+        TimeSpan at, retryAt, againAt;  // againAt: before this, "try again" does nothing
         int failures;                   // of answers in a row, not of a missing connection
         bool failed, off;
 
@@ -205,7 +207,7 @@ namespace BetterNotifications
             Raise();
         }
 
-        void Retryable() { failed = false; failures = 0; retryAt = TimeSpan.Zero; }
+        void Retryable() { failed = false; failures = 0; retryAt = againAt = TimeSpan.Zero; }
 
         public void Choose(WeatherPlace p) { DropSearch(); save(p); }
         public void Forget() { DropSearch(); save(null); }
@@ -238,23 +240,23 @@ namespace BetterNotifications
             return new NetRequest { Url = url, Agent = "BetterNotifications", StepMs = TimeoutMs, TotalMs = TimeoutMs, MaxBytes = MaxBytes };
         }
 
-        /// <param name="done">the answer (empty: none), and whether the server could not be reached at all</param>
-        void Send(string url, CancellationTokenSource mine, Action<byte[], bool> done)
+        /// <param name="done">the answer (empty: none), and the status (0: the server could not be reached)</param>
+        void Send(string url, CancellationTokenSource mine, Action<byte[], int> done)
         {
             Net.Send(Request(url), mine.Token).ContinueWith(t =>
             {
                 byte[] body = null;
-                bool unreachable = false;
-                if (t.Status == TaskStatus.RanToCompletion) { if (t.Result != null && t.Result.Status == 200) body = t.Result.Body; }
+                int status = 0;
+                if (t.Status == TaskStatus.RanToCompletion) { if (t.Result != null) { status = t.Result.Status; if (status == 200) body = t.Result.Body; } }
                 else if (t.Exception != null)
                 {
                     var ex = t.Exception.InnerException;
                     var web = ex as System.Net.WebException;
-                    unreachable = ex is TimeoutException || ex is System.IO.IOException || web != null && web.Response == null;
+                    status = ex is TimeoutException || ex is System.IO.IOException || web != null ? Net.StatusOf(web) : -1;
                     Failure(ex);
                 }
                 bool cancelled = t.IsCanceled;
-                post(() => done(cancelled ? null : body ?? new byte[0], unreachable));
+                post(() => done(cancelled ? null : body ?? new byte[0], status));
             }, TaskContinuationOptions.ExecuteSynchronously);
         }
 
@@ -275,8 +277,9 @@ namespace BetterNotifications
             if (forecast != null && forecast.Fahrenheit == f && forecast.Mph == mph && Age < Fresh) return;
             if (uptime() < retryAt) return;
             var mine = fetching = new CancellationTokenSource();
+            againAt = uptime() + AgainWait;
             Raise();
-            Send(WeatherData.ForecastUrl(Place, f, mph), mine, (body, unreachable) =>
+            Send(WeatherData.ForecastUrl(Place, f, mph), mine, (body, status) =>
             {
                 if (fetching != mine) return;
                 fetching = null;
@@ -288,7 +291,8 @@ namespace BetterNotifications
                     {
                         // Without a connection nothing reaches them, so there is no reason to wait longer each time
                         failed = true;
-                        var wait = unreachable ? FirstWait : TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures++, 6));
+                        if (status == 429) againAt = uptime() + TooManyWait;
+                        var wait = status == 0 ? FirstWait : TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures++, 6));
                         retryAt = uptime() + (wait < LongestWait ? wait : LongestWait);
                     }
                 }
@@ -297,7 +301,15 @@ namespace BetterNotifications
         }
 
         /// <summary>The user asks again, without waiting.</summary>
-        public void Retry() { retryAt = TimeSpan.Zero; Refresh(); }
+        public void Retry()
+        {
+            if (RetryIn > TimeSpan.Zero) return;
+            retryAt = TimeSpan.Zero;
+            Refresh();
+        }
+
+        /// <summary>How long until the user may try again.</summary>
+        public TimeSpan RetryIn { get { var left = againAt - uptime(); return left > TimeSpan.Zero ? left : TimeSpan.Zero; } }
 
         /// <summary>Only when the user presses Enter.</summary>
         public void Search(string text)
@@ -307,7 +319,7 @@ namespace BetterNotifications
             if (name.Length == 0 || !Net.Enabled) { Raise(); return; }
             var mine = searching = new CancellationTokenSource();
             Raise();
-            Send(WeatherData.SearchUrl(name, Lang.Code), mine, (body, unreachable) =>
+            Send(WeatherData.SearchUrl(name, Lang.Code), mine, (body, status) =>
             {
                 if (searching != mine) return;
                 searching = null;

@@ -98,7 +98,7 @@ namespace BetterNotifications
                 sb.Append(ch);
             }
             string r = sb.ToString().Trim();
-            return r.Length == 0 ? "…" : r;
+            return r.Trim('\u200E', '\u200F', ' ').Length == 0 ? "…" : r;
         }
 
         static readonly Graphics MeasureG = Graphics.FromImage(new Bitmap(1, 1));

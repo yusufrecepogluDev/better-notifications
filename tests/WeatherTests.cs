@@ -15,7 +15,7 @@ namespace BetterNotifications
             var log = Log.Folder;
             try
             {
-                foreach (var test in new Action[] { WeatherParsing, WeatherAddresses, WeatherNothingUntilAsked, WeatherSearchAndChoose, WeatherFetchRules, WeatherLate, WeatherOff, WeatherRows, WeatherSettings, WeatherInIsland, WeatherKeyboard, WeatherOffline, WeatherFits, WeatherArabicWind })
+                foreach (var test in new Action[] { WeatherParsing, WeatherAddresses, WeatherNothingUntilAsked, WeatherSearchAndChoose, WeatherFetchRules, WeatherLate, WeatherOff, WeatherRows, WeatherSettings, WeatherInIsland, WeatherKeyboard, WeatherOffline, WeatherFits, WeatherArabicWind, WeatherAgainPause })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -151,7 +151,7 @@ namespace BetterNotifications
                 s.Type("Spring"); s.Enter();
                 Eq(1, s.Web.Count, "Enter sends");
                 var r = s.Web.Asked[0];
-                Eq(WeatherData.SearchUrl("Spring", "en") + "|BetterNotifications|10000|262144|False|null", r.Url + "|" + r.Agent + "|" + r.TotalMs + "|" + r.MaxBytes + "|" + r.Redirect + "|" + (r.Body ?? "null"), "the request");
+                Eq(WeatherData.SearchUrl("Spring", "en") + "|BetterNotifications|10000|262144|null", r.Url + "|" + r.Agent + "|" + r.TotalMs + "|" + r.MaxBytes + "|" + (r.Body ?? "null"), "the request");
             }
         }
 
@@ -344,13 +344,13 @@ namespace BetterNotifications
                 s.Reply("", 503);
                 var again = s.Lay().Find(WeatherPanel.Again);
                 Eq(true, again != null, "failed with nothing to show: a button to try again");
-                if (again != null) { s.Press(WeatherPanel.Again); Eq(before + 2, s.Web.Count, "it asks at once"); s.Reply(ForecastJson()); }
+                if (again != null) { s.Time += TimeSpan.FromSeconds(5); s.Press(WeatherPanel.Again); Eq(before + 2, s.Web.Count, "it asks at once"); s.Reply(ForecastJson()); }
                 s.Time += TimeSpan.FromHours(3); s.Close(); s.Open();
                 s.Reply("", 503);
                 Eq(true, s.Lay().Find(WeatherPanel.Again, 1) != null && s.Lay().Find(WeatherPanel.Age) == null, "failed with an old forecast: the foot is the button");
                 Eq(true, s.Page.Footer().StartsWith(Lang.T("wx.age.hour", 3)), "the age first");
                 int n = s.Web.Count;
-                if (s.Lay().Find(WeatherPanel.Again, 1) != null) s.Press(WeatherPanel.Again, 1);
+                if (s.Lay().Find(WeatherPanel.Again, 1) != null) { s.Time += TimeSpan.FromSeconds(5); s.Press(WeatherPanel.Again, 1); }
                 Eq(n + 1, s.Web.Count, "and it asks");
                 s.Reply(ForecastJson());
                 s.Time += TimeSpan.FromHours(2);
@@ -358,6 +358,29 @@ namespace BetterNotifications
                 Net.Switch(false); s.Settings.Internet = false; s.Service.Use(s.Settings); s.Page.SettingsChanged(s.Settings);
                 Eq(true, s.Page.Footer().Contains(Lang.T("wx.age.hour", 2)), "off: the old forecast still says how old it is");
             }
+        }
+
+        static void WeatherAgainPause()
+        {
+            foreach (int status in new[] { 503, 429 })
+                using (var s = new Sky(Town))
+                {
+                    s.Open(); s.Reply("", status);
+                    var button = s.Lay().Find(WeatherPanel.Again);
+                    Eq(false, button.Enabled, status + ": greyed right after a try");
+                    Eq(true, s.Page.TickMs > 0 && s.Page.TickMs <= 60000, "and will be drawn again");
+                    for (int i = 0; i < 50; i++) s.Page.Click(s.Lay().Find(WeatherPanel.Again));
+                    Eq(1, s.Web.Count, "50 clicks: nothing");
+                    s.Time += TimeSpan.FromSeconds(6); s.Page.Tick();
+                    Eq(status == 503, s.Lay().Find(WeatherPanel.Again).Enabled, status + ": after five seconds");
+                    s.Time += TimeSpan.FromSeconds(55); s.Page.Tick();
+                    Eq(true, s.Lay().Find(WeatherPanel.Again).Enabled, "after a minute");
+                    Eq(0, s.Page.TickMs, "nothing ticks then");
+                    s.Press(WeatherPanel.Again);
+                    Eq(2, s.Web.Count, "and it asks");
+                }
+            using (var service = new WeatherService(a => a(), p => { }))
+                Eq(true, Math.Abs((service.Uptime - TimeSpan.FromMilliseconds(Recent.Ticks())).TotalSeconds) < 5, "the age goes by the system's uptime, not the wall clock");
         }
 
         /// <summary>Every text of the page fits where it is drawn, in every language.</summary>
