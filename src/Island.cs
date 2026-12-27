@@ -201,6 +201,13 @@ namespace BetterNotifications
         /// <summary>One line of the list of voice channels: F favourite, R recent, G server, C channel, B back to the servers, I status line.</summary>
         sealed class ChanRow { public char Kind; public string Text = "", Guild = "", Id = ""; public bool Star; }
 
+        /// <summary>The island was shown, hidden or closed; see HiddenByGame.</summary>
+        public event Action SightChanged;
+        public bool HiddenByGame { get { return hiddenByGame && !ShowOverGame(cfg.IslandGame, Playing); } }
+        int sight;          // what was last told
+        void TellSight() { post(delegate { if (SightChanged != null) SightChanged(); }); }
+        internal void Game_(bool over) { hiddenByGame = over; Decide(); }
+
         /// <summary>The island wants the settings window, on the page of this name.</summary>
         public event Action<string> OpenSettings;
 
@@ -405,6 +412,8 @@ namespace BetterNotifications
             bool want = enabled && cfg.Island != IslandMode.Off && (!hiddenByGame || ShowOverGame(cfg.IslandGame, Playing)) && !idle;
             if (want && !shown) ShowIsland();
             else if (!want && shown) HideIsland();
+            int now = (shown ? 1 : 0) + (HiddenByGame ? 2 : 0);
+            if (now != sight) { sight = now; TellSight(); }
         }
 
         void ShowIsland()
@@ -1412,6 +1421,7 @@ namespace BetterNotifications
         {
             if (!expanded) return;
             expanded = false; hover = false; hoverOpened = 0;
+            TellSight();
             StopTyping();
             ClosePanel();
             menu = IslandMenu.None;

@@ -45,6 +45,7 @@ namespace BetterNotifications
             GC.KeepAlive(overlay.Handle);       // create the window now; it stays hidden
             island = new IslandForm(Settings.Clone(), OnUi);
             popups = new StatusFlash(OnUi, island.Flash);
+            island.SightChanged += () => popups.IslandChanged(island.HiddenByGame);
             island.OpenSettings += page => OpenSettings(page);
             island.Discord.Changed += TellDiscord;
             link = new Link(Got);

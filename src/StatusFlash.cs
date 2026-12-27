@@ -9,14 +9,20 @@ namespace BetterNotifications
     sealed class StatusFlash : IDisposable
     {
         public const int AfterWake = 4000;          // ms: devices and power settle after sleep or unlock
+        public const int AfterOutput = 1000;
         public const int AfterCharger = 2000;       // ms: Windows often dims the screen when the charger is pulled
 
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
 
         readonly StatusWatch watch;
         readonly Func<FlashInfo, bool> show;
-        bool sound, mic, locks, battery, brightness, listening, away;
-        long wakeUntil, chargerUntil;
+        bool sound, mic, locks, battery, brightness, listening;
+        bool away, locked, overGame;        // away: asleep or locked; locked: stays set when a locked PC wakes
+        bool heldLow;                       // a low battery warning the island could not show
+        bool lastOn = true;                 // sound not muted, as last heard
+        long wakeUntil, outputUntil, brightnessUntil;
+        bool? before;                       // the charger when the user left
+        IDisposable compare;                // one wait, at the end of the quiet time after coming back
 
         internal Func<long> Now = delegate { return clock.ElapsedMilliseconds; };
         /// <summary>Brightness too is only watched on a PC with a battery, see StatusWatch.</summary>
@@ -29,6 +35,7 @@ namespace BetterNotifications
             this.show = show;
             this.watch = watch;
             watch.Changed += Changed;
+            watch.PowerRead += Retry;
         }
 
         /// <summary>Which messages are wanted.</summary>
@@ -40,6 +47,7 @@ namespace BetterNotifications
             locks = on && s.IslandLocks;
             battery = on && s.IslandBattery && has;
             brightness = on && s.IslandBrightness && has;
+            if (!battery) { heldLow = false; before = null; CancelCompare(); }
         }
 
         /// <summary>Takes the settings over: the watcher runs only while something is wanted.</summary>
@@ -47,7 +55,8 @@ namespace BetterNotifications
         {
             Want(s);
             bool any = sound || mic || locks || battery || brightness;
-            watch.Keys = locks;         // Raw Input: only when asked for
+            watch.Want(sound, mic, battery, brightness);       // what is not wanted is not opened
+            watch.Keys = locks && !overGame;        // Raw Input: only when asked for, and not under a game
             if (any) watch.Start(); else watch.Stop();
             Listen(any);
         }
@@ -65,15 +74,17 @@ namespace BetterNotifications
             {
                 Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
                 Microsoft.Win32.SystemEvents.PowerModeChanged -= OnPower;
-                away = false;
+                away = locked = false;
+                before = null;
+                CancelCompare();
             }
         }
 
         void OnSession(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
         {
             var r = e.Reason;
-            if (r == Microsoft.Win32.SessionSwitchReason.SessionLock || r == Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect || r == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect) Away(true);
-            else if (r == Microsoft.Win32.SessionSwitchReason.SessionUnlock || r == Microsoft.Win32.SessionSwitchReason.ConsoleConnect || r == Microsoft.Win32.SessionSwitchReason.RemoteConnect) Away(false);
+            if (r == Microsoft.Win32.SessionSwitchReason.SessionLock || r == Microsoft.Win32.SessionSwitchReason.ConsoleDisconnect || r == Microsoft.Win32.SessionSwitchReason.RemoteDisconnect) Session(true);
+            else if (r == Microsoft.Win32.SessionSwitchReason.SessionUnlock || r == Microsoft.Win32.SessionSwitchReason.ConsoleConnect || r == Microsoft.Win32.SessionSwitchReason.RemoteConnect) Session(false);
         }
 
         void OnPower(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
@@ -82,10 +93,66 @@ namespace BetterNotifications
             else if (e.Mode == Microsoft.Win32.PowerModes.Resume) Away(false);
         }
 
+        internal void Session(bool gone)
+        {
+            if (gone) { Away(true); locked = true; }
+            else { locked = false; Away(false); }
+        }
+
         internal void Away(bool gone)
         {
-            away = gone;
-            if (!gone) wakeUntil = Now() + AfterWake;
+            CancelCompare();
+            if (gone)
+            {
+                if (!away && !locked && battery) { var p = watch.State(); before = p.Battery ? p.Online : (bool?)null; }
+                away = true;
+                return;
+            }
+            away = false;
+            wakeUntil = Now() + AfterWake;
+            var now = battery && before.HasValue ? watch.State() : new PowerNow();
+            if (now.Battery) compare = watch.After(AfterWake, delegate { Compare(now.Online); });
+            Retry();
+        }
+
+        void CancelCompare() { if (compare != null) compare.Dispose(); compare = null; }
+
+        /// <summary>
+        /// The charger was kept quiet after the user came back. Said now if it was plugged or pulled since then, and is not
+        /// as it was before they left.
+        /// </summary>
+        void Compare(bool atReturn)
+        {
+            compare = null;
+            var p = watch.State();
+            if (away || !battery || !p.Battery || p.Online == atReturn || p.Online == before) return;
+            brightnessUntil = Math.Max(brightnessUntil, Now() + AfterCharger);
+            show(Of(new StatusChange { Kind = StatusKind.Charger, On = p.Online, Level = p.Percent >= 0 && p.Percent <= 100 ? p.Percent / 100f : 0 }));
+        }
+
+        /// <summary>The island was shown, hidden or closed.</summary>
+        public void IslandChanged(bool overGame)
+        {
+            this.overGame = overGame;
+            if (listening) watch.Keys = locks && !overGame;
+            Retry();
+        }
+
+        /// <summary>Says a low battery warning that could not be shown, if it still holds, with the charge there is now.</summary>
+        internal void Retry()
+        {
+            if (!heldLow || away || locked) return;
+            var p = watch.State();
+            if (!p.Battery || p.Percent < 0 || p.Percent > 100) return;
+            if (p.Online || p.Percent > 20) { heldLow = false; return; }
+            Low(new StatusChange { Kind = StatusKind.BatteryLow, Level = p.Percent / 100f });
+        }
+
+        void Low(StatusChange c)
+        {
+            var f = Of(c);
+            heldLow = !show(f);
+            if (!heldLow) brightnessUntil = Math.Max(brightnessUntil, Now() + f.Ms);
         }
 
         internal void Changed(StatusChange c)
@@ -94,8 +161,15 @@ namespace BetterNotifications
             // What changes by itself; volume, microphone and keys are the user's own doing and are said at once
             bool surroundings = c.Kind == StatusKind.Output || c.Kind == StatusKind.Charger || c.Kind == StatusKind.Brightness;
             if (surroundings && (away || now < wakeUntil)) return;
-            if (c.Kind == StatusKind.Charger) chargerUntil = now + AfterCharger;
-            if (c.Ours || !Wanted(c.Kind) || (c.Kind == StatusKind.Brightness && now < chargerUntil)) return;
+            if (c.Kind == StatusKind.Charger) brightnessUntil = Math.Max(brightnessUntil, now + AfterCharger);
+            bool flipped = false;
+            if (c.Kind == StatusKind.Volume || c.Kind == StatusKind.Output) { flipped = c.On != lastOn; lastOn = c.On; }
+            if (c.Ours || !Wanted(c.Kind) || (c.Kind == StatusKind.Brightness && now < brightnessUntil)) return;
+            if (c.Kind == StatusKind.BatteryLow) { Low(c); return; }
+            // The new device's name stays readable for a moment; muting or unmuting is still said
+            if (c.Kind == StatusKind.Volume && now < outputUntil && !flipped) return;
+            if (c.Kind == StatusKind.Output) outputUntil = now + AfterOutput;
+            else if (c.Kind == StatusKind.Volume) outputUntil = 0;
             show(Of(c));
         }
 
@@ -161,6 +235,7 @@ namespace BetterNotifications
         {
             Listen(false);
             watch.Changed -= Changed;
+            watch.PowerRead -= Retry;
             watch.Dispose();
         }
     }
