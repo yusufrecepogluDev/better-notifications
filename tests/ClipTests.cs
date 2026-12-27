@@ -63,7 +63,7 @@ namespace BetterNotifications
 
         static void Clips()
         {
-            ClipList(); ClipLimits(); ClipWatching(); ClipPictures(); ClipFiles(); ClipHeld(); ClipUnread(); Shelf(); ShelfUnread();
+            ClipList(); ClipLimits(); ClipWatching(); ClipPictures(); ClipFiles(); ClipHeld(); ClipUnread(); Shelf(); ShelfUnread(); ShelfLeftovers(); SetAside(); Trouble();
         }
 
         static string Texts(IEnumerable<ClipItem> items) { return string.Join("|", items.Select(i => i.Preview).ToArray()); }
@@ -572,6 +572,146 @@ namespace BetterNotifications
                 File.WriteAllText(path, "{broken");
                 using (var s = new FileShelf(dir, 100000, m => { })) s.Add(new[] { @"C:\made-up\c" });
                 Eq("{broken c", File.ReadAllText(path + ".bad") + " " + stored(), "one that cannot be parsed is set aside");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void ShelfLeftovers()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), path = Path.Combine(dir, FileShelf.FileName);
+            Func<string> stored = () => { using (var s = new FileShelf(dir, 100000, m => { })) return string.Join("|", s.Items.Select(i => i.Name).ToArray()); };
+            Action fill = () => { using (var s = new FileShelf(dir, 100000, m => { })) s.Add(new[] { @"C:\made-up\a", @"C:\made-up\b" }); };
+            try
+            {
+                fill();
+                File.WriteAllText(path + ".tmp", "x"); File.WriteAllText(path + ".bad", "x");
+                using (var s = new FileShelf(dir, 100000, m => { })) s.Clear();
+                Eq("", string.Join(",", Directory.GetFiles(dir).Select(Path.GetFileName).ToArray()), "clearing the shelf leaves no file behind");
+
+                fill();
+                var held = new FileShelf(dir, 100000, m => { });
+                using (Hold(path)) { held.Clear(); held.Dispose(); }
+                Eq("", stored(), "a clear that could not be written stays cleared after a restart");
+                Eq(0, Directory.GetFiles(dir).Length, "and nothing is left");
+
+                fill();
+                held = new FileShelf(dir, 100000, m => { });
+                using (Hold(path)) { held.Remove(held.Items[0]); held.Dispose(); }
+                Eq("b", stored(), "so does a removal");
+                Eq(FileShelf.FileName, string.Join(",", Directory.GetFiles(dir).Select(Path.GetFileName).ToArray()), "the marker goes once it is written");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        /// <summary>An index that cannot be understood is kept, with its pictures.</summary>
+        static void SetAside()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N")), path = Path.Combine(dir, ClipStore.FileName), bad = path + ".bad";
+            Func<int> pictures = () => Directory.GetFiles(dir, "clip-*.pic*").Length;
+            Func<ClipHistory, ClipStore> open = h => new ClipStore(h, dir, 100000, m => { });
+            Action spoil = () =>
+            {
+                ClipStore.Delete(dir);
+                var x = new ClipHistory();
+                using (var s = open(x)) x.Add(ClipData.OfPicture(TestPng(3, 3, Color.Red)));
+                File.WriteAllBytes(path, new byte[] { 1, 2, 3 });
+            };
+            try
+            {
+                spoil();
+                var h = new ClipHistory();
+                using (var s = open(h))
+                {
+                    h.Add(ClipData.OfPicture(TestPng(2, 2, Color.Blue)));
+                    s.Flush();
+                    Eq("True 2", File.Exists(bad) + " " + pictures(), "the pictures of a set aside index stay");
+                    h.Delete(h.Items[0]);
+                    s.Flush();
+                    Eq(1, pictures(), "while a removed one goes");
+                }
+                using (var s = open(new ClipHistory())) { }
+                Eq("True 1", File.Exists(bad) + " " + pictures(), "also after a restart");
+                File.SetLastWriteTimeUtc(bad, DateTime.UtcNow.AddDays(-8));
+                using (var s = open(new ClipHistory())) { }
+                Eq("False 0", File.Exists(bad) + " " + pictures(), "for a week");
+
+                spoil();
+                h = new ClipHistory();
+                using (var s = open(h)) h.Clear();
+                Eq("False 0", File.Exists(bad) + " " + pictures(), "or until the next clear");
+                spoil();
+                using (var s = open(new ClipHistory())) s.Forget();
+                Eq(0, Directory.GetFiles(dir).Length, "or forgetting");
+
+                // Held while everything is deleted, and storing is switched on again
+                spoil();
+                using (var s = open(new ClipHistory())) { }
+                h = new ClipHistory();
+                ClipStore again;
+                using (Hold(bad))
+                {
+                    Eq(false, ClipStore.Delete(dir, m => { }), "a held one is not gone");
+                    again = open(h);
+                    h.Add(ClipData.OfText("new"));
+                    again.Flush();
+                }
+                Eq(true, Soon(() => !File.Exists(bad) && !File.Exists(Path.Combine(dir, ClipStore.MarkerName))), "it is still tried");
+                again.Dispose();
+                Eq("new", string.Join(",", HistoryIn(dir).ToArray()), "and the new history is kept");
+
+                spoil();
+                using (var s = open(new ClipHistory())) { }
+                using (Hold(bad))
+                {
+                    ClipStore.Delete(dir, m => { });
+                    h = new ClipHistory();
+                    again = open(h);
+                    h.Add(ClipData.OfText("new"));
+                    again.Dispose();
+                }
+                using (var s = open(new ClipHistory())) { }
+                Eq("False new", File.Exists(bad) + " " + string.Join(",", HistoryIn(dir).ToArray()), "across a restart too");
+            }
+            finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
+        static void Trouble()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N"));
+            var waits = new List<Action>();
+            try
+            {
+                var h = new ClipHistory(); var log = new List<string>();
+                using (var s = new ClipStore(h, dir, 100000, log.Add))
+                {
+                    int changes = 0;
+                    s.BrokenChanged += () => changes++;
+                    s.Patience = 2;
+                    h.Add(ClipData.OfText("a")); Eq("True ", s.Flush() + " " + string.Join(";", log.ToArray()), "the very first write makes the folder and succeeds");
+                    using (Hold(Path.Combine(dir, ClipStore.FileName)))
+                    {
+                        h.Add(ClipData.OfText("b")); s.Flush();
+                        Eq("False 0", s.Broken + " " + changes, "one failure is not trouble yet");
+                        s.Flush();
+                        Eq("True 1", s.Broken + " " + changes, "several are");
+                    }
+                    s.Flush();
+                    Eq("False 2", s.Broken + " " + changes, "and it is over once written");
+                }
+                using (var s = new FileShelf(dir, 100000, m => { })) s.Add(new[] { @"C:\made-up\a" });
+                FileShelf shelf;
+                using (Hold(Path.Combine(dir, FileShelf.FileName)))
+                {
+                    shelf = new FileShelf(dir, 100000, m => { }, (ms, a) => waits.Add(a));
+                    shelf.Patience = 3;
+                    Eq(false, shelf.Broken, "nor one that cannot be read at once");
+                    waits[0](); waits[1]();
+                    Eq(true, shelf.Broken, "but one that stays so");
+                }
+                waits[2]();
+                Eq(false, shelf.Broken, "until it is read");
+                shelf.Dispose();
+                Eq(false, new FileShelf().Broken, "a shelf in memory has no trouble");
             }
             finally { try { Directory.Delete(dir, true); } catch (Exception) { } }
         }

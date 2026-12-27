@@ -21,15 +21,29 @@ namespace BetterNotifications
     sealed class FileShelf : IDisposable
     {
         public const int Limit = 50;
-        public const string FileName = "shelf.json";
+        public const string FileName = "shelf.json", MarkerName = "shelf.keep";      // the marker: the list as it should be, one path a line
 
         readonly List<ShelfItem> items = new List<ShelfItem>();
         readonly Saver file;
         readonly string path;
         readonly Action<string> log;
         readonly Action<int, Action> later;
-        bool loaded, closed, noted;
-        int wait = 500;
+        bool loaded, closed, noted, cleared;
+        int wait = 500, unreadable;
+
+        /// <summary>True once the file has failed to be read or written for some time, false again when it works.</summary>
+        public bool Broken { get; private set; }
+        /// <summary>Broken changed. May come on a background thread.</summary>
+        public event Action BrokenChanged;
+        internal int Patience { set { if (file != null) file.Limit = value; } }
+
+        void Judge()
+        {
+            bool broken = file.Stuck || !loaded && unreadable >= file.Limit;
+            if (broken == Broken) return;
+            Broken = broken;
+            var h = BrokenChanged; if (h != null) h();
+        }
         public event Action Changed;
 
         public FileShelf(string folder = null, int delay = 1000, Action<string> log = null, Action<int, Action> later = null)
@@ -39,17 +53,23 @@ namespace BetterNotifications
             this.later = later ?? ClipWatcher.Later;
             path = System.IO.Path.Combine(folder, FileName);
             file = new Saver(FileName, delay, this.log);
+            file.Tried = Judge;
             Load(false);
         }
+
+        string In(string name) { return System.IO.Path.Combine(System.IO.Path.GetDirectoryName(path), name); }
 
         /// <summary>A file that cannot be read now is tried again later, and nothing is written over it until then.</summary>
         void Load(bool last)
         {
             if (loaded || closed || file == null) return;
             var found = new List<string>();
+            string marker = In(MarkerName);
+            bool unfinished = false;
             try
             {
-                if (File.Exists(path))
+                if (File.Exists(marker)) { found.AddRange(File.ReadAllLines(marker)); unfinished = true; }      // the file is out of date
+                else if (File.Exists(path))
                 {
                     var text = File.ReadAllText(path, Encoding.UTF8);
                     var root = Json.Parse(text) as Dictionary<string, object>;
@@ -69,15 +89,18 @@ namespace BetterNotifications
                 noted = true;
                 if (!last) later(wait, () => Load(false));
                 wait = Math.Min(wait * 2, Saver.MaxWait);
+                unreadable++;
+                Judge();
                 return;
             }
             loaded = true;
+            Judge();
             // The stored ones come first; if it gets too full, what was just dropped is the last to go
             var added = items.ToList();
             items.Clear();
             foreach (var p in found) if (items.Count + added.Count < Limit) Insert(p);
             foreach (var i in added) if (IndexOf(i.Path) < 0) items.Add(i);
-            if (added.Count > 0) Save(false);
+            if (added.Count > 0 || unfinished) Save(unfinished);
             else if (found.Count > 0 && Changed != null) Changed();
         }
 
@@ -158,6 +181,7 @@ namespace BetterNotifications
         {
             items.Clear();
             loaded = true;      // whatever the file holds is to go
+            cleared = true;     // and a set aside one with it
             Save(true);
         }
 
@@ -166,11 +190,21 @@ namespace BetterNotifications
             if (file != null && loaded)
             {
                 var paths = items.Select(i => i.Path).ToArray();
-                string to = path;
+                string to = path, marker = In(MarkerName);
+                bool dropBad = cleared;
                 file.Put(() =>
                 {
-                    if (paths.Length > 0) Saver.WriteWhole(to, Encoding.UTF8.GetBytes(Json.Write(new Dictionary<string, object> { { "paths", paths } })));
-                    else if (File.Exists(to)) File.Delete(to);
+                    if (paths.Length == 0 && !Directory.Exists(System.IO.Path.GetDirectoryName(to))) return;
+                    var steps = new Saver.Steps();
+                    bool written = steps.Try(() =>
+                    {
+                        if (paths.Length > 0) Saver.WriteWhole(to, Encoding.UTF8.GetBytes(Json.Write(new Dictionary<string, object> { { "paths", paths } })));
+                        else { File.Delete(to + ".tmp"); File.Delete(to); }
+                    });
+                    if (written) steps.Try(() => File.Delete(marker));
+                    else steps.Try(() => File.WriteAllLines(marker, paths));
+                    if (dropBad) steps.Try(() => File.Delete(to + ".bad"));
+                    steps.Done();
                 }, now);
             }
             if (Changed != null) Changed();

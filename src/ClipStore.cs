@@ -27,6 +27,13 @@ namespace BetterNotifications
         bool disposed;
         public bool Failed { get; private set; }
 
+        /// <summary>This many failures in a row, some fifteen seconds of them, is no passing hiccup.</summary>
+        internal const int Patience = 6;
+        internal int Limit = Patience, Failures;
+        public bool Stuck { get { return Failures >= Limit; } }
+        /// <summary>After every job, on whichever thread ran it.</summary>
+        public Action Tried;
+
         public Saver(string name, int delay, Action<string> log)
         {
             this.name = name; this.delay = delay; this.log = log ?? Log.Write;
@@ -52,10 +59,11 @@ namespace BetterNotifications
                 Action job;
                 lock (gate) { job = pending; pending = null; }
                 if (job == null) return !Failed;
-                try { job(); Failed = false; wait = 0; }
+                try { job(); Failed = false; wait = 0; Failures = 0; }
                 catch (Exception ex)
                 {
                     Failed = true;
+                    Failures++;
                     if (wait == 0) log(name + " could not be saved: " + ex.GetType().Name);      // once, not at every try
                     lock (gate)
                         if (!disposed)
@@ -65,6 +73,7 @@ namespace BetterNotifications
                             timer.Change(wait, Timeout.Infinite);
                         }
                 }
+                if (Tried != null) Tried();
                 return !Failed;
             }
         }
@@ -113,6 +122,8 @@ namespace BetterNotifications
     {
         public const string FileName = "clipboard.dat", MarkerName = "clipboard.keep";
         const string Pinned = "pinned";      // a line of the marker: whatever is pinned may stay too
+        const string Bad = "bad";            // another: a set aside file is to go as well
+        const int BadDays = 7;
         const int Version = 2;
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BetterNotifications Clipboard 1");
         static readonly Dictionary<string, Saver> erasing = new Dictionary<string, Saver>(StringComparer.OrdinalIgnoreCase);
@@ -123,7 +134,21 @@ namespace BetterNotifications
         readonly Action<string> log;
         readonly Action<int, Action> later;
         bool loaded, closed, cleared, clearedUnread, forgotten, noted;
-        int wait = 500;
+        int wait = 500, unreadable;
+
+        /// <summary>True once the file has failed to be read or written for some time, false again when it works.</summary>
+        public bool Broken { get; private set; }
+        /// <summary>Broken changed. May come on a background thread.</summary>
+        public event Action BrokenChanged;
+        internal int Patience { set { saver.Limit = value; } }
+
+        void Judge()
+        {
+            bool broken = saver.Stuck || !loaded && unreadable >= saver.Limit;
+            if (broken == Broken) return;
+            Broken = broken;
+            var h = BrokenChanged; if (h != null) h();
+        }
 
         sealed class Entry { public ClipData Data; public DateTime Time; public bool Pinned; public Guid Id; }
 
@@ -136,6 +161,7 @@ namespace BetterNotifications
             this.log = log ?? Log.Write;
             this.later = later ?? ClipWatcher.Later;
             saver = new Saver(FileName, delay, this.log);
+            saver.Tried = Judge;
             // A deletion still being tried would take the new files with it; its marker, or this, says what it was about
             Saver old;
             lock (erasing) { if (erasing.TryGetValue(this.folder, out old)) erasing.Remove(this.folder); }
@@ -170,10 +196,10 @@ namespace BetterNotifications
                     {
                         // Not ours to destroy: moved out of the way as it is. If even that fails, this is tried again.
                         log("Clipboard history could not be understood and was set aside: " + ex.GetType().Name);
-                        File.Delete(In(FileName + ".bad"));
-                        File.Move(In(FileName), In(FileName + ".bad"));
+                        SetAside();
                     }
                 }
+                if (keep != null && (keep.Count == 0 || keep.Contains(Bad))) cleared = true;      // a removal of everything, the old bad file too
                 if (keep != null) found.RemoveAll(e => !keep.Contains(e.Id.ToString("N")) && !(e.Pinned && keep.Contains(Pinned)));
                 if (clearedUnread) found.RemoveAll(e => !e.Pinned);
                 foreach (var e in found.Where(e => e.Data.Kind == ClipKind.Picture))
@@ -191,11 +217,32 @@ namespace BetterNotifications
                 noted = true;
                 if (!last) later(wait, () => Load(false));
                 wait = Math.Min(wait * 2, Saver.MaxWait);
+                unreadable++;
+                Judge();
                 return;
             }
             loaded = true;
+            Judge();
             foreach (var e in found) history.Restore(e.Data, e.Time, e.Pinned, e.Id);      // a picture without its file is left out here
             history.Restored();      // which saves: that also sweeps away files nothing refers to
+        }
+
+        /// <summary>
+        /// The index and its pictures are renamed, so that they are not swept away. They are kept for a week, or until the next
+        /// Clear or Forget. The index goes last: if something is held, all of this is simply done again.
+        /// </summary>
+        void SetAside()
+        {
+            string bad = In(FileName + ".bad");
+            if (File.Exists(bad))
+            {
+                foreach (var f in Directory.GetFiles(folder, "clip-*.pic.bad")) File.Delete(f);
+                File.Delete(bad);
+            }
+            foreach (var f in Directory.GetFiles(folder, "clip-*.pic").Where(f => f.EndsWith(".pic"))) File.Move(f, f + ".bad");
+            File.Move(In(FileName), bad);
+            try { File.SetLastWriteTimeUtc(bad, DateTime.UtcNow); }      // the week counts from now
+            catch (Exception ex) { log("Clipboard history: " + ex.GetType().Name); }
         }
 
         void OnCleared()
@@ -204,7 +251,7 @@ namespace BetterNotifications
             if (loaded) return;
             // The old file cannot be read yet, so it is noted that only its pinned entries are to stay
             clearedUnread = true;
-            var lines = history.Items.Select(i => i.Id.ToString("N")).Concat(new[] { Pinned }).ToArray();
+            var lines = history.Items.Select(i => i.Id.ToString("N")).Concat(new[] { Pinned, Bad }).ToArray();
             string marker = In(MarkerName);
             saver.Put(() =>
             {
@@ -225,6 +272,7 @@ namespace BetterNotifications
         void Sync(List<Entry> entries, bool dropBad)
         {
             if (entries.Count == 0 && !Directory.Exists(folder)) return;
+            Directory.CreateDirectory(folder);      // the first write: the sweep below looks into it
             var steps = new Saver.Steps();
             var wanted = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var e in entries.Where(e => e.Data.Kind == ClipKind.Picture))
@@ -234,15 +282,22 @@ namespace BetterNotifications
                 if (!File.Exists(path)) steps.Try(() => Saver.WriteWhole(path, ProtectedData.Protect(e.Data.Png, Entropy, DataProtectionScope.CurrentUser)));
             }
             // What was removed goes first, whether or not the index can be written
-            steps.Try(() => { foreach (var f in Directory.GetFiles(folder, "clip-*.pic*").Where(f => !wanted.Contains(f))) steps.Try(() => File.Delete(f)); });
-            if (dropBad) steps.Try(() => File.Delete(In(FileName + ".bad")));
+            string bad = In(FileName + ".bad");
+            bool keepBad = !dropBad && File.Exists(bad) && File.GetLastWriteTimeUtc(bad) > DateTime.UtcNow.AddDays(-BadDays);
+            bool badGone = keepBad || steps.Try(() => File.Delete(bad));
+            steps.Try(() =>
+            {
+                foreach (var f in Directory.GetFiles(folder, "clip-*.pic*").Where(f => !wanted.Contains(f) && !(keepBad && f.EndsWith(".bad"))))
+                    badGone &= steps.Try(() => File.Delete(f)) || !f.EndsWith(".bad");
+            });
             bool written = steps.Try(() =>
             {
                 if (entries.Count > 0) Saver.WriteWhole(In(FileName), Encode(entries));
                 else { File.Delete(In(FileName + ".tmp")); File.Delete(In(FileName)); }
             });
-            if (written) steps.Try(() => File.Delete(In(MarkerName)));
-            else steps.Try(() => File.WriteAllLines(In(MarkerName), entries.Select(e => e.Id.ToString("N")).ToArray()));
+            // The marker stays as long as the next start would have something to finish
+            if (written && (badGone || !dropBad)) steps.Try(() => File.Delete(In(MarkerName)));
+            else steps.Try(() => File.WriteAllLines(In(MarkerName), entries.Select(e => e.Id.ToString("N")).Concat(dropBad ? new[] { Bad } : new string[0]).ToArray()));
             steps.Done();
         }
 
