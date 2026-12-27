@@ -97,7 +97,7 @@ namespace BetterNotifications
                 {
                     var place = new RectangleF(x * k, 100 * k, 28 * k, 28 * k);
                     var r = IslandPicker.Label(place, 150 * k, (int)(360 * k), k);
-                    Eq(true, r.Left >= 0 && r.Right <= 360 * k && r.Bottom <= place.Top && r.Top >= 0, "the label is inside the island and above the row, " + x);
+                    Eq(true, r.Left >= 0 && r.Right <= 360 * k && r.Top >= place.Bottom, "the label is inside the island and below the row, " + x);
                 }
         }
 

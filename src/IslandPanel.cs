@@ -105,7 +105,7 @@ namespace BetterNotifications
         /// <summary>
         /// The mouse came over the opened island (true) or left the whole of it (false); the picker counts too. For pages that
         /// change by themselves: until the mouse has left, nothing may move and the height may not change, except by the
-        /// user's own wheel; a height that changes moves the picker under the mouse. After Closed the mouse counts as away,
+        /// user's own wheel: what is under the mouse must still be there when it clicks. After Closed the mouse counts as away,
         /// without a call. A click only reaches an item with the same Id, Index and Tag (Equals) as the one that was pressed,
         /// so put into Tag what a row stands for.
         /// </summary>
@@ -181,6 +181,8 @@ namespace BetterNotifications
         public readonly List<Item> Items = new List<Item>();
         /// <summary>The tallest content that fits on this screen, in units. A list can take as many rows as fit into it.</summary>
         public float MostHeight = 2000;
+        /// <summary>Pixels: the row of pages is above the content.</summary>
+        internal int Down;
 
         public PanelLayout(float k, bool rtl) { K = k; Rtl = rtl; }
 
@@ -188,6 +190,7 @@ namespace BetterNotifications
         public Item Add(int id, int index, float x, float y, float w, float h, bool mirror = true)
         {
             var r = IslandLayout.R(x + IslandLayout.Margin, y + IslandLayout.Margin, w, h, K);
+            r.Y += Down;
             if (Rtl && mirror) r.X = IslandLayout.S(IslandLayout.Width, K) - r.Right;
             var it = new Item { Kind = Kind.Panel, Id = id, Index = index, Rect = r, Mirror = mirror };
             Items.Add(it);

@@ -107,7 +107,8 @@ namespace BetterNotifications
             public readonly List<string> Log = new List<string>();
             public readonly IslandTextField Field = new IslandTextField(), Second = new IslandTextField();
             public string Fail = "";
-            public Action OnDragEnd, OnBuild, OnDraw, OnOpened, OnClosed;
+            public bool Files;
+            public Action OnClick, OnDragEnd, OnBuild, OnDraw, OnOpened, OnClosed;
             public float High = 120, Most;
             public int Again;
             void Do(string what) { Log.Add(what); if (Fail == what || Fail == "all") throw new InvalidOperationException("private words"); }
@@ -126,7 +127,8 @@ namespace BetterNotifications
                 return High;
             }
             public override void Draw(IslandCanvas c, PanelLayout l) { Do("Draw"); if (Again > 0) c.Again(Again); if (OnDraw != null) OnDraw(); }
-            public override void Click(Item it) { Do("Click"); }
+            public override void Click(Item it) { Do("Click"); if (OnClick != null) OnClick(); }
+            public override bool TakesFiles { get { return Files; } }
             public override bool Wheel(Item it, int steps) { Do("Wheel"); return true; }
             public override void Drag(Item it, Point at, DragStep step) { Do("Drag" + step); if (step == DragStep.End && OnDragEnd != null) OnDragEnd(); if (Fail == "Drag") throw new InvalidOperationException("private words"); }
             public void Change() { OnChanged(); }
