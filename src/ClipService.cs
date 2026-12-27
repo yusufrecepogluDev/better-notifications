@@ -19,6 +19,7 @@ namespace BetterNotifications
         public readonly Action<Action> Work;
         bool leftover = true;      // there may be files of ours that are not wanted
         bool watching;             // it should be watching
+        bool stuck;                // a stored file could not be removed
 
         /// <summary>Null while the page is off.</summary>
         public ClipHistory History { get; private set; }
@@ -43,7 +44,8 @@ namespace BetterNotifications
         /// <param name="page">the page is switched on</param>
         /// <param name="keep">and its list is to be stored</param>
         /// <param name="island">there is an island to show it on</param>
-        public void Apply(bool page, bool keep, bool island)
+        /// <param name="sure">the settings were really read: without that, only what the person switched off here is erased</param>
+        public void Apply(bool page, bool keep, bool island, bool sure = true)
         {
             bool changed = page != (History != null);
             if (!page)
@@ -51,7 +53,8 @@ namespace BetterNotifications
                 watching = false;
                 if (Watcher != null) Watcher.Dispose();
                 Watcher = null;
-                Unstore();
+                Unstore(sure);
+                if (History != null) TextRun.Forget();
                 History = null;
             }
             else
@@ -62,10 +65,11 @@ namespace BetterNotifications
                     History.Changed += removed => Raise();
                     Watcher = new ClipWatcher(History, clip, later);
                 }
-                if (!keep) Unstore();
+                if (!keep) Unstore(sure);
                 else if (Store == null)
                 {
                     leftover = true;
+                    stuck = false;
                     Store = new ClipStore(History, folder);
                     Store.BrokenChanged += () => post(Raise);
                     changed = true;
@@ -77,13 +81,18 @@ namespace BetterNotifications
         }
 
         /// <summary>Nothing of ours stays on disk. Also at a start with storing off: an earlier removal may not have got through.</summary>
-        void Unstore()
+        void Unstore(bool sure)
         {
-            if (Store != null) Store.Forget();      // if a file is held, the engine goes on trying
-            else if (leftover) ClipStore.Delete(folder);
+            if (Store != null) stuck = !Store.Forget();      // if a file is held, the engine goes on trying
+            else if (leftover && sure) stuck = !ClipStore.Delete(folder);
+            else return;
             Store = null;
             leftover = false;
         }
+
+        /// <summary>The saved history is to go and is still there.</summary>
+        public bool NotDeleted { get { return stuck && Store == null; } }
+        public void LookAgain() { if (stuck && ClipStore.Gone(folder)) stuck = false; }
 
         /// <summary>Puts an entry back on the clipboard; then it is the newest one.</summary>
         /// <param name="result">once, on this thread; not at all if another copy or switching off came first</param>
@@ -96,6 +105,14 @@ namespace BetterNotifications
                 if (ok && history.Items.Contains(item)) history.Add(item.Data);
                 result(ok);
             });
+        }
+
+        /// <summary>For the settings window: something is stored that the settings say is not to be.</summary>
+        public static bool StillStored(Settings s, string folder)
+        {
+            if (s.Unread || s.PageOn(IslandPanels.Find("clipboard")) && s.ClipboardKeep) return false;
+            try { return !ClipStore.Gone(folder); }
+            catch (Exception) { return false; }
         }
 
         public void Flush() { if (Store != null) Store.Flush(); }

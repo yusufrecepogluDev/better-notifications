@@ -15,6 +15,7 @@ namespace BetterNotifications
             Step("clip settings", ClipSettings); Step("clip service", ClipHolding); Step("clip copy back", ClipCopyBack); Step("clip page", ClipPage); Step("clip hidden", ClipHidden);
             Step("clip thumbs", ClipThumbs); Step("clip mouse", ClipStill);
             Step("clip late", ClipLate); Step("clip truth", ClipTruth); Step("clip clear unread", ClipClearUnread); Step("page scenes", PageScenes);
+            ClipReview();
         }
 
         static void WithFolder(Action<string> test)

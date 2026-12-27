@@ -19,6 +19,7 @@ namespace BetterNotifications
         bool hide, listening;
         string notice;
         long noticeAt;
+        int opening;                      // a late answer for an earlier opening does not close the island
         public Func<long> Uptime = Recent.Ticks;
 
         public ShelfPanel() : this(null) { }
@@ -58,12 +59,13 @@ namespace BetterNotifications
 
         public override void Opened()
         {
+            opening++;
             Listen(true);
             rows.ToTop();
             if (service != null) service.Look();
         }
 
-        public override void Closed() { Listen(false); rows.Closed(); notice = null; }
+        public override void Closed() { opening++; Listen(false); rows.Closed(); notice = null; }
         public override void Dispose() { Listen(false); }
 
         void Listen(bool on)
@@ -185,8 +187,9 @@ namespace BetterNotifications
                     c.G.SmoothingMode = mode;
                 }
             }
-            string where = e.Missing ? Lang.T("island.shelf.missing") : Path.GetDirectoryName(e.Path) ?? e.Path;
-            c.Label(e.Name, new Rectangle(text.X, it.Rect.Y + c.S(3), text.Width, c.S(18)), IslandCanvas.Body, false, e.Missing ? 110 : 240);
+            string where = e.Missing ? Lang.T("island.shelf.missing") : FileNames.Clean(Path.GetDirectoryName(e.Path) ?? e.Path);
+            string name = FileNames.Fit(FileNames.Clean(e.Name), s => IslandCanvas.TextWidth(s, IslandCanvas.Body, false, c.K) <= text.Width - 1);
+            c.Label(name, new Rectangle(text.X, it.Rect.Y + c.S(3), text.Width, c.S(18)), IslandCanvas.Body, false, e.Missing ? 110 : 240);
             c.Label(where, new Rectangle(text.X, it.Rect.Y + c.S(20), text.Width, c.S(16)), IslandCanvas.Small, false, e.Missing ? 150 : 130);
         }
 
@@ -214,8 +217,8 @@ namespace BetterNotifications
             if (e == null || !s.Items.Contains(e)) return;
             if (it.Id == DropId) { s.Remove(e); OnChanged(); return; }
             if (e.Missing || service == null || it.Id != RowId && it.Id != ShowId) return;
-            CloseIsland();
-            service.Open(e.Path, it.Id == ShowId);
+            int now = opening;
+            service.Open(e, it.Id == ShowId, ok => { if (ok && now == opening) CloseIsland(); });      // not there: it stays, and the row says so
         }
 
         public override bool Wheel(Item it, int steps) { return Visible && rows.Wheel(steps); }

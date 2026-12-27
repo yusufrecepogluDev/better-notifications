@@ -766,7 +766,16 @@ namespace BetterNotifications.Ui
             {
                 var p = info;
                 Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v));
-                if (p.Key == "clipboard") Switch("island.clipboard.keep", () => S.ClipboardKeep, v => S.ClipboardKeep = v);
+                if (p.Key == "clipboard")
+                {
+                    Switch("island.clipboard.keep", () => S.ClipboardKeep, v => S.ClipboardKeep = v);
+                    if (ClipService.StillStored(S, Settings.Dir) && !Settings.Load().Unread)
+                    {
+                        var still = Soft(Lang.T("island.clipboard.notdeleted"), 12.5);
+                        still.Margin = new Thickness(14, 10, 14, 10);
+                        AddRow(still, 14);
+                    }
+                }
             }
 
             Group(Lang.T("island.setup"));

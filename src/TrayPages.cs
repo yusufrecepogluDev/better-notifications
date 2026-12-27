@@ -15,7 +15,7 @@ namespace BetterNotifications
 
         void ApplyPages()
         {
-            clips.Apply(Settings.PageOn(IslandPanels.Find("clipboard")), Settings.ClipboardKeep, Settings.Island != IslandMode.Off);
+            clips.Apply(Settings.PageOn(IslandPanels.Find("clipboard")), Settings.ClipboardKeep, Settings.Island != IslandMode.Off, !Settings.Unread);
             // Read only once the page is wanted; switched off again it stays, as what is on it does
             if (shelf == null && Settings.PageOn(IslandPanels.Find("shelf"))) shelf = ShelfService.Current = new ShelfService(new FileShelf(Settings.Dir), OnUi);
         }

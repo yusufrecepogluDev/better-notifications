@@ -17,6 +17,7 @@ namespace BetterNotifications
         readonly Action<Action> post, work;
         readonly Action<string, bool> open;
         public event Action Changed;
+        bool looking, again;
 
         /// <param name="post">runs an action on the UI thread</param>
         /// <param name="work">runs a job away from it</param>
@@ -24,7 +25,8 @@ namespace BetterNotifications
         public ShelfService(FileShelf shelf, Action<Action> post, Action<Action> work = null, Action<string, bool> open = null)
         {
             Shelf = shelf; this.post = post;
-            this.work = work ?? (a => ThreadPool.QueueUserWorkItem(delegate { a(); }));
+            // Threads of its own: a network drive that is away must not use up the pool's, which the savers need
+            this.work = work ?? (a => new Thread(() => a()) { IsBackground = true }.Start());
             this.open = open ?? Open_;
             shelf.Changed += Raise;
             shelf.BrokenChanged += () => post(Raise);
@@ -39,27 +41,52 @@ namespace BetterNotifications
             return n;
         }
 
-        /// <summary>Asks the disk which entries are still there.</summary>
+        /// <summary>Asks the disk which entries are still there: one look at a time, and once more if asked meanwhile.</summary>
         public void Look()
         {
+            if (looking) { again = true; return; }
             var items = new ShelfItem[Shelf.Items.Count];
             Shelf.Items.CopyTo(items, 0);
             if (items.Length == 0) return;
+            var stamps = Array.ConvertAll(items, i => i.Stamp);
+            looking = true;
             work(() =>
             {
-                var missing = new bool[items.Length];
-                var folder = new bool[items.Length];
                 for (int i = 0; i < items.Length; i++)
                 {
-                    folder[i] = Directory.Exists(items[i].Path);
-                    missing[i] = !folder[i] && !File.Exists(items[i].Path);
+                    var item = items[i];
+                    int stamp = stamps[i];
+                    bool folder = Directory.Exists(item.Path), missing = !folder && !File.Exists(item.Path);
+                    // Each as soon as it is known; dropped if something newer was learnt about the entry meanwhile
+                    post(() => { if (item.Stamp == stamp) Mark(item, missing, folder); });
                 }
-                post(() => Shelf.Mark(items, missing, folder));
+                post(() =>
+                {
+                    looking = false;
+                    if (!again) return;
+                    again = false;
+                    Look();
+                });
             });
         }
 
+        void Mark(ShelfItem item, bool missing, bool folder) { Shelf.Mark(new[] { item }, new[] { missing }, new[] { folder }); }
+
         /// <param name="inFolder">show it in its folder instead of opening it</param>
-        public void Open(string path, bool inFolder) { open(path, inFolder); }
+        /// <param name="result">on the UI thread; false: it is not there any more, and the entry says so</param>
+        public void Open(ShelfItem item, bool inFolder, Action<bool> result)
+        {
+            work(() =>
+            {
+                bool there = Directory.Exists(item.Path) || File.Exists(item.Path);
+                if (there) open(item.Path, inFolder);
+                post(() =>
+                {
+                    if (!there) { item.Stamp++; Mark(item, true, item.IsFolder); }
+                    result(there);
+                });
+            });
+        }
 
         static void Open_(string path, bool inFolder)
         {

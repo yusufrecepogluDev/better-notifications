@@ -89,7 +89,8 @@ namespace BetterNotifications
     /// </summary>
     sealed class ClipHistory
     {
-        public const int PreviewLength = 80;
+        public const int PreviewLength = 80, SearchLength = 20000;
+        internal int Finds;
 
         public readonly int MaxCount;
         public readonly long MaxBytes, MaxItemBytes;
@@ -189,11 +190,15 @@ namespace BetterNotifications
         /// <summary>Entries whose text or file paths contain the words, ignoring case and accents. An empty search gives everything; pictures have no text.</summary>
         public List<ClipItem> Find(string query)
         {
+            Finds++;
             if (string.IsNullOrEmpty(query)) return items.ToList();
             string q = Folded(query);
-            return items.Where(i => i.Kind == ClipKind.Text ? Filter.Has(Folded(i.Data.Text), q)
+            return items.Where(i => i.Kind == ClipKind.Text ? Filter.Has(Folded(Head(i.Data.Text)), q)
                 : i.Kind == ClipKind.Files && i.Data.Files.Any(f => Filter.Has(Folded(f), q))).ToList();
         }
+
+        /// <summary>What of a text is searched: folding megabytes at every key would hold up the window.</summary>
+        static string Head(string s) { return s.Length > SearchLength ? s.Substring(0, SearchLength) : s; }
 
         /// <summary>Line breaks count as spaces and all four Turkish i's as one: someone searching may not have them on the keyboard.</summary>
         static string Folded(string s) { return ClipItem.OneLine(s, int.MaxValue).Replace('\u0130', 'i').Replace('\u0131', 'i').Replace('I', 'i'); }

@@ -80,6 +80,9 @@ namespace BetterNotifications
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
+        /// <summary>The file is there and could not be read: these are stand-ins, and nothing may be written or erased because of them.</summary>
+        public bool Unread;
+
         public static string Dir
         {
             get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "BetterNotifications"); }
@@ -146,14 +149,34 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ load / save
 
-        public static Settings Load()
+        /// <summary>
+        /// What holds after a change from the settings window. While ours are stand-ins the file is tried again first, and wins:
+        /// the change was made to stand-ins.
+        /// </summary>
+        public static Settings Take(Settings current, string fromWindow, string path = null)
+        {
+            if (current.Unread)
+            {
+                var read = Load(path);
+                if (!read.Unread) return read;
+            }
+            var s = Parse(fromWindow);
+            s.Unread = current.Unread;
+            return s;
+        }
+
+        public static Settings Load(string path = null)
         {
             try
             {
-                if (File.Exists(FilePath)) return Parse(File.ReadAllText(FilePath, Encoding.UTF8));
+                if (File.Exists(path ?? FilePath)) return Parse(File.ReadAllText(path ?? FilePath, Encoding.UTF8));
                 return MigrateOld() ?? new Settings();
             }
-            catch (Exception ex) { Log.Write("Settings could not be read: " + ex.GetType().Name); return new Settings(); }
+            catch (Exception ex)
+            {
+                Log.Write("Settings could not be read: " + ex.GetType().Name);
+                return new Settings { Unread = ex is IOException || ex is UnauthorizedAccessException };
+            }
         }
 
         public static Settings Parse(string text)
@@ -307,16 +330,18 @@ namespace BetterNotifications
             return sb.ToString();
         }
 
-        public void Save()
+        public void Save(string path = null)
         {
+            if (Unread) return;      // never over a file that was not read
             try
             {
-                Directory.CreateDirectory(Dir);
+                string file = path ?? FilePath;
+                Directory.CreateDirectory(Path.GetDirectoryName(file));
                 // Write next to the old file first, so a crash never leaves half a settings file.
-                string tmp = FilePath + ".tmp";
+                string tmp = file + ".tmp";
                 File.WriteAllText(tmp, Serialize(), new UTF8Encoding(true));
-                if (File.Exists(FilePath)) File.Replace(tmp, FilePath, null);
-                else File.Move(tmp, FilePath);
+                if (File.Exists(file)) File.Replace(tmp, file, null);
+                else File.Move(tmp, file);
             }
             catch (Exception ex) { Log.Write("Settings could not be saved: " + ex.GetType().Name); }
         }

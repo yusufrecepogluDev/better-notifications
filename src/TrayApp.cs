@@ -64,6 +64,7 @@ namespace BetterNotifications
             tray.BalloonTipClicked += delegate { if (watcher.State == WatcherState.NoPermission) OpenPermission(); else OpenSettings(); };
 
             saveTimer.Tick += delegate { saveTimer.Stop(); Settings.Save(); };
+            if (Settings.Unread) ReadLater();
             watcher = new NotificationWatcher(Settings.Clone());
             watcher.Arrived += t => OnUi(() => Show(t));
             overlay.Clicked += t =>
@@ -313,15 +314,18 @@ namespace BetterNotifications
             {
                 case Note.Hello:
                     uiLink = (IntPtr)long.Parse(text);
+                    Reread();
                     Tell(Note.Settings, Settings.Serialize());
                     TellStatus();
                     TellDiscord();
                     break;
                 case Note.Change:
-                    Settings = Settings.Parse(text);
+                    bool stand = Settings.Unread;
+                    Settings = Settings.Take(Settings, text);
                     Lang.Use(Settings.Language);
                     Apply();
                     Status();
+                    if (stand && !Settings.Unread) Tell(Note.Settings, Settings.Serialize());
                     break;
                 case Note.Test: OnUi(Test); break;
                 case Note.TestSound: OnUi(() => Chime.Play(Settings, Settings.SoundFor(text), false)); break;
@@ -333,6 +337,30 @@ namespace BetterNotifications
                     break;
                 case Note.DiscordDisconnect: island.Discord.SignOut(); TellDiscord(); break;
             }
+        }
+
+        /// <summary>The settings file was held at the start: tried again until it can be read. Until then nothing is saved.</summary>
+        void ReadLater()
+        {
+            var again = new Timer { Interval = 5000 };
+            again.Tick += delegate
+            {
+                Reread();
+                if (!Settings.Unread) again.Dispose();
+            };
+            again.Start();
+        }
+
+        void Reread()
+        {
+            if (!Settings.Unread) return;
+            var read = Settings.Load();
+            if (read.Unread) return;
+            Settings = read;
+            Lang.Use(read.Language);
+            Apply();
+            Status();
+            Tell(Note.Settings, read.Serialize());
         }
 
         void TellDiscord() { Tell(Note.DiscordState, (int)island.Discord.State.Status + " " + (island.Discord.HasSecret ? "1" : "0")); }

@@ -21,13 +21,15 @@ namespace BetterNotifications
         readonly SteadyList<ClipItem> rows;
         bool hide, listening;
         string notice;                    // a passing one, and since when
-        long noticeAt, askedAt;
+        long noticeAt, askedAt, clickedAt;
         bool asking;                      // "clear all" was clicked and pinned ones are left: once more takes them
         int opening;                      // a late answer for an earlier opening is dropped
         readonly Dictionary<ClipItem, Bitmap> thumbs = new Dictionary<ClipItem, Bitmap>();
         readonly HashSet<ClipItem> tried = new HashSet<ClipItem>();
         readonly Dictionary<ClipItem, string[]> lines = new Dictionary<ClipItem, string[]>();
         float linesWidth;
+
+        List<ClipItem> found;             // what the layout under way lists, searched once
 
         public IslandTextField Field { get { return field; } }
         public Func<long> Uptime = Recent.Ticks;
@@ -39,9 +41,9 @@ namespace BetterNotifications
         public ClipPanel(ClipService service)
         {
             this.service = service;
-            rows = new SteadyList<ClipItem>(Listed, Shown);
+            rows = new SteadyList<ClipItem>(() => found ?? Listed(), Shown);
             field.Hint = Lang.T("island.clipboard.search");
-            field.Changed += delegate { rows.ToTop(); OnChanged(); };
+            field.Changed += delegate { asking = false; rows.ToTop(); OnChanged(); };
         }
 
         ClipHistory History { get { return made ?? (service == null ? null : service.History); } }
@@ -75,7 +77,13 @@ namespace BetterNotifications
 
         public override void Start() { if (service == null) service = ClipService.Current; }
         public override void SettingsChanged(Settings s) { hide = s.HideFromCapture; field.Hint = Lang.T("island.clipboard.search"); lines.Clear(); }
-        public override void Opened() { opening++; Listen(true); rows.ToTop(); }
+        public override void Opened()
+        {
+            opening++;
+            Listen(true);
+            rows.ToTop();
+            if (service != null) service.LookAgain();
+        }
 
         public override void Closed()
         {
@@ -94,6 +102,17 @@ namespace BetterNotifications
         {
             foreach (var b in thumbs.Values) b.Dispose();
             thumbs.Clear(); tried.Clear(); lines.Clear();
+        }
+
+        /// <summary>What was kept for drawing entries that are gone.</summary>
+        void Prune(ClipHistory h)
+        {
+            if (h == null) { Drop(); return; }
+            if (tried.Count == 0 && lines.Count == 0) return;
+            var have = new HashSet<ClipItem>(h.Items);
+            foreach (var gone in thumbs.Keys.Where(e => !have.Contains(e)).ToList()) { thumbs[gone].Dispose(); thumbs.Remove(gone); }
+            tried.RemoveWhere(e => !have.Contains(e));
+            foreach (var gone in lines.Keys.Where(e => !have.Contains(e)).ToList()) lines.Remove(gone);
         }
 
         void Listen(bool on)
@@ -142,18 +161,20 @@ namespace BetterNotifications
             if (!Visible) { l.Text(HiddenId, 0, 0, 0, w, High); return High; }
             var h = History;
             l.Field(SearchId, field, 0, 0, w, 30);
-            var list = Listed();
+            Prune(h);
+            var list = found = Listed();
             var slots = rows.Take(Math.Max(1, Math.Min(Shown, (int)((l.MostHeight - Top) / High))));
+            found = null;
 
             // The line between the box and the rows is always there, so that nothing below it ever moves for it
             float clear = 0;
-            if (h != null && h.Items.Count > 0)
+            if (h != null && h.Items.Count > 0 && field.Text.Length == 0)      // not while a part is hidden by the search
             {
                 clear = Math.Min(w, IslandCanvas.TextWidth(ClearText, IslandCanvas.Small, false, l.K) / l.K + 20);
                 l.Add(ClearId, 0, w - clear, 36, clear, 22);
             }
             string say = notice;
-            if (say == null && service != null && made == null) say = service.Broken ? Lang.T("island.clipboard.unsaved") : service.Blind ? Lang.T("island.clipboard.blind") : null;
+            if (say == null && service != null && made == null) say = service.Broken ? Lang.T("island.clipboard.unsaved") : service.Blind ? Lang.T("island.clipboard.blind") : service.NotDeleted ? Lang.T("island.clipboard.notdeleted") : null;
             if (say != null) l.Text(NoticeId, 0, 0, 36, w - clear - 6, 22).Tag = say;
 
             bool any = false;
@@ -228,7 +249,7 @@ namespace BetterNotifications
             }
             else if (e.Kind == ClipKind.Files)
             {
-                first = e.Preview;
+                first = Names(c, e, text.Width);
                 second = e.Data.Files.Length == 1 ? Lang.T("island.clipboard.file") : Lang.T("island.clipboard.files", e.Data.Files.Length);
                 alpha = 160;
             }
@@ -254,10 +275,23 @@ namespace BetterNotifications
             return Lang.T("island.notifications.day", min / 1440);
         }
 
+        /// <summary>The files' names, each cut where it must be so that its ending still shows.</summary>
+        string Names(IslandCanvas c, ClipItem e, int width)
+        {
+            Fitted(width);
+            string[] two;
+            if (lines.TryGetValue(e, out two)) return two[0];
+            string s = FileNames.List(e.Data.Files, t => IslandCanvas.TextWidth(t, IslandCanvas.Body, false, c.K), width - 1);
+            lines[e] = new[] { s, "" };
+            return s;
+        }
+
+        void Fitted(int width) { if (linesWidth != width) { lines.Clear(); linesWidth = width; } }
+
         /// <summary>A text on two lines, broken between words where that loses little.</summary>
         string[] Lines(IslandCanvas c, ClipItem e, int width)
         {
-            if (linesWidth != width) { lines.Clear(); linesWidth = width; }
+            Fitted(width);
             string[] two;
             if (lines.TryGetValue(e, out two)) return two;
             string s = ClipItem.OneLine(e.Data.Text, LongestText);
@@ -307,7 +341,7 @@ namespace BetterNotifications
                     var small = Small(png);
                     if (small != null) Post(() =>
                     {
-                        if (now != opening) { small.Dispose(); return; }
+                        if (now != opening || History == null || !History.Items.Contains(e)) { small.Dispose(); return; }
                         thumbs[e] = small;
                         Redraw();
                     });
@@ -369,19 +403,25 @@ namespace BetterNotifications
             }
         }
 
-        /// <summary>Pinned ones stay; asked a second time, and not by a double click, they go too.</summary>
+        /// <summary>
+        /// Pinned ones stay; asked a second time they go too. Not by a double click, however slow, nor by clicking on and on:
+        /// every click that comes too soon starts the wait anew.
+        /// </summary>
         void Clear(ClipHistory h)
         {
-            if (asking)
+            long now = Uptime(), before = clickedAt;
+            clickedAt = now;
+            if (asking && now - askedAt < AskMs)
             {
-                if (Uptime() - askedAt < Math.Min(SystemInformation.DoubleClickTime, 900)) return;
+                if (now - before < SettleTime.TotalMilliseconds) return;
                 asking = false;
                 h.Clear(true);
             }
             else
             {
                 h.Clear();
-                if (h.Items.Count > 0) { asking = true; askedAt = Uptime(); }
+                asking = h.Items.Count > 0;
+                askedAt = now;
             }
             OnChanged();
         }

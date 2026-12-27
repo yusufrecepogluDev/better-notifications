@@ -183,6 +183,8 @@ namespace BetterNotifications
         Point dragAt;                       // the last point of a drag on a page
         Point pressedAt;                    // where the button went down on the island
         bool pulling;                       // one of our rows is being dragged out as a file
+        int closedByPage;                   // when a page last closed the island, or 0
+        bool spent;                         // the press under way is the second click of a double click that closed it
         /// <summary>Starts the Windows drag of files; returns when it is over. A copy only: the target may not move them. Tests give their own.</summary>
         internal Action<string[]> StartDrag;
         /// <summary>Tests: everything runs, but no window is made and nothing real is read.</summary>
@@ -1474,7 +1476,8 @@ namespace BetterNotifications
             if (shown) { Retarget(IslandMotion.Move.Close); Kick(); }
         }
 
-        void SetPage(string key)
+        /// <param name="keep">the user's own choice, so the page to open next time</param>
+        void SetPage(string key, bool keep = true)
         {
             if (pageKey == key || !PageOn(key)) return;
             bool open = expanded;
@@ -1492,8 +1495,7 @@ namespace BetterNotifications
             Use(key);
             menu = IslandMenu.None; scroll = 0;
             outputs.ClearError();
-            memory.Page = key;
-            SaveMemory();
+            if (keep) { memory.Page = key; SaveMemory(); }
             if (page == IslandPage.Media) { ReadVolumes(); volTimer.Start(); } else volTimer.Stop();
             if (page == IslandPage.Hub) hub.Refresh(); else hub.Clear();
             OpenPanel();
@@ -1688,6 +1690,9 @@ namespace BetterNotifications
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            // A row's click closes the island; the second click of a double click must not bring it back
+            spent = !expanded && closedByPage != 0 && unchecked(Environment.TickCount - closedByPage) < IslandPanel.SettleTime.TotalMilliseconds;
+            if (spent) return;
             hoverTimer.Stop();
             // Right after the mouse alone opened it, a click was meant to open it: it must not press what has just appeared there. It can still become a move.
             bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;
@@ -1726,6 +1731,7 @@ namespace BetterNotifications
         {
             base.OnMouseUp(e);
             if (e.Button != MouseButtons.Left) return;
+            if (spent) { spent = false; return; }
             if (moving)
             {
                 bool wasMove = moved;
@@ -1755,7 +1761,7 @@ namespace BetterNotifications
                 if (!ClientRectangle.Contains(e.Location)) closeTimer.Start();
                 return;
             }
-            if (!expanded) { if (bounds.Contains(Cursor.Position)) Expand(); return; }
+            if (!expanded) { if (bounds.Contains(world.Mouse)) Expand(); return; }
             var it = layout.At(ToLayout(e.Location));
             var was = pressed;
             pressed = null;
@@ -1801,7 +1807,7 @@ namespace BetterNotifications
             if (pulling || !shown || target == null) return false;
             closeTimer.Stop(); hoverTimer.Stop();
             if (!expanded) Expand(target.Info.Key);
-            else if (pageKey != target.Info.Key) SetPage(target.Info.Key);
+            else if (pageKey != target.Info.Key) SetPage(target.Info.Key, false);      // only passing by, so far
             return expanded && pageKey == target.Info.Key;
         }
 
@@ -1814,6 +1820,8 @@ namespace BetterNotifications
         internal void FilesDropped(string[] paths)
         {
             if (paths == null || paths.Length == 0 || !FilesOver()) return;
+            memory.Page = pageKey;
+            SaveMemory();
             var p = panel;
             Ask(p, "DropFiles", () => p.DropFiles(paths));
         }
@@ -2061,7 +2069,7 @@ namespace BetterNotifications
         Settings IIslandHost.Settings { get { return cfg; } }
         void IIslandHost.Rebuild(IslandPanel p) { Rebuild(p); }
         void IIslandHost.Redraw(IslandPanel p) { if (!IsDisposed && shown && expanded && p == panel && p.IsOpen && !inPanel && !settling) Draw(); }
-        void IIslandHost.CloseIsland() { if (inPanel) post(Collapse); else Collapse(); }
+        void IIslandHost.CloseIsland() { closedByPage = Environment.TickCount | 1; if (inPanel) post(Collapse); else Collapse(); }
         void IIslandHost.OpenSettings(string name) { if (inPanel) { post(delegate { ((IIslandHost)this).OpenSettings(name); }); return; } if (OpenSettings != null) OpenSettings(name); Collapse(); }
         void IIslandHost.EndTyping() { StopTyping(); if (!inPanel) Kick(); }
         void IIslandHost.Post(Action a) { post(delegate { if (!IsDisposed) Ask(null, "Post", a); }); }

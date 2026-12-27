@@ -11,6 +11,7 @@ namespace BetterNotifications
         public readonly string Path;
         public bool Missing { get; internal set; }
         public bool IsFolder { get; internal set; }      // known once it was looked at
+        internal int Stamp;                              // counts up when a newer answer than a running look's is in
         public string Name { get { return ClipItem.NameOf(Path); } }
         internal ShelfItem(string path) { Path = path; }
     }
@@ -116,7 +117,9 @@ namespace BetterNotifications
             {
                 if (string.IsNullOrEmpty(path) || !System.IO.Path.IsPathRooted(path)) return null;
                 if (!(path.StartsWith(@"\\") || path.Length > 2 && path[1] == ':' && (path[2] == '\\' || path[2] == '/'))) return null;      // "\x" and "C:x" depend on where we are
-                string full = System.IO.Path.GetFullPath(path);
+                // "~" is hidden from GetFullPath, which would ask the disk for the long name, on this thread
+                if (path.IndexOf('\uE000') >= 0) return null;
+                string full = System.IO.Path.GetFullPath(path.Replace('~', '\uE000')).Replace('\uE000', '~');
                 return full.Length > System.IO.Path.GetPathRoot(full).Length ? full.TrimEnd('\\') : full;
             }
             catch (Exception) { return null; }

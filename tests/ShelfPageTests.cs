@@ -10,7 +10,7 @@ namespace BetterNotifications
     /// <summary>The page "shelf", dropping onto the island and dragging out of it. No real drag, nothing is opened.</summary>
     static partial class Tests
     {
-        static void ShelfPageTests() { Step("shelf page", ShelfPage); Step("shelf island", ShelfInIsland); Step("shelf truth", ShelfTruth); }
+        static void ShelfPageTests() { Step("shelf page", ShelfPage); Step("shelf island", ShelfInIsland); Step("shelf truth", ShelfTruth); ShelfReview(); }
 
         static void ShelfPage()
         {
@@ -43,16 +43,17 @@ namespace BetterNotifications
 
                     page.Click(of(ShelfPanel.RowId, "a.txt"));
                     page.Click(of(ShelfPanel.ShowId, "sub"));
+                    Action drain = () => { while (waiting.Count > 0) { var w = waiting[0]; waiting.RemoveAt(0); w(); } };
+                    drain();
                     Eq("open a.txt|show sub", string.Join("|", opened.ToArray()), "a click opens, the second button shows it in its folder");
                     Eq(2, host.Closed, "either closes the island: a window comes up");
                     Eq(a, page.DragOut(of(ShelfPanel.RowId, "a.txt")).Single(), "pulled out: its path");
 
                     File.Delete(a);
-                    waiting.Clear();
                     page.Closed(); page.Opened();
                     Eq(false, of(ShelfPanel.RowId, "a.txt").Tag == null || ((ShelfItem)of(ShelfPanel.RowId, "a.txt").Tag).Missing, "not looked at on the UI thread");
                     int before = changed;
-                    foreach (var w in waiting.ToArray()) w();
+                    drain();
                     Eq(true, ((ShelfItem)of(ShelfPanel.RowId, "a.txt").Tag).Missing && changed > before, "looked at away from it, then shown as missing");
                     Draws(page, build());
                     opened.Clear();
