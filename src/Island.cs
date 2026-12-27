@@ -141,7 +141,9 @@ namespace BetterNotifications
         bool moving, moved;                 // the left button is down on the island itself; it has gone far enough to be a move
         int moveFromX, moveFromShift;
         TimeSpan seekDrag, seekTarget, seekBasePos;
-        DateTime seekBaseAt, seekSentAt;
+        DateTime seekBaseAt;
+        double seekSentAt;
+        MediaInfo laidFor;                  // what played when the island was last laid out
         string seekBaseKey = "", seekDragKey = "";
         bool seekPending;
         SizeF cur, from;
@@ -252,7 +254,7 @@ namespace BetterNotifications
             volTimer.Tick += delegate
             {
                 if (dragging != Kind.Empty) return;
-                if (seekPending && DateTime.UtcNow - seekSentAt > TimeSpan.FromSeconds(3)) seekPending = false;     // the player ignored it: show where it really is
+                if (seekPending && Ticks - seekSentAt > 3000) seekPending = false;     // the player ignored it: show where it really is
                 bool was = appOk, wasPcM = pcMuted, wasAppM = appMuted, wasPcK = pcKnown;
                 float wasPcL = pcLevel, wasAppL = appLevel;
                 ReadVolumes();
@@ -1197,7 +1199,7 @@ namespace BetterNotifications
 
         IslandView View()
         {
-            var m = media.Current;
+            var m = laidFor = media.Current;
             return new IslandView
             {
                 Page = page, Build = BuildPanel, Room = Room, Pages = pages.Count, Current = pages.FindIndex(p => p.Info.Key == pageKey), Rtl = Lang.RightToLeft,
@@ -1433,7 +1435,7 @@ namespace BetterNotifications
         {
             if (dragging == Kind.Seek) return seekDrag;
             if (seekPending) return seekTarget;
-            return m.PositionNow(DateTime.UtcNow);
+            return m.PositionNow();
         }
 
         void ClearSeekIfUpdated(MediaInfo m)
@@ -1446,7 +1448,7 @@ namespace BetterNotifications
         {
             seekPending = true;
             seekTarget = target;
-            seekSentAt = DateTime.UtcNow;
+            seekSentAt = Ticks;
             seekBaseKey = m.Key;
             seekBasePos = m.Position;
             seekBaseAt = m.PositionAt;
@@ -1676,9 +1678,17 @@ namespace BetterNotifications
 
         void OnTimeline()
         {
+            bool waited = seekPending;
             ClearSeekIfUpdated(media.Current);
-            if (!shown || !expanded) return;
+            if (!shown || !expanded || waited == seekPending && LooksAs(laidFor, media.Current)) return;
             if (page == IslandPage.Media || FollowingPage) Rebuild();
+        }
+
+        /// <summary>Some players report their place all the time: a report that changes nothing to see paints nothing.</summary>
+        static bool LooksAs(MediaInfo a, MediaInfo b)
+        {
+            return a != null && b != null && a.Key == b.Key && a.Length == b.Length && a.CanSeek == b.CanSeek && a.Playing == b.Playing && a.PlaybackRate == b.PlaybackRate
+                && Math.Abs((a.PositionNow() - b.PositionNow()).TotalSeconds) < .2;
         }
 
         bool FollowingPage { get { bool yes = false; if (page == IslandPage.Panel && panel != null) Ask(panel, "FollowsMedia", () => yes = panel.FollowsMedia); return yes; } }
@@ -1689,7 +1699,7 @@ namespace BetterNotifications
             get
             {
                 var m = media.Current;
-                if (seekPending && DateTime.UtcNow - seekSentAt > TimeSpan.FromSeconds(3)) seekPending = false;     // the player ignored it
+                if (seekPending && Ticks - seekSentAt > 3000) seekPending = false;     // the player ignored it
                 return m == null ? TimeSpan.Zero : DisplayedPosition(m);
             }
         }
@@ -2506,6 +2516,7 @@ namespace BetterNotifications
         internal int NextFrame { get { return anim.Enabled ? anim.Interval : 0; } }
         internal Size Now { get { return bounds.Size; } }
         internal void Music_(MediaInfo m) { media.Fake(m); OnMedia(); }
+        internal void Timeline_(MediaInfo m) { media.Fake(m); OnTimeline(); }
         internal bool Ticking { get { return volTimer.Enabled || tickTimer.Enabled; } }
         internal float FlashSeen { get { return flash == null ? 0 : flashA; } }
         internal string FlashText { get { return flash == null ? "" : flash.Text; } }

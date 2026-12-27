@@ -4,6 +4,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 
 namespace BetterNotifications
 {
@@ -29,17 +30,18 @@ namespace BetterNotifications
         public const int Line = 1, Status = 2, Again = 3, Setup = 4, Credit = 5, Head = 6;
         public const float Height = 212, Top = 24, Bottom = 188, Size = 13.5f;
         const float Foot = 192, TextRow = 19, Gap = 5, Side = 6;
-        const int GlideMs = 260;
+        const int GlideMs = 260, Around = 6;     // rows each side of the middle one that are wrapped: more than fit
         static readonly TimeSpan Looking = TimeSpan.FromSeconds(4);      // after the wheel, before it returns to the song
         public const string CreditUrl = "https://lrclib.net/";
 
-        sealed class Row { public string[] Parts; public float Y, H; public LyricLine Timed; }
+        sealed class Row { public string Text; public string[] Parts; public float Y, H; public LyricLine Timed; }      // Parts: null until it comes near
 
         LyricsService source;
         readonly Action<string> open;
         Lyrics shown;                   // the words the rows were made of
         Row[] rows = new Row[0];
         float rowsK;
+        int anchor;                     // the row the view is at
         float at, from;                 // the row column is moved up by this much; the glide comes from there
         TimeSpan glideStart = TimeSpan.FromDays(-1);
         TimeSpan? moved;                // the rows last moved by themselves or by a click
@@ -85,7 +87,7 @@ namespace BetterNotifications
         public override void Start() { if (source == null) Use(new LyricsService(Post)); }
         public override void Dispose() { if (source != null) source.Dispose(); Use(null); Reset(); }
         public override bool NothingToShow { get { return Player == null || Player.Media == null; } }
-        public override void SettingsChanged(Settings s) { if (source != null) source.Again(); rowsK = 0; }
+        public override void SettingsChanged(Settings s) { if (source != null) source.Internet(s.Internet); rowsK = 0; }
 
         public override void Closed()
         {
@@ -133,35 +135,78 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ layout
 
-        /// <summary>At most two rows, broken at a space where there is one. What does not fit into the second is cut there when drawn.</summary>
-        public static string[] Wrap(string s, float width, float k)
+        /// <summary>How wide it will be, without drawing anything: pictures (emoji, notes) are guessed, generously.</summary>
+        static float Wide(string s, Font f)
         {
-            if (IslandCanvas.TextWidth(s, Size, true, k) <= width) return new[] { s };
+            if (!EmojiText.NeedsColor(s)) return TextRun.Measure(s, f);
+            var plain = new StringBuilder(s.Length);
+            int pictures = 0;
+            for (var e = StringInfo.GetTextElementEnumerator(s); e.MoveNext(); )
+                if (EmojiText.NeedsColor(e.GetTextElement())) pictures++; else plain.Append(e.GetTextElement());
+            return TextRun.Measure(plain.ToString(), f) + pictures * 1.4f * f.Size;
+        }
+
+        /// <returns>how many of the text's characters fit, never half of one</returns>
+        static int Fit(string s, float width, Font f)
+        {
             var cuts = StringInfo.ParseCombiningCharacters(s);
             int lo = 1, hi = cuts.Length - 1, fit = 1;
             while (lo <= hi)
             {
                 int mid = (lo + hi) / 2;
-                if (IslandCanvas.TextWidth(s.Substring(0, cuts[mid]), Size, true, k) <= width) { fit = mid; lo = mid + 1; } else hi = mid - 1;
+                if (Wide(s.Substring(0, cuts[mid]), f) <= width) { fit = mid; lo = mid + 1; } else hi = mid - 1;
             }
-            int end = fit < cuts.Length ? cuts[fit] : s.Length;
-            int space = s.LastIndexOf(' ', Math.Min(end, s.Length - 1));
-            if (space > 0) end = space;
-            return new[] { s.Substring(0, end).TrimEnd(), s.Substring(end).TrimStart() };
+            return fit < cuts.Length ? cuts[fit] : s.Length;
+        }
+
+        /// <summary>
+        /// At most two rows: broken at a space if the rest then fits, else after the last character that fits. What does not
+        /// fit into the second is cut there.
+        /// </summary>
+        public static string[] Wrap(string s, float width, float k)
+        {
+            using (var f = new Font("Segoe UI Semibold", Size * k, FontStyle.Regular, GraphicsUnit.Pixel))     // as IslandCanvas draws strong text
+            {
+                if (Wide(s, f) <= width) return new[] { s };
+                int end = Fit(s, width, f), space = s.LastIndexOf(' ', Math.Min(end, s.Length - 1));
+                if (space > 0 && Wide(s.Substring(space).TrimStart(), f) <= width) end = space;
+                string rest = s.Substring(end).TrimStart();
+                // pictures are cut here, or drawing would try one length after another
+                if (EmojiText.NeedsColor(rest) && Wide(rest, f) > width) rest = rest.Substring(0, Fit(rest, width - f.Size, f)) + "…";
+                return new[] { s.Substring(0, end).TrimEnd(), rest };
+            }
         }
 
         void MakeRows(Lyrics w, float k)
         {
-            shown = w; rowsK = k;
+            shown = w; rowsK = k; anchor = 0;
             var lines = w == null ? new string[0] : w.Timed != null ? w.Timed.Select(x => x.Text).ToArray() : w.Plain ?? new string[0];
-            float y = 0, width = IslandLayout.S(PanelLayout.Width - 2 * Side, k);
-            rows = new Row[lines.Length];
-            for (int i = 0; i < lines.Length; i++)
+            rows = lines.Select((x, i) => new Row { Text = x.Length == 0 ? "♪" : x, H = TextRow, Timed = w.Timed == null ? null : w.Timed[i] }).ToArray();
+            Stack();
+        }
+
+        void Stack()
+        {
+            float y = 0;
+            foreach (var r in rows) { r.Y = y; y += r.H + Gap; }
+        }
+
+        /// <summary>Wraps the rows around this one. Those far off stay one row high until the view gets there; the view does not move by it.</summary>
+        void Near(int mid)
+        {
+            bool grew = false;
+            float width = IslandLayout.S(PanelLayout.Width - 2 * Side, rowsK);
+            for (int i = Math.Max(0, mid - Around); i <= Math.Min(rows.Length - 1, mid + Around); i++)
             {
-                var parts = Wrap(lines[i].Length == 0 ? "♪" : lines[i], width, k);
-                rows[i] = new Row { Parts = parts, Y = y, H = parts.Length * TextRow, Timed = w.Timed == null ? null : w.Timed[i] };
-                y += rows[i].H + Gap;
+                if (rows[i].Parts != null) continue;
+                rows[i].Parts = Wrap(rows[i].Text, width, rowsK);
+                rows[i].H = rows[i].Parts.Length * TextRow;
+                grew = true;
             }
+            if (!grew) return;
+            float was = rows[anchor].Y;
+            Stack();
+            at += rows[anchor].Y - was; from += rows[anchor].Y - was;
         }
 
         /// <summary>The topmost row from which the rest fills the page: no scrolling beyond that.</summary>
@@ -170,6 +215,7 @@ namespace BetterNotifications
             get
             {
                 if (rows.Length == 0) return 0;
+                Near(rows.Length - 1);
                 float end = rows[rows.Length - 1].Y + rows[rows.Length - 1].H;
                 int i = 0;
                 while (i < rows.Length - 1 && end - rows[i].Y > Bottom - Top) i++;
@@ -180,10 +226,17 @@ namespace BetterNotifications
         float Target()
         {
             if (rows.Length == 0) return 0;
-            if (shown.Timed == null) return rows[first = Math.Max(0, Math.Min(first, LastTop))].Y - 0;
-            int i = look >= 0 ? look : Math.Max(0, Sung);
-            var r = rows[Math.Min(i, rows.Length - 1)];
-            return r.Y + r.H / 2 - (Bottom - Top) / 2;
+            if (shown.Timed == null)
+            {
+                Near(first);
+                anchor = first = Math.Max(0, Math.Min(first, LastTop));
+                Near(anchor);
+                return rows[anchor].Y;
+            }
+            int i = Math.Min(look >= 0 ? look : Math.Max(0, Sung), rows.Length - 1);
+            Near(i);
+            anchor = i;
+            return rows[i].Y + rows[i].H / 2 - (Bottom - Top) / 2;
         }
 
         /// <summary>Takes what plays now to the service, and makes the rows of what it has.</summary>
@@ -193,7 +246,7 @@ namespace BetterNotifications
             if (fake == null && source != null && IsOpen)
             {
                 var song = m == null ? null : SongQuery.Of(m.AppId, m.Artist, m.Title, m.Album, m.Length, m.Video);
-                source.Want(song, m != null);
+                source.Want(song, m != null, m != null && m.Playing);
             }
             var w = Words;
             if (look >= 0 && Now >= lookUntil) look = -1;
@@ -210,8 +263,9 @@ namespace BetterNotifications
             if (Math.Abs(next - at) < .5f) return;
             var p = Player;
             from = Drawn;
+            bool near = Math.Abs(next - from) < 2 * (Bottom - Top);      // a long jump would pass rows that are not wrapped
             at = next;
-            glideStart = p != null && p.MediaMotion && shown.Timed != null && source != null ? Now : TimeSpan.FromDays(-1);
+            glideStart = near && p != null && p.MediaMotion && shown.Timed != null && source != null ? Now : TimeSpan.FromDays(-1);
             moved = Now;
         }
 
@@ -278,7 +332,7 @@ namespace BetterNotifications
         internal string Said()
         {
             var s = State;
-            return Lang.T(s == LyricsState.Nothing ? "lyr.nothing" : s == LyricsState.Loading ? "lyr.loading" : s == LyricsState.Failed ? "lyr.failed" : s == LyricsState.Offline ? "lyr.offline"
+            return Lang.T(s == LyricsState.Nothing ? "lyr.nothing" : s == LyricsState.NotMusic ? "lyr.unknown" : s == LyricsState.Paused ? "lyr.paused" : s == LyricsState.Loading ? "lyr.loading" : s == LyricsState.Failed ? "lyr.failed" : s == LyricsState.Offline ? "lyr.offline"
                 : s == LyricsState.Off ? "lyr.off" : s == LyricsState.Found && Words != null && Words.Instrumental ? "lyr.instrumental" : "lyr.none");
         }
 
@@ -320,8 +374,9 @@ namespace BetterNotifications
                 bool now = i == sung;
                 int far = Math.Abs(i - (look >= 0 ? look : Math.Max(0, sung)));
                 int alpha = shown.Timed == null ? 215 : now ? 250 : look >= 0 ? 165 : far <= 1 ? 140 : far == 2 ? 105 : 75;
-                for (int p = 0; p < row.Parts.Length; p++)
-                    c.Label(row.Parts[p], new Rectangle(area.X + c.S(Side), area.Y + c.S(y + p * TextRow), area.Width - c.S(2 * Side), c.S(TextRow)), Size, now, alpha, true);
+                var parts = row.Parts ?? new[] { row.Text };
+                for (int p = 0; p < parts.Length; p++)
+                    c.Label(parts[p], new Rectangle(area.X + c.S(Side), area.Y + c.S(y + p * TextRow), area.Width - c.S(2 * Side), c.S(TextRow)), Size, now, alpha, true);
             }
             c.G.Restore(clip);
             if (Gliding) c.Again(15);
@@ -342,8 +397,9 @@ namespace BetterNotifications
             if (it.Id != Line || line == null || p == null || moved != null && Now - moved.Value < SettleTime) return;
             var m = p.Media;
             if (m == null || !m.CanSeek || !m.HasTimeline || shown == null || shown.Timed == null || Array.IndexOf(shown.Timed, line) < 0 || !ReferenceEquals(Words, shown)) return;
+            if (line.At >= m.Length) return;       // words of a longer recording
             look = -1;
-            p.SeekTo(line.At < m.Length ? line.At : m.Length);
+            p.SeekTo(line.At);
             moved = Now;
             OnChanged();
         }
@@ -366,14 +422,14 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ pictures
 
-        public override string[] Scenes { get { return new[] { "synced", "other", "plain", "instrumental", "loading", "none", "nothing", "offline", "failed", "off" }; } }
+        public override string[] Scenes { get { return new[] { "synced", "other", "plain", "instrumental", "loading", "none", "unknown", "paused", "nothing", "offline", "failed", "off" }; } }
 
         LyricsState FakeState
         {
             get
             {
                 return fake == "loading" ? LyricsState.Loading : fake == "none" ? LyricsState.None : fake == "nothing" ? LyricsState.Nothing : fake == "offline" ? LyricsState.Offline
-                    : fake == "failed" ? LyricsState.Failed : fake == "off" ? LyricsState.Off : LyricsState.Found;
+                    : fake == "failed" ? LyricsState.Failed : fake == "unknown" ? LyricsState.NotMusic : fake == "paused" ? LyricsState.Paused : fake == "off" ? LyricsState.Off : LyricsState.Found;
             }
         }
 

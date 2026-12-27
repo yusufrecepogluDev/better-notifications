@@ -18,10 +18,21 @@ namespace BetterNotifications
         public TimeSpan Position, Length, StartTime;
         public DateTime PositionAt;
         public double PlaybackRate = 1;
+        public long? Stamp;          // when the position held, on Clock; null: only PositionAt is known
+        internal static Func<long> Clock = Recent.Ticks;      // counts through sleep and cannot be set, unlike the time of day
         public Bitmap Cover;        // 160 px square; owned by the watcher, which may dispose it when the next one comes
 
         public string Key { get { return AppId + "\u0001" + Title + "\u0001" + Artist; } }
         public bool HasTimeline { get { return Length >= TimeSpan.FromSeconds(1); } }
+        /// <summary>The age of a report, taken when it arrives, becomes a moment on Clock.</summary>
+        public static long StampFor(DateTime positionAt, DateTime utcNow) { return Clock() - Math.Max(0, (long)(utcNow - positionAt).TotalMilliseconds); }
+
+        public TimeSpan PositionNow()
+        {
+            if (Stamp == null || PositionAt == DateTime.MinValue) return PositionNow(DateTime.UtcNow);
+            return PositionNow(PositionAt.AddMilliseconds(Clock() - Stamp.Value));
+        }
+
         public TimeSpan PositionNow(DateTime utcNow) { return PositionNow(Position, Length, PositionAt, Playing, PlaybackRate, utcNow); }
 
         /// <summary>Where the track is now: while playing it moves forward from PositionAt at the playback rate, kept within 0..Length.</summary>
@@ -286,6 +297,8 @@ namespace BetterNotifications
             if (at.Year >= 2000) info.PositionAt = at;
             else if (!fromEvent && old != null && old.Key == info.Key && old.Position == pos && old.Playing == info.Playing && old.PositionAt != DateTime.MinValue) info.PositionAt = old.PositionAt;
             else info.PositionAt = DateTime.UtcNow;
+            // The same report read again keeps the moment it was first given
+            info.Stamp = old != null && old.Stamp != null && old.Key == info.Key && old.Position == pos && old.PositionAt == info.PositionAt ? old.Stamp : MediaInfo.StampFor(info.PositionAt, DateTime.UtcNow);
             return true;
         }
 

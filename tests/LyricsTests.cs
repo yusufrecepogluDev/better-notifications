@@ -15,7 +15,7 @@ namespace BetterNotifications
             var log = Log.Folder;
             try
             {
-                foreach (var test in new Action[] { LyricsLrc, LyricsClean, LyricsAnswers, LyricsSending, LyricsLate, LyricsFailures, LyricsOffline, LyricsOff, LyricsFollows, LyricsClicks, LyricsPlain, LyricsInIsland, LyricsFits })
+                foreach (var test in new Action[] { LyricsLrc, LyricsClean, LyricsAnswers, LyricsSending, LyricsLate, LyricsFailures, LyricsOffline, LyricsOff, LyricsFollows, LyricsClicks, LyricsPlain, LyricsTroubles, LyricsMany, LyricsInIsland, LyricsFits })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -29,6 +29,8 @@ namespace BetterNotifications
 
         static void LyricsLrc()
         {
+            Eq("1000:one / 2000:two", Lines(Lrc.Parse("\uFEFF[00:01]one\r[00:02]two")), "bare CR line ends and a byte order mark");
+            Eq("2000:b", Lines(Lrc.Parse("[\u0660\u0660:\u0660\u0661]a\n[offset:\u0661]\n[00:02]b")), "only plain digits make a stamp");
             Eq("1000:one / 2500:two", Lines(Lrc.Parse("[00:01.00]one\n[00:02.50]two")), "plain stamps");
             Eq("1000:la / 2000:mid / 3000:la", Lines(Lrc.Parse("[00:01.00][00:03.00]la\n[00:02.00]mid")), "several stamps on a line, put in order");
             Eq("500:a / 61000:b", Lines(Lrc.Parse("[offset:+500]\r\n[00:01]a\r\n[01:01.5]b")), "a positive offset shows the words sooner");
@@ -48,23 +50,48 @@ namespace BetterNotifications
 
         static void LyricsClean()
         {
-            const string player = "Some.Player", web = "chrome.exe";
-            Eq("Paper Kites|Glass Harbour", Asked(player, "Paper Kites", "Glass Harbour"), "a player's fields as they are");
+            const string player = "Spotify.exe", web = "chrome.exe";
+            Eq("Paper Kites|Glass Harbour", Asked(player, "Paper Kites", "Glass Harbour"), "a music player's fields as they are");
             Eq("Paper Kites|Glass - Harbour", Asked(player, "Paper Kites", "Glass - Harbour"), "a player's dash stays");
+            foreach (var id in new[] { "SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "AppleInc.AppleMusicWin_nzyj5cx40ttqa!App", "iTunes.exe", "TIDAL.exe", "Deezer.exe", "Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic", "foobar2000.exe", "MusicBee.exe", "AIMP.exe", "winamp.exe" })
+                Eq("A|B", Asked(id, "A", "B"), "a known player needs no album: " + id);
+            Eq("- - A|B", Asked("vlc.exe", "A", "B") + " " + Asked("SpotifyDownloader.exe", "A", "B") + " " + Asked("vlc.exe", "A", "B", "North"), "others only with an album");
             Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites - Topic", "Glass Harbour"), "the channel YouTube makes");
-            Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Paper Kites - Glass Harbour (Official Video)"), "artist in the title");
-            Eq("Paper Kites|Glass Harbour", Asked(web, "Blue Lantern Records", "Paper Kites – Glass Harbour [Official Music Video]"), "a label's channel");
-            Eq("Paper Kites|Glass Harbour", Asked(web, "PaperKitesVEVO", "Paper Kites - Glass Harbour"), "VEVO");
-            Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Glass Harbour - Paper Kites (Lyrics)"), "the other way round, known by the artist");
-            Eq("Paper Kites|Glass Harbour (Live)", Asked(web, "Paper Kites", "Paper Kites - Glass Harbour (Live) | Official Audio"), "another version keeps its name");
-            Eq("Paper Kites|Glass Harbour - Remastered 2011", Asked(web, "Paper Kites", "Glass Harbour - Remastered 2011", "North"), "a version after a dash is not a title");
+            Eq("Paper Kites|Glass Harbour", Asked(web, "PaperKitesVEVO", "Paper Kites - Glass Harbour (Official Video)"), "VEVO");
+            Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Paper Kites - Glass Harbour [Official Music Video]", "North"), "artist in the title");
+            Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Glass Harbour - Paper Kites (Lyrics)", "North"), "the other way round, known by the artist");
+            Eq("Paper Kites|Glass Harbour (Live)", Asked(web, "Paper Kites", "Paper Kites - Glass Harbour (Live) | Official Audio", "North"), "another version keeps its name");
+            Eq("Paper Kites|Glass Harbour - Part 2", Asked(web, "Paper Kites", "Glass Harbour - Part 2", "North"), "a dash is only a cut where the artist stands beside it");
             Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Glass Harbour", "North"), "a web player with an album");
-            Eq("- - -", Asked(web, "", "Paper Kites - Glass Harbour (Official Video)") + " " + Asked(web, "Bob Builds", "How I fixed the sink") + " " + Asked(web, "Bob Builds", ""), "a video in a browser is not taken for music");
+            // everyday things that play, as browsers and other programs tell them: none has an album
+            string[,] everyday =
+            {
+                { "Bob Builds", "Private video of two people [HD]" }, { "Acme", "Salaries review - Google Drive" }, { "Zoom", "Zoom Meeting" }, { "Acme", "Weekly stand-up - Microsoft Teams" },
+                { "drive.google.com", "board_meeting_2030.mp4 - Google Drive" }, { "Bob Builds", "How I fixed the sink (Official Video)" }, { "Bob Builds", "Kitchen - before and after" }, { "Bob Builds", "Holiday 2030 - day 3 [4K]" },
+                { "Acme", "Onboarding - part 1 | Full video" }, { "Dr. Sample", "Your results - explained" }, { "Clinic", "Therapy session - 12 March" }, { "Ann", "Ann - birthday message" },
+                { "Ann", "Message for Bob - Ann" }, { "Home Cam", "Front door - motion detected" }, { "School", "Parents evening recording (HD)" }, { "Prof. Sample", "Lecture 4 - Linear algebra [Audio]" },
+                { "Bank", "How to read your statement" }, { "Law Firm", "Client call - case 112" }, { "HR", "Interview recording - candidate B" }, { "Streamer", "LIVE - ranked games all night" },
+                { "News 24", "Evening news - full programme" }, { "Chef Sample", "Soup in ten minutes (with lyrics)" }, { "Gym", "Morning workout - 10 min" }, { "Kids TV", "The counting song (Official Music Video)" },
+                { "Gamer", "Speedrun - world record attempt" }, { "Cars", "Test drive - full review 1080p" }, { "Ann", "IMG_2031 - Photos" }, { "Acme", "Demo - do not share" },
+                { "Acme", "Roadmap | Confidential" }, { "Acme", "Sprint review - Loom" }, { "Bob", "Voice memo - ideas" }, { "Bob", "Recording (3).m4a - Media" },
+                { "Vimeo", "Wedding - Ann and Bob [Official]" }, { "Shop", "Unboxing - headphones (Audio)" }, { "Coach", "Mindset - episode 7" }, { "Podcast Co", "Money talk - episode 12" },
+                { "Church", "Sunday service - 5 May" }, { "City", "Council meeting - agenda item 4" }, { "Agent", "House tour - 3 bedrooms [HD]" }, { "Vet", "After surgery care - video" },
+                { "Ann", "Ann - Bob - Carl" }, { "Records Shop", "Paper Kites – Glass Harbour [Official Music Video]" },
+            };
+            var apps = new[] { web, "msedge.exe", "firefox.exe", "arc.exe", "Zoom.exe", "com.squirrel.slack.slack", "electron.app.Some App", "Some.Player", "vlc.exe", "" };
+            var sent = new List<string>();
+            for (int i = 0; i < everyday.GetLength(0); i++)
+                foreach (var app in apps)
+                    if (Asked(app, everyday[i, 0], everyday[i, 1]) != "-") sent.Add(app + ": " + everyday[i, 1]);
+            Eq(true, everyday.GetLength(0) >= 40 && sent.Count == 0, "none of the everyday titles is sent: " + string.Join("; ", sent));
             Eq("- - - -", Asked(player, "A", "B", "", 0) + " " + Asked(player, "A", "B", "", 20) + " " + Asked(player, "A", "B", "", 901) + " " + Asked(player, "A", "B", "", 200, true), "no length, too short, too long, a video");
-            Eq("- - -", Asked(player, "", "B") + " " + Asked(player, "A", "  ") + " " + Asked("Discord.exe", "A", "B"), "no artist, no title, a chat app");
+            Eq("- - -", Asked(player, "", "B") + " " + Asked(player, "A", "  ") + " " + Asked("Discord.exe", "A", "B", "North"), "no artist, no title, a chat app");
             Eq("A|B", Asked(player, " A\r\n", "B\u0000 "), "one line");
+            Eq("A|B C D", Asked(player, "A\uD800", "B\uFFFFC\uDC00D"), "what is no character is replaced");
+            Eq(true, SongQuery.Norm("x\uD800y\uFFFF") == "x y", "also when comparing");
             Eq(true, SongQuery.Norm("The Kités & Co. (feat. Someone)") == SongQuery.Norm("kites and co"), "compared without case, accents, punctuation and guests");
-            Eq(true, SongQuery.Norm("İSTANBUL ışık") == SongQuery.Norm("istanbul isik") && SongQuery.Norm("が") != SongQuery.Norm("か") && SongQuery.Norm("Song (Live)") != SongQuery.Norm("Song"), "but not without what makes it another");
+            Eq(true, SongQuery.Norm("İSTANBUL ışık") == SongQuery.Norm("istanbul isik") && SongQuery.Norm("が") != SongQuery.Norm("か") && SongQuery.Norm("Song (Live)") != SongQuery.Norm("Song")
+                && SongQuery.Norm("C#") != SongQuery.Norm("C") && SongQuery.Norm("C++") != SongQuery.Norm("C"), "but not without what makes it another");
         }
 
         static Song Tune(string title = "Glass Harbour", int seconds = 200) { return new Song("Paper Kites", title, "North", seconds); }
@@ -93,6 +120,7 @@ namespace BetterNotifications
             Eq(true, LyricsData.ParseGet(Utf(GetJson(null, null, 200, true)), Tune()).Instrumental, "instrumental");
             Eq(true, LyricsData.ParseGet(Utf(GetJson(null, null)), Tune()).Empty, "an entry without words is none");
             Eq(true, LyricsData.ParseGet(Utf(GetJson(seconds: 210)), Tune()).Empty, "of another length: none");
+            Eq(true, LyricsData.ParseGet(Utf(GetJson().Replace("Glass Harbour", "Tin Orchard")), Tune()).Empty && LyricsData.ParseGet(Utf(GetJson().Replace("Paper Kites", "Other")), Tune()).Empty, "of another title or artist: none");
             foreach (var bad in new[] { "", "{}", "[]", "<html>", GetJson().Replace("\"instrumental\":false", "\"instrumental\":1"), GetJson().Replace("\"duration\":200", "\"duration\":\"200\""), GetJson().Substring(0, 60), GetJson().Replace("\"plainLyrics\":\"", "\"plainLyrics\":5,\"x\":\"") })
                 Eq(true, LyricsData.ParseGet(Utf(bad), Tune()) == null, "no answer: " + bad);
             var list = "[" + string.Join(",", Result("Glass Harbour", "Other Band", 200, "[00:01]wrong artist"), Result("Glass Harbour 2", "Paper Kites", 200, "[00:01]wrong title"),
@@ -155,7 +183,7 @@ namespace BetterNotifications
             public void SeekTo(TimeSpan t) { Sought.Add(t); MediaPosition = t; }
             public void Song(string title = "Glass Harbour", int seconds = 200, bool playing = true)
             {
-                Media = new MediaInfo { AppId = "Some.Player", Title = title, Artist = "Paper Kites", Album = "North", Length = TimeSpan.FromSeconds(seconds), Playing = playing, CanSeek = true };
+                Media = new MediaInfo { AppId = "Spotify.exe", Title = title, Artist = "Paper Kites", Album = "North", Length = TimeSpan.FromSeconds(seconds), Playing = playing, CanSeek = true };
                 MediaPosition = TimeSpan.Zero;
             }
             public Settings Settings { get { return new Settings(); } }
@@ -200,7 +228,15 @@ namespace BetterNotifications
                 s.Island.Media = null; s.Wait(2);
                 Eq(true, s.Web.Count == 2 && s.Page.Said() == Lang.T("lyr.nothing") && s.Page.NothingToShow, "nothing playing");
                 s.Island.Song("Long talk", 4000); s.Lay(); s.Wait(2);
-                Eq(true, s.Web.Count == 2 && s.Page.Said() == Lang.T("lyr.none"), "not music: not sent");
+                Eq(true, s.Web.Count == 2 && s.Page.Said() == Lang.T("lyr.unknown"), "not taken for a song: not sent, and said so");
+                s.Island.Song("Quiet", 200, false); s.Lay(); s.Wait(5);
+                Eq(true, s.Web.Count == 2 && s.Page.Said() == Lang.T("lyr.paused") && s.Page.TickMs == 0, "a paused song is not fetched");
+                s.Island.Media.Playing = true; s.Lay(); s.Wait(1.1);
+                Eq(3, s.Web.Count, "until it plays");
+                s.Island.Media.Playing = false; s.Lay(); s.Reply("{}", 404);
+                Eq(3, s.Web.Count, "paused meanwhile: the search waits too");
+                s.Island.Media.Playing = true; s.Lay(); s.Wait(1.1);
+                Eq(true, s.Web.Count == 4 && s.Web.Asked[3].Url.Contains("/api/search?"), "and goes then");
             }
         }
 
@@ -258,6 +294,51 @@ namespace BetterNotifications
             }
         }
 
+        static void LyricsTroubles()
+        {
+            using (var s = new Stage())
+            {
+                s.Open(); s.Wait(1.1); s.Reply("", 429);
+                s.Page.SettingsChanged(new Settings()); s.Lay(); s.Wait(2);
+                s.Page.SettingsChanged(new Settings { Internet = false }); s.Page.SettingsChanged(new Settings()); s.Lay(); s.Wait(2);
+                Eq(1, s.Web.Count, "'too many' is not forgotten by a change of the settings");
+                s.Wait(60);
+                Eq(2, s.Web.Count, "but ends");
+                s.Service.Read = (body, song, search) => { throw new ArgumentException(); };
+                s.Reply(GetJson());
+                Eq(Lang.T("lyr.failed"), s.Page.Said(), "an answer that cannot be read is a failure, not loading for ever");
+            }
+            using (var s = new Stage())
+            {
+                s.Island.Media.Length = TimeSpan.FromSeconds(200);
+                s.Sing(GetJson("[00:01]a\\n[09:00]past the end"));
+                s.Time += TimeSpan.FromSeconds(1);
+                s.Page.Click(s.Lay().Find(LyricsPanel.Line, 1));
+                Eq(0, s.Island.Sought.Count, "a line past the end of the song does nothing");
+            }
+        }
+
+        /// <summary>Many lines of pictures: only those near the view are wrapped, and nothing is drawn to measure.</summary>
+        static void LyricsMany()
+        {
+            using (var s = new Stage())
+            {
+                string one = string.Concat(Enumerable.Repeat("\u266A \U0001F3B5 la ", 20));
+                s.Open(); s.Wait(1.1);
+                var words = string.Join("\\n", Enumerable.Range(0, 600).Select(i => "[" + (i / 30).ToString("00") + ":" + (i % 30 * 2).ToString("00") + "]" + i + " " + one));
+                s.Web.Open[0].SetResult(FakeWeb.Ok(GetJson(words))); s.Pump();
+                LyricsPanel.Wrap("\u266A warm up", 260, 1f);
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                s.Lay();
+                long first = clock.ElapsedMilliseconds;
+                s.Island.MediaPosition = TimeSpan.FromSeconds(601); clock.Restart(); var l = s.Lay();
+                long jump = clock.ElapsedMilliseconds;
+                Eq(true, first < 50 && jump < 50, "600 lines of pictures: " + first + " and " + jump + " ms");
+                var mid = l.Find(LyricsPanel.Line, s.Page.Sung);
+                Eq(true, mid != null && Math.Abs(mid.Rect.Y + mid.Rect.Height / 2 - (IslandLayout.Margin + (LyricsPanel.Top + LyricsPanel.Bottom) / 2)) <= 1, "the sung line is in the middle");
+            }
+        }
+
         static void LyricsOffline()
         {
             using (var s = new Stage())
@@ -282,9 +363,11 @@ namespace BetterNotifications
                 Eq(true, s.Web.Count == 0 && s.Page.Said() == Lang.T("lyr.off") && s.Page.TickMs == 0, "internet off: nothing, said so");
                 s.Page.Click(s.Lay().Find(LyricsPanel.Setup));
                 Eq("settings general", string.Join(",", s.Island.Did), "the way to the switch");
+                var off = new Settings { Internet = false };
+                s.Page.SettingsChanged(off);
                 Net.Switch(true); s.Page.SettingsChanged(new Settings()); s.Lay(); s.Wait(1.1);
                 Eq(1, s.Web.Count, "on: asked");
-                Net.Switch(false); s.Pump();
+                Net.Switch(false); s.Page.SettingsChanged(off); s.Pump();
                 Eq(true, s.Web.Tokens[0].IsCancellationRequested && s.Page.Said() == Lang.T("lyr.off"), "off on the way: cancelled");
                 Net.Switch(true); s.Page.SettingsChanged(new Settings()); s.Lay(); s.Wait(1.1);
                 s.Reply(GetJson());
@@ -318,8 +401,8 @@ namespace BetterNotifications
                 s.Island.Media.Playing = false; s.Wait(2);
                 Eq(0, s.Page.TickMs, "paused: nothing runs");
                 s.Island.Media.Playing = true;
-                s.Island.MediaPosition = TimeSpan.FromSeconds(41); s.Lay();
-                Eq(19, s.Page.Sung, "after a jump");
+                s.Island.MediaPosition = TimeSpan.FromSeconds(31); s.Lay();
+                Eq(14, s.Page.Sung, "after a jump");
                 Eq(true, s.Page.Gliding, "it glides");
                 s.Time += TimeSpan.FromSeconds(1);
                 Eq(false, s.Page.Gliding, "and stops");
@@ -381,7 +464,7 @@ namespace BetterNotifications
                 s.Page.Wheel(null, 1000);
                 Eq(true, s.Lay().Find(LyricsPanel.Line, 29) != null, "to the end");
                 Eq(false, s.Page.Wheel(null, 1), "no further");
-                s.Island.Song("Tin Orchard"); s.Lay(); s.Wait(1.1); s.Reply(GetJson(null, null, 200, true));
+                s.Island.Song("Tin Orchard"); s.Lay(); s.Wait(1.1); s.Reply(GetJson(null, null, 200, true).Replace("Glass Harbour", "Tin Orchard"));
                 Eq(Lang.T("lyr.instrumental"), s.Page.Said(), "instrumental");
             }
         }
@@ -398,7 +481,7 @@ namespace BetterNotifications
                     var page = new LyricsPanel(s.Service, s.Opened.Add);
                     f.Registry = new[] { new PanelInfo("lyrics", true, () => page) };
                     f.RunHeadless(true);
-                    var m = new MediaInfo { AppId = "Some.Player", Title = "Glass Harbour", Artist = "Paper Kites", Album = "North", Length = TimeSpan.FromSeconds(200), Playing = false, CanSeek = true, Position = TimeSpan.FromSeconds(2), PositionAt = DateTime.UtcNow };
+                    var m = new MediaInfo { AppId = "Spotify.exe", Title = "Glass Harbour", Artist = "Paper Kites", Album = "North", Length = TimeSpan.FromSeconds(200), Playing = true, CanSeek = true, Position = TimeSpan.FromSeconds(2), PositionAt = DateTime.UtcNow };
                     f.Music_(m);
                     s.Time += TimeSpan.FromMinutes(1);
                     Eq(0, s.Web.Count, "the island closed: nothing");
@@ -412,9 +495,17 @@ namespace BetterNotifications
                     Eq(size, f.CurrentLayout.Size, "the answer does not change the island's size");
                     Eq(true, f.CurrentLayout.Panel.Find(LyricsPanel.Line, 0) != null, "shown");
                     using (var b = f.Snapshot()) Eq(true, b.Width > 100, "drawn");
-                    Eq(false, f.Ticking, "paused: nothing ticks");
-                    f.Music_(new MediaInfo { AppId = m.AppId, Title = m.Title, Artist = m.Artist, Album = m.Album, Length = m.Length, Playing = true, CanSeek = true, Position = TimeSpan.FromSeconds(2), PositionAt = DateTime.UtcNow });
                     Eq(true, f.Ticking, "playing: until the next line");
+                    Func<bool, double, MediaInfo> report = (playing, at) => new MediaInfo { AppId = m.AppId, Title = m.Title, Artist = m.Artist, Album = m.Album, Length = m.Length, Playing = playing, CanSeek = true, Position = TimeSpan.FromSeconds(at), PositionAt = DateTime.UtcNow };
+                    f.Music_(report(false, 2));
+                    Eq(false, f.Ticking, "paused: nothing ticks");
+                    int paints = 0;
+                    f.FailPaint = () => paints++;
+                    f.Timeline_(report(false, 2)); f.Timeline_(report(false, 2.05));
+                    Eq(0, paints, "a report that changes nothing to see does not repaint");
+                    f.Timeline_(report(false, 30));
+                    Eq(true, paints > 0, "one that does, does");
+                    f.FailPaint = null;
                     f.Collapse();
                     Eq(false, f.Ticking, "closed: nothing ticks");
                 }
@@ -447,6 +538,12 @@ namespace BetterNotifications
             Eq(true, two.Length == 2 && two.All(x => IslandCanvas.TextWidth(x, LyricsPanel.Size, true, 1f) <= 260) && string.Join(" ", two) == "the lighthouse keeper folds his paper maps and sends them out to sea", "wrapped at a space");
             Eq(2, LyricsPanel.Wrap(string.Concat(Enumerable.Repeat("灯台守は地図を折る", 20)), 260, 1f).Length, "without spaces too, and never more than two");
             Eq(1, LyricsPanel.Wrap("short", 260, 1f).Length, "a short one stays");
+            foreach (var long_ in new[] { "aa Donaudampfschifffahrtsgesellschaftskapitaen", "ねえ きみはあしたもここでうたをうたってくれるのかな" })
+            {
+                float wide = IslandCanvas.TextWidth(long_, LyricsPanel.Size, true, 1f) * .6f;
+                var p = LyricsPanel.Wrap(long_, wide, 1f);
+                Eq(true, p.Length == 2 && p.All(x => !x.EndsWith("…")) && p[0].Length > 8, "no break at a space after which the rest does not fit: " + p[0]);
+            }
         }
     }
 }

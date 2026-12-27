@@ -29,29 +29,37 @@ namespace BetterNotifications
     static class Lrc
     {
         public const int MostLines = 600, MostChars = 300;
-        static readonly Regex Stamp = new Regex(@"\G\s*\[(\d{1,3}):([0-5]?\d)(?:[.:](\d{1,3}))?\]");
-        static readonly Regex Offset = new Regex(@"^\s*\[offset:\s*([+-]?\d{1,7})\s*\]", RegexOptions.IgnoreCase);
-        static readonly Regex Word = new Regex(@"<\d{1,3}:\d{1,2}(?:[.:]\d{1,3})?>");
+        static readonly Regex Stamp = new Regex(@"\G\s*\[([0-9]{1,3}):([0-5]?[0-9])(?:[.:]([0-9]{1,3}))?\]");
+        static readonly Regex Offset = new Regex(@"^\s*\[offset:\s*([+-]?[0-9]{1,7})\s*\]", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex Word = new Regex(@"<[0-9]{1,3}:[0-9]{1,2}(?:[.:][0-9]{1,3})?>");
 
-        /// <summary>One line of words: no control characters, one space between words, not endless.</summary>
+        /// <summary>One line of words: no control characters, nothing that is not a character, one space between words, not endless.</summary>
         public static string Clean(string s)
         {
             var sb = new StringBuilder();
-            foreach (char c in s ?? "")
+            s = s ?? "";
+            for (int i = 0; i < s.Length && sb.Length < MostChars; i++)
             {
-                if (char.IsWhiteSpace(c)) { if (sb.Length > 0 && sb[sb.Length - 1] != ' ') sb.Append(' '); }
-                else if (!char.IsControl(c)) sb.Append(c);
-                if (sb.Length >= MostChars) break;
+                char c = s[i];
+                int code = c;
+                if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) code = char.ConvertToUtf32(c, s[++i]);
+                // half a pair, U+FFFF and the like make addresses and comparing fail
+                bool broken = code >= 0xD800 && code <= 0xDFFF || (code & 0xFFFF) >= 0xFFFE || code >= 0xFDD0 && code <= 0xFDEF;
+                if (broken || code <= 0xFFFF && char.IsWhiteSpace(c)) { if (sb.Length > 0 && sb[sb.Length - 1] != ' ') sb.Append(' '); }
+                else if (code > 0xFFFF) sb.Append(char.ConvertFromUtf32(code));
+                else if (c != '\uFEFF' && !char.IsControl(c)) sb.Append(c);
             }
-            if (sb.Length > 0 && char.IsHighSurrogate(sb[sb.Length - 1])) sb.Length--;
             return sb.ToString().Trim();
         }
+
+        static readonly string[] Ends = { "\r\n", "\n", "\r" };
+        public static string[] SplitLines(string s) { return s.Replace("\uFEFF", "").Split(Ends, StringSplitOptions.None); }
 
         /// <returns>the lines in the order they are sung; null if none has a time</returns>
         public static LyricLine[] Parse(string lrc)
         {
             if (lrc == null) return null;
-            var lines = lrc.Split('\n');
+            var lines = SplitLines(lrc);
             int offset = 0;
             foreach (var line in lines) { var m = Offset.Match(line); if (m.Success) offset = int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture); }
             var found = new List<LyricLine>();
@@ -100,8 +108,10 @@ namespace BetterNotifications
             + "lyric lyrics letra paroles sözleri audio hd hq 4k 1080p 720p visualizer visualiser mv full with").Split(' '));
         static readonly Regex Bracket = new Regex(@"[\(\[\{【][^\(\)\[\]\{\}【】]*[\)\]\}】]");
         static readonly Regex Dash = new Regex(@"\s+[-–—]\s+");
-        static readonly Regex Version = new Regex(@"\b(remaster(ed)?|live|version|edit|mix|remix|mono|stereo|acoustic|instrumental|demo|from|radio|single|bonus)\b", RegexOptions.IgnoreCase);
-        static readonly Regex Guests = new Regex(@"[\(\[]\s*(feat|ft|featuring)\b[^\)\]]*[\)\]]|\s(feat\.|ft\.|featuring)\s.*$", RegexOptions.IgnoreCase);
+        // Programs that play music and nothing else worth hiding: their title and artist are enough
+        static readonly Regex Players = new Regex(@"^(spotify(\.exe)?|spotifyab\.spotifymusic_.*|appleinc\.applemusicwin_.*|appleinc\.itunes_.*|itunes(\.exe)?|tidal(\.exe)?|com\.squirrel\.tidal\.tidal"
+            + @"|deezer(\.exe)?|com\.deezer\.deezer-desktop|deezer\..*!deezer\.music|microsoft\.zunemusic_.*|wmplayer\.exe|foobar2000(\.exe)?|musicbee(\.exe)?|aimp(\.exe)?|winamp(\.exe)?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        static readonly Regex Guests = new Regex(@"[\(\[]\s*(feat|ft|featuring)\b[^\)\]]*[\)\]]|\s(feat\.|ft\.|featuring)\s.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         static bool IsNoise(string s)
         {
@@ -113,11 +123,12 @@ namespace BetterNotifications
         public static string Norm(string s)
         {
             var sb = new StringBuilder();
-            foreach (char c in Guests.Replace(s ?? "", "").Replace("&", " and ").Normalize(NormalizationForm.FormD))
+            foreach (char c in Guests.Replace(Lrc.Clean(s), "").Replace("&", " and ").Normalize(NormalizationForm.FormD))
             {
                 if (c >= '\u0300' && c <= '\u036F') continue;       // only these: marks of other scripts change the word
                 if (char.IsLetterOrDigit(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.SpacingCombiningMark)
                     sb.Append(c == 'ı' ? 'i' : char.ToLowerInvariant(c));
+                else if ((c == '#' || c == '+' || c == '♯') && sb.Length > 0 && sb[sb.Length - 1] != ' ') sb.Append(c == '+' ? '+' : '#');     // "C#" is not "C"
                 else if (sb.Length > 0 && sb[sb.Length - 1] != ' ') sb.Append(' ');
             }
             string r = sb.ToString().Trim().Normalize(NormalizationForm.FormC);
@@ -130,31 +141,29 @@ namespace BetterNotifications
             if (length.TotalSeconds < Shortest || length.TotalSeconds > Longest) return null;
             var kind = AppCatalog.KindOf(appId);
             if (kind == AppKind.Chat) return null;
-            bool web = kind == AppKind.Browser;
-            if (video && !web) return null;
+            if (video && kind != AppKind.Browser) return null;
             artist = Lrc.Clean(artist); title = Lrc.Clean(title); album = Lrc.Clean(album);
-            if (web)
+            if (!Players.IsMatch(appId ?? ""))
             {
-                // Something has to speak for music: a browser gives a channel as the artist of any video
-                bool music = album.Length > 0;
-                if (artist.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase)) { artist = artist.Substring(0, artist.Length - 8).Trim(); music = true; }
-                if (artist.Length > 4 && artist.EndsWith("VEVO", StringComparison.Ordinal)) { artist = artist.Substring(0, artist.Length - 4).Trim(); music = true; }
+                // Anything else plays meetings, messages and private videos too: it has to name an album, or be a channel only
+                // music has. What the title looks like never counts
+                bool topic = artist.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase), vevo = artist.Length > 4 && artist.EndsWith("VEVO", StringComparison.Ordinal);
+                if (!topic && !vevo && album.Length == 0) return null;
+                if (topic) artist = artist.Substring(0, artist.Length - 8).Trim();
+                if (vevo) artist = artist.Substring(0, artist.Length - 4).Trim();
                 string bare = Lrc.Clean(Bracket.Replace(title, m => IsNoise(m.Value) ? " " : m.Value));
                 var tail = bare.Split('|');
                 if (tail.Length > 1 && tail.Skip(1).All(IsNoise)) bare = tail[0].Trim();
                 var parts = Dash.Split(bare).ToList();
                 while (parts.Count > 1 && IsNoise(parts[parts.Count - 1])) parts.RemoveAt(parts.Count - 1);
-                if (bare != title || parts.Count != Dash.Split(title).Length) music = true;
                 title = string.Join(" - ", parts);
                 var cut = Dash.Match(title);
-                if (cut.Success && artist.Length > 0)
+                if (cut.Success)
                 {
                     string left = title.Substring(0, cut.Index).Trim(), right = title.Substring(cut.Index + cut.Length).Trim(), who = Norm(artist).Replace(" ", "");
-                    if (Norm(left).Replace(" ", "") == who) { artist = left; title = right; music = true; }
-                    else if (Norm(right).Replace(" ", "") == who) { artist = right; title = left; music = true; }
-                    else if (!Version.IsMatch(right)) { artist = left; title = right; music = true; }
+                    if (Norm(left).Replace(" ", "") == who) { artist = left; title = right; }
+                    else if (Norm(right).Replace(" ", "") == who) { artist = right; title = left; }
                 }
-                if (!music) return null;
             }
             return Norm(artist).Length == 0 || Norm(title).Length == 0 ? null : new Song(artist, title, album, (int)Math.Round(length.TotalSeconds));
         }
@@ -192,7 +201,7 @@ namespace BetterNotifications
                 if (w.Timed != null && w.Timed.All(x => x.Text.Length == 0)) w.Timed = null;
                 if (w.Timed == null && plain != null)
                 {
-                    var lines = ((string)plain).Split('\n').Take(Lrc.MostLines).Select(Lrc.Clean).ToArray();
+                    var lines = Lrc.SplitLines((string)plain).Take(Lrc.MostLines).Select(Lrc.Clean).ToArray();
                     if (lines.Any(x => x.Length > 0)) w.Plain = lines;
                 }
             }
@@ -201,11 +210,13 @@ namespace BetterNotifications
 
         static object Parse(byte[] bytes) { return bytes == null ? null : Json.Parse(Encoding.UTF8.GetString(bytes)); }
 
+        static bool Matches(Entry e, Song s) { return SongQuery.Norm(e.Artist) + "\u0001" + SongQuery.Norm(e.Title) == s.Key && Math.Abs(e.Seconds - s.Seconds) <= Close; }
+
         /// <returns>the words (Empty: none for this song), or null if this is not an answer</returns>
         public static Lyrics ParseGet(byte[] bytes, Song s)
         {
             var e = Read(Parse(bytes));
-            return e == null ? null : Math.Abs(e.Seconds - s.Seconds) <= Close ? e.Words : new Lyrics();
+            return e == null ? null : Matches(e, s) ? e.Words : new Lyrics();
         }
 
         /// <summary>Only a result with the same title and artist and about the same length is taken.</summary>
@@ -213,13 +224,13 @@ namespace BetterNotifications
         {
             var list = Parse(bytes) as System.Collections.IList;
             if (list == null) return null;
-            var best = list.Cast<object>().Select(Read).Where(e => e != null && !e.Words.Empty && SongQuery.Norm(e.Artist) + "\u0001" + SongQuery.Norm(e.Title) == s.Key && Math.Abs(e.Seconds - s.Seconds) <= Close)
+            var best = list.Cast<object>().Select(Read).Where(e => e != null && !e.Words.Empty && Matches(e, s))
                 .OrderBy(e => e.Words.Timed != null ? 0 : e.Words.Plain != null ? 1 : 2).ThenBy(e => Math.Abs(e.Seconds - s.Seconds)).FirstOrDefault();
             return best == null ? new Lyrics() : best.Words;
         }
     }
 
-    enum LyricsState { Nothing, NotMusic, Loading, Found, None, Failed, Offline, Off }
+    enum LyricsState { Nothing, NotMusic, Paused, Loading, Found, None, Failed, Offline, Off }
 
     /// <summary>
     /// The words of the song the open page asks about, and of the last few, in memory only. It has no timer of its own: the
@@ -240,7 +251,10 @@ namespace BetterNotifications
         readonly Dictionary<Song, CancellationTokenSource> asking = new Dictionary<Song, CancellationTokenSource>();
         Song wanted;
         TimeSpan? due;                  // when the wanted song is to be sent
-        TimeSpan retryAt, againAt;
+        TimeSpan retryAt, againAt, tooManyUntil;
+        bool playing = true, sent, off;     // sent: the wanted song has had its turn
+        /// <summary>Reads an answer (get or search). Tests make it fail.</summary>
+        internal Func<byte[], Song, bool, Lyrics> Read = (body, song, search) => search ? LyricsData.ParseSearch(body, song) : LyricsData.ParseGet(body, song);
         int failures;
         LyricsState? failed;            // of the wanted song
         bool notMusic;
@@ -265,17 +279,20 @@ namespace BetterNotifications
                 var k = Find(wanted);
                 if (k != null && k.Words != null) return k.Words.Empty ? LyricsState.None : LyricsState.Found;
                 if (!Net.Enabled) return LyricsState.Off;
-                return failed ?? LyricsState.Loading;
+                if (failed != null) return failed.Value;
+                return !playing && !sent && !asking.Keys.Any(wanted.Same) ? LyricsState.Paused : LyricsState.Loading;
             }
         }
 
-        /// <summary>The page is open and this plays. null: nothing, or (notMusic) nothing to ask for.</summary>
-        public void Want(Song s, bool other = false)
+        /// <summary>The page is open and this is on. null: nothing, or (other) something not taken for a song. A paused one is not asked for.</summary>
+        public void Want(Song s, bool other = false, bool plays = true)
         {
             notMusic = s == null && other;
             if (s == null) { wanted = null; due = null; failed = null; return; }
-            if (s.Same(wanted)) return;
-            wanted = s; failed = null; due = null;
+            playing = plays;
+            if (!s.Same(wanted)) { wanted = s; failed = null; due = null; sent = false; }
+            if (!plays) { if (due != null) { due = null; sent = false; } return; }
+            if (sent || due != null) return;
             var k = Find(s);
             if (k != null && k.Words != null) return;
             TimeSpan at = uptime() + Settle;
@@ -286,8 +303,19 @@ namespace BetterNotifications
         /// <summary>The page is not on screen any more. What is on its way is let in, nothing more is sent.</summary>
         public void Leave() { wanted = null; due = null; failed = null; notMusic = false; }
 
-        /// <summary>The internet has been switched: what was not sent is wanted afresh, and failures are forgotten.</summary>
-        public void Again() { Leave(); failures = 0; retryAt = againAt = TimeSpan.Zero; }
+        /// <summary>
+        /// Call when the settings change. Only the internet coming back on starts afresh: failures are forgotten, but not a
+        /// server's "too many".
+        /// </summary>
+        public void Internet(bool on)
+        {
+            if (!on) { off = true; return; }
+            if (!off) return;
+            off = false;
+            Leave();
+            failures = 0;
+            retryAt = againAt = tooManyUntil > uptime() ? tooManyUntil : TimeSpan.Zero;
+        }
 
         /// <summary>How long until Poll has something to do; zero: nothing.</summary>
         public TimeSpan DueIn
@@ -321,7 +349,9 @@ namespace BetterNotifications
         void Send()
         {
             var song = wanted;
-            if (song == null || !Net.Enabled || asking.Keys.Any(song.Same)) return;
+            if (song == null || !Net.Enabled) return;
+            sent = true;
+            if (asking.Keys.Any(song.Same)) return;
             var known = Find(song);
             if (known != null && known.Words != null) return;
             bool search = known != null;
@@ -356,15 +386,18 @@ namespace BetterNotifications
             asking.Remove(song);
             bool current = song.Same(wanted);
             if (cancelled) { if (current) due = uptime(); Raise(); return; }       // switched off: it goes once that is on again
-            var words = status == 200 ? search ? LyricsData.ParseSearch(body, song) : LyricsData.ParseGet(body, song) : null;
-            if (!search && (status == 404 || words != null && words.Empty)) { Keep(song, null); failures = 0; retryAt = TimeSpan.Zero; if (current) Send(); }
+            Lyrics words = null;
+            try { if (status == 200) words = Read(body, song, search); }
+            catch (Exception ex) { Log.Write("Lyrics could not be read: " + ex.GetType().Name); }     // a failure like any other, never loading for ever
+            if (!search && (status == 404 || words != null && words.Empty)) { Keep(song, null); failures = 0; retryAt = TimeSpan.Zero; if (current) { if (playing) Send(); else sent = false; } }
             else if (words != null) { Keep(song, words); failures = 0; retryAt = TimeSpan.Zero; }
             else
             {
-                if (status == 429) againAt = uptime() + TooManyWait;
+                if (status == 429) againAt = tooManyUntil = uptime() + TooManyWait;
                 // without a connection nothing reaches them, so there is no reason to wait longer each time
                 var wait = status == 0 ? FirstWait : TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures++, 6));
                 retryAt = uptime() + (wait < LongestWait ? wait : LongestWait);
+                if (retryAt < tooManyUntil) retryAt = tooManyUntil;
                 if (current) failed = status == 0 ? LyricsState.Offline : LyricsState.Failed;
                 else if (wanted != null && due != null && retryAt > due.Value) { due = retryAt; failed = LyricsState.Failed; }
             }
