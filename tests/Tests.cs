@@ -39,6 +39,7 @@ namespace BetterNotifications
             if (part == "" || part == "cards") { WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); MoreSettings(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); }
             if (part == "" || part == "ring") { RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); }
             if (part == "" || part == "island") Island();
+            if (part == "" || part == "status") Status();
             int link;
             if (part == "") IslandLink(-1);
             else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);
