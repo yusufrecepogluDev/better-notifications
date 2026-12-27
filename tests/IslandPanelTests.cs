@@ -13,7 +13,7 @@ namespace BetterNotifications
     {
         static void PanelSteps()
         {
-            Step("page settings", PageSettings); Step("picker", PagePicker); Step("page row", PageRow); Step("page names", PageNames); Step("page row clicks", PageRowClicks); Step("text box", TextBoxKeys); Step("clock", IslandClockText); Step("motion", IslandMoves); Step("tint", IslandColours); Step("pages", PanelPages);
+            Step("page settings", PageSettings); Step("picker", PagePicker); Step("page row", PageRow); Step("page names", PageNames); Step("page row clicks", PageRowClicks); Step("page row turns", PageRowTurns); Step("text box", TextBoxKeys); Step("clock", IslandClockText); Step("motion", IslandMoves); Step("tint", IslandColours); Step("pages", PanelPages);
         }
 
         static void PageSettings()

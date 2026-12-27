@@ -79,6 +79,7 @@ namespace BetterNotifications
         public bool IslandSound = true, IslandMic = true, IslandLocks = false, IslandBattery = true, IslandBrightness = true;
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public bool Internet = true;           // off: nothing goes online, see Net
+        public bool InternetDamaged = false;   // it is off because the file was damaged: said in the settings until the switch is touched
         public string WeatherName = "", WeatherArea = "", WeatherLat = "", WeatherLon = "";      // the place of the weather page; never to the log
 
         /// <summary>null: none chosen.</summary>
@@ -217,13 +218,13 @@ namespace BetterNotifications
                     int known;
                     var text = File.ReadAllText(file, Encoding.UTF8);
                     bool zeros = text.IndexOf('\0') >= 0;       // a write cut off by a power cut, maybe only in part
-                    if (zeros) text = string.Join("\n", Array.FindAll(text.Split('\n'), l => l.IndexOf('\0') < 0));
+                    if (zeros) text = WhatHolds(text);
                     var s = Parse(text, out known);
                     if (known == 0) return Damaged(file);      // zeros, empty, rubbish
                     if (zeros)
                     {
                         Damaged(file); s.KeepStored = true;      // what could be read holds
-                        if (!Array.Exists(text.Split('\n'), l => l.TrimStart('\uFEFF', ' ').StartsWith("Internet=", StringComparison.OrdinalIgnoreCase))) s.Internet = false;
+                        if (!Array.Exists(text.Split('\n'), l => l.TrimStart('\uFEFF', ' ').StartsWith("Internet=", StringComparison.OrdinalIgnoreCase))) { s.Internet = false; s.InternetDamaged = true; }
                     }
                     return s;
                 }
@@ -243,7 +244,25 @@ namespace BetterNotifications
             Log.Write("The settings file is damaged; defaults apply to what could not be read.");
             try { if (!File.Exists(file + ".bad")) File.Copy(file, file + ".bad"); }
             catch (Exception ex) { Log.Write("No copy of it could be kept: " + ex.GetType().Name); }
-            return new Settings { KeepStored = true, Internet = false };       // it may have been switched off
+            return new Settings { KeepStored = true, Internet = false, InternetDamaged = true };       // it may have been switched off
+        }
+
+        /// <summary>
+        /// The lines without NULs. A lost line may have been the header of an app, and its rows would then count for the app above:
+        /// once among the apps, what follows a lost line is left out up to the next header.
+        /// </summary>
+        static string WhatHolds(string text)
+        {
+            var kept = new List<string>();
+            bool apps = false, lost = false;
+            foreach (var raw in text.Split('\n'))
+            {
+                if (raw.IndexOf('\0') >= 0) { lost = apps; continue; }
+                var line = raw.Trim().TrimStart('\uFEFF');
+                if (line.Length > 1 && line[0] == '[' && line[line.Length - 1] == ']') { apps = true; lost = false; }
+                if (!lost) kept.Add(raw);
+            }
+            return string.Join("\n", kept);
         }
 
         public static Settings Parse(string text) { int known; return Parse(text, out known); }
@@ -323,6 +342,7 @@ namespace BetterNotifications
                 case "islandbattery": IslandBattery = Bool(v, IslandBattery); break;
                 case "islandbrightness": IslandBrightness = Bool(v, IslandBrightness); break;
                 case "internet": Internet = Bool(v, Internet); break;
+                case "internetdamaged": InternetDamaged = Bool(v, InternetDamaged); break;
                 case "weatherplace": WeatherName = v; break;
                 case "weatherarea": WeatherArea = v; break;
                 case "weatherlat": WeatherLat = v; break;
@@ -393,6 +413,7 @@ namespace BetterNotifications
             sb.AppendLine("IslandBrightness=" + B(IslandBrightness));
             sb.AppendLine("DiscordId=" + DiscordId);
             sb.AppendLine("Internet=" + B(Internet));
+            if (InternetDamaged) sb.AppendLine("InternetDamaged=1");
             if (Weather != null)
             {
                 sb.AppendLine("WeatherPlace=" + Weather.Name);

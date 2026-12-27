@@ -320,6 +320,7 @@ namespace BetterNotifications
                 next.Add(had);
             }
             var gone = pages.FindAll(p => !next.Contains(p));
+            if (pressed != null && pressed.Kind == Kind.Page && !next.SequenceEqual(pages)) pressed = null;      // its number is another page's now
             pages = next;
             TipOver(-1);       // the places may stand for other pages now
             foreach (var p in gone) DropPage(p);
@@ -1562,6 +1563,7 @@ namespace BetterNotifications
             CloseIcons();
             windows = new List<ShareWindow>();
             hot = pressed = null;
+            turnedAt = 0;
             Cursor = Cursors.Default;
             if (shown) { Retarget(IslandMotion.Move.Close); Kick(); }
         }
@@ -1580,8 +1582,13 @@ namespace BetterNotifications
                 // The page before fades out as the picture it is now
                 Surface.Drop(ref before);
                 before = content; content = null;
-                pageStart = Ticks;
-                pickerFrom = layout.Picker;
+                // From where the icons are drawn now, also in the middle of a turn
+                if (layout.Picker != null)
+                {
+                    float now = Ease(pageA);
+                    pickerFrom = layout.Picker.Select((r, i) => Rectangle.Round(PickerPlace(i, now))).ToArray();
+                }
+                pageStart = Ticks; pageA = 0;
             }
             Use(key);
             menu = IslandMenu.None; scroll = 0;
@@ -1794,6 +1801,8 @@ namespace BetterNotifications
             bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;
             hoverOpened = 0;
             var it = expanded && !early ? At(ToLayout(e.Location)) : null;
+            // The row has moved since the click that turned the page: a double click must not open what came under the mouse
+            if (it != null && it.Kind == Kind.Page && TurnedHere(e.Location)) { spent = true; return; }
             pressedAt = ToLayout(e.Location);
             if (!expanded || it == null)
             {
@@ -1863,7 +1872,26 @@ namespace BetterNotifications
             pressed = null;
             // The row may have moved on under a mouse that rests: the place where a page was pressed still counts for it
             if (was != null && was.Kind == Kind.Page && was.Rect.Contains(ToLayout(e.Location))) it = was;
-            if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index && Equals(it.Tag, was.Tag)) Activate(it);
+            if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index && Equals(it.Tag, was.Tag))
+            {
+                string before = pageKey;
+                var spot = OnScreenAt(e.Location);       // before the island changes under it
+                Activate(it);
+                if (it.Kind == Kind.Page && pageKey != before) { turnedAt = Environment.TickCount | 1; turnedSpot = spot; }
+            }
+        }
+
+        int turnedAt;           // when a click last turned the page, or 0
+        Point turnedSpot;       // and where, on the screen: the island may change its size under it
+
+        Point OnScreenAt(Point p) { return new Point(bounds.X + p.X, bounds.Y + p.Y); }
+
+        bool TurnedHere(Point p)
+        {
+            if (turnedAt == 0 || unchecked((uint)(Environment.TickCount - turnedAt)) >= IslandPanel.SettleTime.TotalMilliseconds) return false;
+            var at = OnScreenAt(p);
+            var d = SystemInformation.DragSize;
+            return Math.Abs(at.X - turnedSpot.X) <= Math.Max(4, d.Width) && Math.Abs(at.Y - turnedSpot.Y) <= Math.Max(4, d.Height);
         }
 
         bool Pulled(Point p) { var d = SystemInformation.DragSize; return Math.Abs(p.X - pressedAt.X) > Math.Max(4, d.Width) || Math.Abs(p.Y - pressedAt.Y) > Math.Max(4, d.Height); }
@@ -2443,6 +2471,8 @@ namespace BetterNotifications
         /// <summary>Tests and pictures: a mouse move at a point of the layout, what is there, and the passing of time for the label.</summary>
         internal void MoveAt_(Point p) { OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, p.X + (bounds.Width - layout.Size.Width) / 2, p.Y, 0)); }
         internal Item At_(Point p) { return At(p); }
+        internal RectangleF PickerDrawn_(int i) { return PickerPlace(i, Ease(pageA)); }
+        internal void Sync_() { SyncPages(true, false); PreviewAgain(); }
         internal void TipLater_(double ms) { TipTick(Ticks + ms); }
         internal int TipShown { get { return tip.Shown; } }
         internal bool TipWaiting { get { return tipTimer.Enabled; } }

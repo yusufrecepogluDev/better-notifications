@@ -101,6 +101,76 @@ namespace BetterNotifications
                 }
         }
 
+        /// <summary>A second click at the same spot, a page switched off under a press, a turn during a turn.</summary>
+        static void PageRowTurns()
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "bn-row-test-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            var was = IslandPanel.DoubleClickTime;
+            IslandPanel.DoubleClickTime = () => 3000;
+            try
+            {
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, a => a(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                {
+                    var all = DemoPanel.Pages(10);
+                    f.Registry = all;
+                    f.RunHeadless(true);
+                    f.Open_();
+                    f.SetMoving(true, 5000); f.Snapshot().Dispose();
+                    Func<Rectangle, Point> mid = r => new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
+                    Func<Point, Item> spot = p => new Item { Rect = new Rectangle(p.X - 3, p.Y - 3, 1, 1) };
+                    Action<Point> click = p => { f.Press_(spot(p)); f.Release_(spot(p)); };
+
+                    // A double click: the row has moved by the second one
+                    int tried = 0;
+                    for (int i = 1; i < all.Length && tried == 0; i++)
+                    {
+                        f.Turn_(all[0].Key); f.SetTurn(5000);
+                        var old = f.CurrentLayout.Picker[i];
+                        var at = new Point(old.Right - 3, old.Y + old.Height / 2);
+                        click(at); f.SetTurn(5000);
+                        Eq(all[i].Key, f.PageNow, "the click turns");
+                        var under = f.At_(at);
+                        if (under == null || under.Kind != Kind.Page || under.Index == i) continue;
+                        tried = i;
+                        click(at);
+                        Eq(all[i].Key, f.PageNow, "a second click at the same spot is not another page's");
+                        click(new Point(at.X + 2, at.Y + 1));
+                        Eq(all[i].Key, f.PageNow, "nor a few pixels off");
+                        int other = i > 4 ? 1 : 8;
+                        click(mid(f.CurrentLayout.Picker[other])); f.SetTurn(5000);
+                        Eq(all[other].Key, f.PageNow, "a click elsewhere works at once");
+                    }
+                    Eq(true, tried > 0, "some icon moves from under the mouse");
+                    IslandPanel.DoubleClickTime = () => 0;        // the least it is: 400 ms
+                    f.Turn_(all[0].Key); f.SetTurn(5000);
+                    var spot3 = mid(f.CurrentLayout.Picker[3]);
+                    click(spot3); f.SetTurn(5000);
+                    System.Threading.Thread.Sleep(450);
+                    var there = f.At_(spot3);
+                    click(spot3);
+                    Eq(all[there.Index].Key, f.PageNow, "later the same spot counts again");
+
+                    // A second turn during the first starts where the icons are
+                    f.Turn_(all[0].Key); f.SetTurn(5000);
+                    f.Turn_(all[9].Key); f.SetTurn(60);
+                    var drawn = Enumerable.Range(0, all.Length).Select(i => f.PickerDrawn_(i)).ToArray();
+                    f.Turn_(all[4].Key); f.SetTurn(0);
+                    Eq("", string.Join(" ", Enumerable.Range(0, all.Length).Where(i => Math.Abs(f.PickerDrawn_(i).X - drawn[i].X) > 1 || Math.Abs(f.PickerDrawn_(i).Width - drawn[i].Width) > 1)), "no icon jumps");
+                    f.SetTurn(5000);
+
+                    // A page before the pressed one is switched off between press and release
+                    var on = f.CurrentLayout.Picker[6];
+                    f.Press_(spot(mid(on)));
+                    f.Registry = all.Where((p, i) => i != 2).ToArray();
+                    f.Sync_();
+                    f.Release_(spot(mid(on)));
+                    Eq(all[4].Key, f.PageNow, "no other page opens in its place");
+                }
+            }
+            finally { IslandPanel.DoubleClickTime = was; try { Directory.Delete(dir, true); } catch (Exception) { } }
+        }
+
         static void PageRowClicks()
         {
             string lang = Lang.Code, dir = Path.Combine(Path.GetTempPath(), "bn-row-test-" + Guid.NewGuid().ToString("N"));
