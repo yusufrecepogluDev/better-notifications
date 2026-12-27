@@ -244,6 +244,12 @@ namespace BetterNotifications
                 Eq("", p.Take(), "woken but still locked: it waits");
                 p.Flash.Session(false);
                 Eq("Battery low \u00b7 10%", p.Take(), "until the unlock");
+                // Behind the lock screen the island counts as shown and takes what it is given
+                p.Flash.Session(true); p.Flash.Away(true); p.Flash.Away(false);
+                p.Power.Percent = 10; p.Flash.Changed(Ch(StatusKind.BatteryLow, .1f));
+                Eq("", p.Take(), "a new warning is not spent behind the lock screen");
+                p.Flash.Session(false); p.Flash.IslandChanged(false); p.Flash.Retry();
+                Eq("Battery low \u00b7 10%", p.Take(), "it is said once, after the unlock");
             }
         }
 
@@ -269,8 +275,17 @@ namespace BetterNotifications
             at(70);
             Eq("|||", string.Join("|", new[] { 69, 68, 65, 62 }.Select(at)), "a slow ramp, each step under 4 points, stays silent");
             Eq("Brightness 66 on", at(66), "a step of 4 is said");
-            Eq("", at(63), "3 is not");
+            t += 1000; Eq("", at(63), "3 is not, once the last one is a while ago");
             Eq("Brightness 73 on", at(73), "a key press is");
+
+            d = new StatusDecider(); t = 0;
+            Func<int, int, string> after = (ms, v) => { t += ms; d.Brightness(v, t); return Said(d, t); };
+            after(0, 50);
+            Eq("60 63 66 69 72 75", string.Join(" ", new[] { 60, 63, 66, 69, 72, 75 }.Select(v => after(100, v).Replace("Brightness ", "").Replace(" on", ""))), "small steps after a said one keep its number right");
+            Eq("Brightness 76 on", after(1400, 76), "each update renews the time");
+            Eq("Brightness 77 on", after(1400, 77), "again");
+            Eq("", after(1600, 78), "after a pause a small step is silent");
+            Eq("", after(100, 79), "and starts nothing");
         }
 
         static void PopupOutputThenVolume()
@@ -371,6 +386,10 @@ namespace BetterNotifications
                 Eq("4000 ", run(false, true, true), "changed while locked: not said");
                 Eq("4000 ", run(true, false, true), "there and back as before the lock: not said");
                 Eq("4000 ", run(false, false, false), "no change");
+                p.Time += 100000; p.Power.Online = false; p.Flash.Session(true); p.Flash.Away(true); p.Flash.Away(false);
+                p.Power.Online = true; p.Time += StatusFlash.AfterWake; FakeWait.RunAll(p.Waits);
+                Eq("", p.Take(), "woken but still locked: the charger is not said");
+                p.Flash.Session(false);
                 p.Flash.Away(true); p.Flash.Away(false); p.Flash.Update(new Settings { IslandBattery = false });
                 Eq(0, p.Waits.Count, "nothing waits once battery messages are off");
             }

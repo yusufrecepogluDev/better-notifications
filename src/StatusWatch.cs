@@ -34,6 +34,8 @@ namespace BetterNotifications
     {
         public const int Merge = 80;            // ms
         public const int BrightnessStep = 4;    // points: smaller steps are the slow ramps of adaptive brightness
+        public const int BrightnessLive = 1500; // ms after one was said: small steps keep its number right
+        long brightnessLive = long.MinValue;
 
         sealed class Slot { public StatusChange Sent, Held; public long At = long.MinValue / 2; }
         readonly Dictionary<StatusKind, Slot> slots = new Dictionary<StatusKind, Slot>();
@@ -111,7 +113,9 @@ namespace BetterNotifications
         {
             int before = brightness;
             brightness = Math.Max(0, Math.Min(100, percent));
-            if (before >= 0 && Math.Abs(brightness - before) >= BrightnessStep) Offer(new StatusChange { Kind = StatusKind.Brightness, On = true, Level = brightness / 100f }, now);
+            if (before < 0 || before == brightness || (Math.Abs(brightness - before) < BrightnessStep && now >= brightnessLive)) return;
+            brightnessLive = now + BrightnessLive;
+            Offer(new StatusChange { Kind = StatusKind.Brightness, On = true, Level = brightness / 100f }, now);
         }
 
         /// <summary>A source was closed: what it reads when it is opened again is a first reading.</summary>
@@ -120,7 +124,7 @@ namespace BetterNotifications
             if (kind == StatusKind.Output) { outputSeen = false; outputId = ""; slots.Remove(StatusKind.Volume); }
             if (kind == StatusKind.Microphone) micId = "";
             if (kind == StatusKind.Charger) { powerSeen = low20 = low10 = false; slots.Remove(StatusKind.BatteryLow); }
-            if (kind == StatusKind.Brightness) brightness = -1;
+            if (kind == StatusKind.Brightness) { brightness = -1; brightnessLive = long.MinValue; }
             slots.Remove(kind);
         }
 

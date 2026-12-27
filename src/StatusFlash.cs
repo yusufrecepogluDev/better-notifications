@@ -125,7 +125,7 @@ namespace BetterNotifications
         {
             compare = null;
             var p = watch.State();
-            if (away || !battery || !p.Battery || p.Online == atReturn || p.Online == before) return;
+            if (away || locked || !battery || !p.Battery || p.Online == atReturn || p.Online == before) return;
             brightnessUntil = Math.Max(brightnessUntil, Now() + AfterCharger);
             show(Of(new StatusChange { Kind = StatusKind.Charger, On = p.Online, Level = p.Percent >= 0 && p.Percent <= 100 ? p.Percent / 100f : 0 }));
         }
@@ -151,7 +151,7 @@ namespace BetterNotifications
         void Low(StatusChange c)
         {
             var f = Of(c);
-            heldLow = !show(f);
+            heldLow = away || locked || !show(f);       // behind a lock screen the island takes it, unseen
             if (!heldLow) brightnessUntil = Math.Max(brightnessUntil, Now() + f.Ms);
         }
 
