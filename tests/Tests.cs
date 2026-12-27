@@ -31,6 +31,13 @@ namespace BetterNotifications
         [System.Runtime.InteropServices.DllImport("user32.dll")]
         static extern int GetGuiResources(IntPtr process, int what);
 
+        /// <summary>For a form in a test: runs what is posted at once, but only on this thread. What a worker thread posts is left out: two threads must never draw at the same time.</summary>
+        static Action<Action> HereOnly()
+        {
+            int here = System.Threading.Thread.CurrentThread.ManagedThreadId;
+            return a => { if (System.Threading.Thread.CurrentThread.ManagedThreadId == here) a(); };
+        }
+
         static int Main(string[] args)
         {
             // Parts that share nothing, so build.ps1 can run them side by side, each in a process of its own. No part: everything.

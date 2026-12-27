@@ -100,7 +100,7 @@ namespace BetterNotifications
                 s.Launch = (t, done) => { opened.Add(t.Title); done(true); };
                 Action<string> arrive = who => { now[0] += 4000; s.Add(Msg(who, "hi")); };
                 var cfg = new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false };
-                using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(cfg, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     f.Registry = new[] { new PanelInfo("notifications", true, () => new RecentPanel(s)), new PanelInfo("outputs", true, () => new DemoPanel(Glyph.Star)) };
                     f.RunHeadless(false);
@@ -168,7 +168,7 @@ namespace BetterNotifications
                 var block = new Settings();
                 var rule = Settings.DefaultRule(AppCatalog.WhatsAppId, "WhatsApp"); block.Apps[AppCatalog.WhatsAppId] = rule;
                 int made = 0;
-                using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(cfg, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     f.Registry = new[] { new PanelInfo("notifications", true, () => new RecentPanel(s)), new PanelInfo("outputs", true, () => new DemoPanel(Glyph.Star)) };
                     f.RunHeadless(false);
@@ -340,7 +340,7 @@ namespace BetterNotifications
                 var cfg = new Settings { Island = IslandMode.Compact, IslandDiscord = false, IslandHub = false };
                 Func<string> opensOn = () =>
                 {
-                    using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                    using (var f = new IslandForm(cfg, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                     {
                         f.Registry = new[] { IslandPanels.Find("media"), new PanelInfo("notifications", true, () => new RecentPanel(empty)), new PanelInfo("outputs", true, () => new DemoPanel(Glyph.Star)) };
                         f.RunHeadless(false); f.Open_();
@@ -348,13 +348,13 @@ namespace BetterNotifications
                     }
                 };
                 Eq("outputs", opensOn(), "the empty page is passed over");
-                using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(cfg, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     f.Registry = new[] { IslandPanels.Find("media"), new PanelInfo("notifications", true, () => new RecentPanel(empty)) };
                     f.RunHeadless(false); f.Open_();
                     Eq("media", f.PageNow, "with nothing else to go to it stays on media");
                 }
-                using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(cfg, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     f.Registry = new[] { IslandPanels.Find("media"), new PanelInfo("notifications", true, () => new RecentPanel(empty)) };
                     f.RunHeadless(false); empty.Add(Msg("Deniz", "a")); f.Open_();
@@ -491,7 +491,7 @@ namespace BetterNotifications
                     var ready = new DiscordState { Status = DiscordStatus.Ready };
                     foreach (string code in new[] { "en", "ar" })
                         foreach (string scene in new RecentPanel(new Recent()).Scenes)
-                            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                             {
                                 Lang.Use(code);
                                 var complaints = new List<string>(); f.Complain = complaints.Add;

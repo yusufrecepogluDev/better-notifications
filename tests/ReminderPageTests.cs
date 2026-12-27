@@ -378,7 +378,7 @@ namespace BetterNotifications
         static void PageKeyboard()
         {
             using (var d = new Desk())
-            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
+            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, HereOnly(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
             {
                 var page = new ReminderPanel(d.Service, () => TimeZoneInfo.Utc);
                 f.Registry = new[] { new PanelInfo("reminders", true, () => page) };
@@ -662,7 +662,7 @@ namespace BetterNotifications
         static void PageInIsland()
         {
             using (var d = new Desk())
-            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
+            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, HereOnly(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
             {
                 var page = new ReminderPanel(d.Service, () => TimeZoneInfo.Utc);
                 f.Registry = new[] { new PanelInfo("reminders", true, () => page) };

@@ -203,7 +203,7 @@ namespace BetterNotifications
                     Eq(rtl ? "1 0" : "0 1", l.SliderValue(s, new Point(s.Rect.Left, 0)) + " " + l.SliderValue(s, new Point(s.Rect.Right, 0)), "a slider starts where reading starts");
                 }
 
-                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 7, 0) })
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 7, 0) })
                 {
                     DemoPanel demo = null;
                     f.Registry = IslandPanels.All.Where(p => p.Make == null).Concat(new[] { new PanelInfo("outputs", true, () => demo = new DemoPanel(Glyph.Star)) }).Concat(DemoPanel.Pages(12).Where(p => p.Key != "outputs")).ToArray();
@@ -252,9 +252,9 @@ namespace BetterNotifications
                     // The clock at rest
                     using (var b = f.Preview(false, "media", "", IslandMenu.None, ready, null, null, 1f, 0, 0, false)) Eq(true, b.Height == 28 && b.Width > 46, "nothing plays: the time");
                 }
-                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandClock = IslandClock.Off }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandClock = IslandClock.Off }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                     using (var b = f.Preview(false, "media", "", IslandMenu.None, ready, null, null, 1f, 0, 0, false)) Eq(new Size(46, 13), b.Size, "clock off: the notch");
-                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandDiscord = false, IslandHub = false }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     f.Registry = IslandPanels.All.Where(p => p.Make == null).ToArray();
                     using (var b = f.Preview(true, "media", "", IslandMenu.None, ready, null, null, 1f, 0, 0, false)) Eq(null, f.CurrentLayout.Picker, "one page: no picker");
@@ -262,7 +262,7 @@ namespace BetterNotifications
 
                 // Switched off, a page is thrown away
                 DemoPanel gone = null;
-                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
+                using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, HereOnly(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
                     f.Registry = new[] { new PanelInfo("outputs", true, () => gone = new DemoPanel(Glyph.Star)) };
                     f.Preview(true, "outputs", "", IslandMenu.None, ready, null, null, 1f, 0, 0, false).Dispose();

@@ -246,7 +246,7 @@ namespace BetterNotifications
         static void NotesKeyboard()
         {
             using (var d = new Pad())
-            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
+            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, HereOnly(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
             {
                 f.Registry = new[] { new PanelInfo("notes", true, () => d.Page) };
                 f.RunHeadless(false);
@@ -560,7 +560,7 @@ namespace BetterNotifications
         static void NotesInIsland()
         {
             using (var d = new Pad())
-            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
+            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, HereOnly(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
             {
                 f.Registry = new[] { new PanelInfo("notes", true, () => d.Page) };
                 f.RunHeadless(false);
