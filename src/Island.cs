@@ -227,7 +227,7 @@ namespace BetterNotifications
             shadow.Secret = s.HideFromCapture;
             anim.Tick += delegate { Frame(); };
             flashTimer.Tick += delegate { EndFlash(); };
-            clockTimer.Tick += delegate { clockTimer.Stop(); if (shown && !expanded) { Retarget(IslandMotion.Move.Glide); Kick(); } };
+            clockTimer.Tick += delegate { ClockTick(); };
             tickTimer.Tick += delegate { if (panel != null && expanded) Ask(panel, "Tick", panel.Tick); };
             hoverTimer.Tick += delegate { hoverTimer.Stop(); HoverOpen(); };
             closeTimer.Tick += delegate { closeTimer.Stop(); if (expanded && dragging == Kind.Empty && !moving) Collapse(); };
@@ -468,7 +468,9 @@ namespace BetterNotifications
         void OnTime(object sender, EventArgs e) { TimeZoneInfo.ClearCachedData(); ClockNow(); }
 
         /// <summary>The clock was set, or shows the time another way.</summary>
-        void ClockNow() { post(delegate { clockTimer.Stop(); if (shown && !expanded) { Retarget(IslandMotion.Move.Glide); Kick(); } }); }
+        void ClockNow() { post(ClockTick); }
+
+        internal void ClockTick() { clockTimer.Stop(); if (shown && !expanded) { Retarget(IslandMotion.Move.Glide); Kick(); } }
 
         void OnSession(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
         {
@@ -641,7 +643,8 @@ namespace BetterNotifications
             if (t >= 1) { pageA = 1; Surface.Drop(ref before); pickerFrom = null; }
             else { pageA = (float)t; busy = true; }
             t = (now - flashStart) / FlashFadeMs;
-            if (t >= 1) { flashA = flashOn ? 1 : 0; if (!flashOn) { flash = null; flashWidth = 0; } }
+            if (expanded) { if (expA >= 1) { flash = null; flashA = 0; flashWidth = 0; } }
+            else if (t >= 1) { flashA = flashOn ? 1 : 0; if (!flashOn) { flash = null; flashWidth = 0; } }
             else { flashA = flashFrom + ((flashOn ? 1 : 0) - flashFrom) * (float)t; busy = true; }
             return busy;
         }
@@ -1351,7 +1354,7 @@ namespace BetterNotifications
             UpdateScreen();
             ds = Discord.State;
             expanded = true; hover = false;
-            flashTimer.Stop(); flash = null; flashOn = false; flashA = 0; flashWidth = 0;
+            flashTimer.Stop(); flashOn = false;       // a message fades out with the rest of the closed island, see Step
             Fade();
             ReadVolumes();
             outputs.ClearError();
@@ -1418,6 +1421,7 @@ namespace BetterNotifications
             ds.Join = JoinResult.None;
             closeTimer.Stop(); volTimer.Stop();
             Fade();
+            if (flash != null) { flashFrom = flashA; flashStart = motion ? Ticks : Never; }       // closed again before it was gone
             dragging = Kind.Empty; dragItem = null; moving = moved = false; Capture = false;
             if (hookMouse != IntPtr.Zero) { UnhookWindowsHookEx(hookMouse); hookMouse = IntPtr.Zero; }
             DropVolumes();
@@ -1431,8 +1435,10 @@ namespace BetterNotifications
         void SetPage(string key)
         {
             if (pageKey == key || !PageOn(key)) return;
+            bool open = expanded;
             StopTyping();
             ClosePanel();
+            if (open && !expanded) return;       // the page that was left closed the island: nothing may be opened on it
             if (motion && expanded && content != null)
             {
                 // The page before fades out as the picture it is now
@@ -1925,7 +1931,7 @@ namespace BetterNotifications
                 typing.Focused = true;
                 typing.Paste = () => { try { return Clipboard.ContainsText() ? Clipboard.GetText() : null; } catch (ExternalException) { return null; } };      // another program may hold it
                 typing.Copy = t => { try { Clipboard.SetText(t); } catch (ExternalException) { } };
-                typing.Cancelled += CancelTyping;
+                typing.Leave = CancelTyping;
             }
             typing.PointAt(x, it.Rect, k, same && (ModifierKeys & Keys.Shift) != 0);
             closeTimer.Stop();
@@ -1938,7 +1944,7 @@ namespace BetterNotifications
         {
             if (typing == null) return;
             typing.Focused = false;
-            typing.Cancelled -= CancelTyping;
+            typing.Leave = null;
             typing.Paste = null; typing.Copy = null;
             typing = null;
             contentOld = true;
@@ -2183,6 +2189,9 @@ namespace BetterNotifications
         internal bool ClosingSoon { get { return closeTimer.Enabled; } }
         internal int NextFrame { get { return anim.Enabled ? anim.Interval : 0; } }
         internal Size Now { get { return bounds.Size; } }
+        internal void Music_(MediaInfo m) { media.Fake(m); OnMedia(); }
+        internal bool Ticking { get { return volTimer.Enabled || tickTimer.Enabled; } }
+        internal float FlashSeen { get { return flash == null ? 0 : flashA; } }
         internal string FlashText { get { return flash == null ? "" : flash.Text; } }
 
         /// <summary>Developer tool: lays the page out again, as its Changed would.</summary>

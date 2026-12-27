@@ -53,6 +53,9 @@ namespace BetterNotifications
             f.Begin(); w.Now = FakeWorld.Game; w.Asked.Clear(); f.End();
             Eq("2 0", w.Now + " " + w.Asked.Count, "also when we were not told yet");
 
+            Func<int, bool, KeyValuePair<IntPtr, bool>> win = (h, top) => new KeyValuePair<IntPtr, bool>(new IntPtr(h), top);
+            Eq("5 7 4 6 9", string.Join(" ", FocusWorld.Order(new List<KeyValuePair<IntPtr, bool>> { win(4, true), win(5, false), win(6, true), win(7, false) }, new IntPtr(9))), "windows that are always on top come after the usual ones, the desktop last");
+
             // The key that ends it
             w = new FakeWorld(); f = new IslandFocus(w); f.Begin();
             Eq("True False False", f.Down(Keys.Escape) + " " + f.Down(Keys.Escape) + " " + f.Down(Keys.Escape), "a held Esc counts once");
@@ -64,7 +67,11 @@ namespace BetterNotifications
             f.End(); Eq(FakeWorld.Game, w.Now, "and still knows where it came from");
             f.Begin(); f.Down(Keys.A); f.End(); f.EndNow(); Eq(FakeWorld.Game, w.Now, "an island that goes away does not wait");
             Eq("True True", f.Begin() + " " + (f.Down(Keys.A) && f.Down(Keys.A)), "other keys repeat");
-            f.Up(Keys.A); f.Down(Keys.ShiftKey); f.End(); Eq(FakeWorld.Game, w.Now, "Shift alone is not waited for");
+            f.Up(Keys.A); f.End(); f.Begin(); f.Down(Keys.A); f.Down(Keys.Enter); f.End(); f.Up(Keys.A);
+            Eq("1 True", w.Now + " " + f.Waiting, "the release of a key pressed before does not count: Enter is still held");
+            f.Up(Keys.Enter); Eq(FakeWorld.Game, w.Now, "its own does");
+            f.Begin(); f.Down(Keys.ProcessKey); f.End(); f.Up(Keys.A); Eq(FakeWorld.Game, w.Now, "with an input method the release has another name");
+            f.Begin(); f.Down(Keys.ShiftKey); f.End(); Eq(FakeWorld.Game, w.Now, "Shift alone is not waited for");
             w.Now = FakeWorld.Island; f.Down(Keys.A); Eq(FakeWorld.Game, w.Now, "a key nobody wants: the keyboard goes away from here");
         }
 
@@ -100,7 +107,7 @@ namespace BetterNotifications
             public readonly List<string> Log = new List<string>();
             public readonly IslandTextField Field = new IslandTextField(), Second = new IslandTextField();
             public string Fail = "";
-            public Action OnBuild, OnDraw, OnOpened, OnClosed;
+            public Action OnDragEnd, OnBuild, OnDraw, OnOpened, OnClosed;
             public float High = 120, Most;
             public int Again;
             void Do(string what) { Log.Add(what); if (Fail == what || Fail == "all") throw new InvalidOperationException("private words"); }
@@ -121,7 +128,7 @@ namespace BetterNotifications
             public override void Draw(IslandCanvas c, PanelLayout l) { Do("Draw"); if (Again > 0) c.Again(Again); if (OnDraw != null) OnDraw(); }
             public override void Click(Item it) { Do("Click"); }
             public override bool Wheel(Item it, int steps) { Do("Wheel"); return true; }
-            public override void Drag(Item it, Point at, DragStep step) { Do("Drag" + step); if (Fail == "Drag") throw new InvalidOperationException("private words"); }
+            public override void Drag(Item it, Point at, DragStep step) { Do("Drag" + step); if (step == DragStep.End && OnDragEnd != null) OnDragEnd(); if (Fail == "Drag") throw new InvalidOperationException("private words"); }
             public void Change() { OnChanged(); }
             public void Again_() { Redraw(); }
             public void End() { EndTyping(); }
@@ -137,10 +144,10 @@ namespace BetterNotifications
             public TrialPanel Page = new TrialPanel(), Other = new TrialPanel();
             readonly string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N"));
 
-            public Rig(bool animations = false, Action<TrialPanel> before = null)
+            public Rig(bool animations = false, Action<TrialPanel> before = null, bool music = false)
             {
                 if (before != null) before(Page);
-                Form = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false }, a => Posted.Enqueue(a), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat"), World);
+                Form = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = music }, a => Posted.Enqueue(a), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat"), World);
                 Form.Complain = Said.Add;
                 Form.Registry = new[] { new PanelInfo("outputs", true, () => Page), new PanelInfo("clock", true, () => Other) };
                 Form.RunHeadless(animations);
@@ -215,6 +222,20 @@ namespace BetterNotifications
                 r.Page.OnDraw = r.Page.Shut; r.Page.Change(); Eq(true, r.Form.Expanded, "closing from inside Draw waits too"); r.Pump(); Eq(false, r.Form.Expanded, "and then happens");
                 r.Page.OnDraw = null; r.Page.OnOpened = r.Page.Shut; r.Form.Open_(); Eq(false, r.Form.Expanded, "a page may close the island as it opens");
                 r.Page.OnOpened = null;
+
+                // Closing the island while the page is being left
+                r.Page.OnClosed = r.Page.Shut; r.Form.Open_(); int others = r.Other.Count("Opened");
+                r.Form.Turn_("clock"); Eq("False False " + others, r.Form.Expanded + " " + r.Other.IsOpen + " " + r.Other.Count("Opened"), "a page that closes the island as it is left: the next one is not opened");
+                Eq(false, r.Form.Ticking, "and no timer is left running");
+                r.Page.OnClosed = null; r.Page.OnDragEnd = r.Page.Shut; r.Form.Open_(); r.Form.Press_(r.Item(4)); r.Form.Turn_("clock");
+                Eq("False False", r.Form.Expanded + " " + r.Other.IsOpen, "the same at the end of a drag");
+                r.Page.OnDragEnd = null;
+
+                // Esc, whatever the page does with it
+                r.Form.Open_(); Action fail = () => { throw new InvalidOperationException("private words"); };
+                r.Page.Field.Cancelled += fail; r.Form.Type_(r.Item(1)); r.Form.Key_(Keys.Escape, true); r.Form.Key_(Keys.Escape, false);
+                Eq("False 2", r.Page.Field.Focused + " " + r.World.Now, "Esc ends writing also when the page fails in it");
+                r.Page.Field.Cancelled -= fail; r.Form.Collapse();
 
                 r.Form.FakeRoom = 400; r.Form.Open_(); r.Page.High = 3000; r.Page.Change();
                 Eq(true, r.Page.Most > 200 && r.Form.CurrentLayout.Size.Height <= 400, "a page is not taller than the screen, and can ask how tall it may be");
@@ -296,6 +317,38 @@ namespace BetterNotifications
                 var rest = r.Form.Now; r.Form.Flash(volume);
                 Eq(true, r.Form.Now.Width < rest.Width + 60 && r.Form.NextFrame == 15, "it grows softly");
             }
+            using (var r = new Rig(true))
+            {
+                r.Form.Flash(volume); System.Threading.Thread.Sleep(200); r.Form.Kick_();
+                r.Form.Open_();
+                Eq("100 % True", r.Form.FlashText + " " + (r.Form.FlashSeen > .9f), "opening during a message: it is still there in the first frame");
+                System.Threading.Thread.Sleep(320); r.Form.Kick_(); Eq("", r.Form.FlashText, "and gone once the island is open");
+                r.Form.Collapse(); System.Threading.Thread.Sleep(320); r.Form.Kick_();
+                r.Form.Flash(volume); System.Threading.Thread.Sleep(200); r.Form.Kick_(); r.Form.Open_(); r.Form.Collapse();
+                Eq(true, r.Form.FlashSeen > .5f, "opened and closed at once: it does not vanish in one frame");
+                System.Threading.Thread.Sleep(320); r.Form.Kick_(); Eq(r.Form.RestNow + " ", r.Form.Now + " " + r.Form.FlashText, "it is not left behind");
+            }
+            using (var r = new Rig(false, null, true))
+            {
+                r.Form.FakeNow = new DateTime(2030, 3, 14, 9, 59, 0); r.Form.ClockTick(); var rest = r.Form.Now;
+                r.Form.Flash(volume); var size = r.Form.Now;
+                r.Form.Music_(new MediaInfo { AppId = "a", Title = "Song", Artist = "Band", Playing = true });
+                Eq("100 % " + size, r.Form.FlashText + " " + r.Form.Now, "music that starts does not disturb a message");
+                r.Form.FakeNow = new DateTime(2030, 3, 14, 20, 48, 0); r.Form.ClockTick();
+                Eq("100 % " + size, r.Form.FlashText + " " + r.Form.Now, "nor does the clock");
+                r.Form.EndFlash_();
+                Eq(true, r.Form.FlashText == "" && r.Form.Now == r.Form.RestNow && r.Form.Now.Width > rest.Width, "after it, the island has the size for the music and the new time");
+            }
+            using (var r = new Rig())
+            {
+                var rest = r.Form.Now;
+                r.Form.Flash(new FlashInfo { Kind = "caps", Text = "Caps Lock", Ms = 300 });
+                var wait = System.Diagnostics.Stopwatch.StartNew();
+                while (r.Form.FlashText != "" && wait.ElapsedMilliseconds < 3000) { Application.DoEvents(); System.Threading.Thread.Sleep(10); }
+                Eq(true, wait.ElapsedMilliseconds >= 250 && wait.ElapsedMilliseconds < 3000 && r.Form.Now == rest, "a message ends by itself");
+            }
+            Eq("a b c d e ", new FlashInfo { Text = "a\r\nb\tc\nd\u2028e\r" }.Text, "a message is one line");
+            Eq("", new FlashInfo { Text = null }.Text, "no text is an empty one");
             foreach (bool rtl in new[] { false, true })
                 foreach (float k in new[] { 1f, 1.5f })
                 {
@@ -317,6 +370,7 @@ namespace BetterNotifications
             Eq("", Log.Describe(null), "nothing to describe");
 
             Eq(IslandClock.Time, new Settings().IslandClock, "new users see the time");
+            Eq("Time Time Time Off", string.Join(" ", new[] { "", "Language=tr", "Island=Sideways", "island = notch" }.Select(x => Settings.Parse(x).IslandClock.ToString())), "a file that says nothing about the island is no choice of the notch");
             Eq("Off Time Time Time", string.Join(" ", new[] { "Island=Notch", "Island=Compact", "Island=Title", "Island=Notch\r\nIslandClock=Time" }.Select(x => Settings.Parse(x).IslandClock.ToString())), "who had chosen the bare notch before keeps it");
             var shape = new Rectangle(1724, 8, 196, 52); var whole = IslandShadow.Whole(shape, 1f);
             Eq(true, whole.Contains(shape) && whole.Right > 1920 && whole.X + whole.Width / 2 == shape.X + shape.Width / 2, "the shadow reaches past the shape on both sides alike; Follow cuts it at the screen");

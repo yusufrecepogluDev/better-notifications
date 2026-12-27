@@ -157,7 +157,7 @@ namespace BetterNotifications
         {
             var s = new Settings();
             AppRule app = null;
-            bool clock = false;
+            bool clock = false, notch = false;
             foreach (var raw in text.Split('\n'))
             {
                 var line = raw.Trim().TrimStart('\uFEFF');
@@ -177,9 +177,12 @@ namespace BetterNotifications
                 int eq = line.IndexOf('=');
                 if (eq <= 0) continue;
                 string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
-                if (app != null) SetApp(app, k, v); else { s.Set(k, v); clock |= k.Equals("IslandClock", StringComparison.OrdinalIgnoreCase); }
+                if (app != null) { SetApp(app, k, v); continue; }
+                s.Set(k, v);
+                if (k.Equals("IslandClock", StringComparison.OrdinalIgnoreCase)) clock = true;
+                if (k.Equals("Island", StringComparison.OrdinalIgnoreCase)) notch = v.Equals("Notch", StringComparison.OrdinalIgnoreCase);
             }
-            if (!clock && s.Island == IslandMode.Notch) s.IslandClock = IslandClock.Off;       // from before there was a clock: who chose the bare notch keeps it
+            if (!clock && notch) s.IslandClock = IslandClock.Off;       // from before there was a clock: who chose the bare notch keeps it
             return s;
         }
 

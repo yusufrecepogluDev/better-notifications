@@ -11,10 +11,19 @@ namespace BetterNotifications
         public Glyph Glyph;
         /// <summary>The picture is crossed out (muted), or filled in.</summary>
         public bool Off, On;
-        public string Text = "";
+        /// <summary>One line: line breaks and tabs become spaces.</summary>
+        public string Text { get { return text; } set { text = OneLine(value ?? ""); } }
+        string text = "";
         /// <summary>0..1 for a bar beside the text, or null.</summary>
         public float? Level;
         public int Ms = 1500;
+
+        static string OneLine(string s)
+        {
+            var c = s.Replace("\r\n", " ").ToCharArray();
+            for (int i = 0; i < c.Length; i++) if (char.IsControl(c[i]) || c[i] == '\u2028' || c[i] == '\u2029') c[i] = ' ';
+            return new string(c);
+        }
     }
 
     /// <summary>Sizes and places of a short message, in pixels. No drawing here, so it can be tested.</summary>

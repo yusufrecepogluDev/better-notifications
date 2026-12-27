@@ -31,6 +31,8 @@ namespace BetterNotifications
         public event Action Submitted;
         /// <summary>Esc. The keyboard goes back to the window before by itself.</summary>
         public event Action Cancelled;
+        /// <summary>The island ends writing on Esc, also when the page fails in Cancelled.</summary>
+        internal Action Leave;
         // The clipboard, given by the island; tests give their own
         internal Func<string> Paste;
         internal Action<string> Copy;
@@ -80,7 +82,7 @@ namespace BetterNotifications
                     if (shift && !ctrl) { CopyOut(true); return true; }
                     Delete(true, ctrl); return true;
                 case Keys.Enter: if (Submitted != null) Submitted(); return true;
-                case Keys.Escape: if (Cancelled != null) Cancelled(); return true;
+                case Keys.Escape: try { if (Cancelled != null) Cancelled(); } finally { if (Leave != null) Leave(); } return true;
                 case Keys.Insert:
                     if (ctrl) CopyOut(false); else if (shift) PasteIn();
                     return true;

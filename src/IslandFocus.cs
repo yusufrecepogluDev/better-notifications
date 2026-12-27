@@ -18,7 +18,7 @@ namespace BetterNotifications
         bool Ask(IntPtr window);
         /// <summary>It still exists and can be seen, so it can have the keyboard.</summary>
         bool Usable(IntPtr window);
-        /// <summary>Windows that could have it, front to back, and the desktop at the end.</summary>
+        /// <summary>Windows that could have it, the best first, and the desktop at the end.</summary>
         IEnumerable<IntPtr> Others();
     }
 
@@ -93,7 +93,8 @@ namespace BetterNotifications
 
         public void Up(Keys k)
         {
-            if (Modifier(k)) return;
+            // Another key that was pressed earlier does not count. An input method hides the name of the key when it goes down
+            if (Modifier(k) || k != held && held != Keys.ProcessKey) return;
             held = Keys.None;
             if (Waiting) Give();
         }
@@ -127,28 +128,40 @@ namespace BetterNotifications
             return ok;
         }
 
-        public bool Usable(IntPtr w) { return IsWindow(w) && IsWindowVisible(w) && !IsIconic(w); }
+        public bool Usable(IntPtr w) { return IsWindow(w) && IsWindowVisible(w) && IsWindowEnabled(w) && !IsIconic(w); }
 
         public IEnumerable<IntPtr> Others()
         {
-            const int GW_HWNDNEXT = 2, GWL_EXSTYLE = -20, DWMWA_CLOAKED = 14;
+            const int GW_HWNDNEXT = 2, GWL_EXSTYLE = -20, WS_EX_TOPMOST = 8, DWMWA_CLOAKED = 14;
             int tries = 0;
+            var found = new List<KeyValuePair<IntPtr, bool>>();
             for (IntPtr w = GetTopWindow(IntPtr.Zero); w != IntPtr.Zero && tries < 2000; w = GetWindow(w, GW_HWNDNEXT), tries++)
             {
                 if (!Usable(w) || GetWindowTextLength(w) == 0) continue;
-                if (((long)Native.GetWindowLongPtr(w, GWL_EXSTYLE) & (Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW)) != 0) continue;
+                long style = (long)Native.GetWindowLongPtr(w, GWL_EXSTYLE);
+                if ((style & (Native.WS_EX_NOACTIVATE | Native.WS_EX_TOOLWINDOW)) != 0) continue;
                 int cloaked;
                 if (DwmGetWindowAttribute(w, DWMWA_CLOAKED, out cloaked, 4) == 0 && cloaked != 0) continue;       // on another desktop, or asleep
-                yield return w;
+                found.Add(new KeyValuePair<IntPtr, bool>(w, (style & WS_EX_TOPMOST) != 0));
             }
-            IntPtr desktop = GetShellWindow();
-            if (desktop != IntPtr.Zero) yield return desktop;
+            return Order(found, GetShellWindow());
+        }
+
+        /// <summary>Windows that always stay on top (a sound mixer, a picture in picture) are in front of the one the user works in, so they come after the usual ones.</summary>
+        /// <param name="found">front to back; true: always on top</param>
+        internal static List<IntPtr> Order(List<KeyValuePair<IntPtr, bool>> found, IntPtr desktop)
+        {
+            var all = new List<IntPtr>();
+            foreach (bool top in new[] { false, true }) foreach (var w in found) if (w.Value == top) all.Add(w.Key);
+            if (desktop != IntPtr.Zero) all.Add(desktop);
+            return all;
         }
 
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr w);
         [DllImport("user32.dll")] static extern IntPtr SetFocus(IntPtr w);
         [DllImport("user32.dll")] static extern bool IsWindow(IntPtr w);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr w);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr w);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr w);
         [DllImport("user32.dll")] static extern IntPtr GetTopWindow(IntPtr w);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr w, int cmd);
