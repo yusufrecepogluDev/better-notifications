@@ -16,6 +16,7 @@ namespace BetterNotifications
         public bool On;             // sound or microphone not muted, lock on, charger in
         public string Name = "";    // the new output device
         public bool Ours;           // made by this app (volume and mute only)
+        public bool Known = true;   // false for a lock key pressed whose state is not sure: On says nothing then
     }
 
     /// <summary>
@@ -34,7 +35,6 @@ namespace BetterNotifications
         string outputId = "", micId = "";
         int volume, brightness = -1;
         bool muted;
-        bool? caps, num;
 
         static int Percent(float level) { return (int)Math.Round(Math.Max(0, Math.Min(1, level)) * 100); }
 
@@ -72,15 +72,8 @@ namespace BetterNotifications
             if (say) Offer(new StatusChange { Kind = StatusKind.Microphone, On = !mute, Ours = ours }, now);
         }
 
-        /// <summary>The keys were not watched for a while: what they are now is not news.</summary>
-        public void ForgetLocks() { caps = num = null; }
-
-        public void Lock(StatusKind kind, bool on, long now)
-        {
-            bool? before = kind == StatusKind.CapsLock ? caps : num;
-            if (kind == StatusKind.CapsLock) caps = on; else num = on;
-            if (before.HasValue && before.Value != on) Offer(new StatusChange { Kind = kind, On = on }, now);
-        }
+        /// <summary>A lock key was pressed. Every press is said; on counts only when the state is known.</summary>
+        public void Lock(StatusKind kind, bool known, bool on, long now) { Offer(new StatusChange { Kind = kind, Known = known, On = known && on }, now); }
 
         /// <param name="percent">outside 0..100 when Windows does not know it</param>
         public void Power(bool battery, bool online, int percent, long now)
@@ -120,7 +113,7 @@ namespace BetterNotifications
             if (s.Held == null && now - s.At >= Merge) { s.Sent = c; s.At = now; ready.Add(c); return; }
             // Back where it was last said (muted and unmuted again): nothing left to say
             var p = s.Sent;
-            s.Held = p != null && p.On == c.On && p.Level == c.Level && p.Name == c.Name ? null : c;
+            s.Held = p != null && p.Known == c.Known && p.On == c.On && p.Level == c.Level && p.Name == c.Name ? null : c;
         }
 
         /// <summary>The changes that are due now.</summary>
@@ -148,35 +141,59 @@ namespace BetterNotifications
     }
 
     /// <summary>
-    /// Follows Caps Lock and Num Lock from the key presses themselves. Windows documents that GetKeyState only changes
-    /// as a thread reads key messages, which a thread in the background does not, so there is nothing to ask.
+    /// Follows Caps Lock and Num Lock from the key presses, and checks each press against a second reading. Neither is
+    /// sure by itself: Windows does not deliver some presses (lock screen, administrator prompt) and promises nothing
+    /// about reading the keys from the background. So a state is only claimed when both agree.
     /// </summary>
     sealed class LockTracker
     {
+        public const int Held = 1500;       // ms: longer than any repeat delay, so a key quiet this long was let go
         public bool Caps { get; private set; }
         public bool Num { get; private set; }
+        bool seenCaps, seenNum;             // the second reading as it was last time
         readonly bool shiftOff;             // the Windows setting "press SHIFT to turn off Caps Lock"
         bool capsDown, numDown;
+        long capsAt, numAt;
 
-        public LockTracker(bool shiftOff, bool caps, bool num) { this.shiftOff = shiftOff; Set(caps, num); }
-
-        /// <summary>A reading that can be trusted.</summary>
-        public void Set(bool caps, bool num) { Caps = caps; Num = num; }
+        public LockTracker(bool shiftOff, bool caps, bool num) { this.shiftOff = shiftOff; Caps = seenCaps = caps; Num = seenNum = num; }
 
         /// <param name="extended">E0 keys: the keyboard sends a made-up Shift with that mark around the arrow keys</param>
-        public void Key(int key, bool up, bool extended)
+        /// <returns>the lock key this switched (its virtual key code), or 0</returns>
+        public int Key(int key, bool up, bool extended, long now)
         {
             if (key == 0x14)
             {
-                if (!up && !capsDown) Caps = shiftOff || !Caps;         // held down, it repeats: that is one press
-                capsDown = !up;
+                // Held down, it repeats: that is one press
+                bool press = !up && (!capsDown || now - capsAt > Held);
+                capsDown = !up; capsAt = now;
+                if (!press) return 0;
+                Caps = shiftOff || !Caps;
+                return key;
             }
-            else if (key == 0x90)
+            if (key == 0x90)
             {
-                if (!up && !numDown) Num = !Num;
-                numDown = !up;
+                bool press = !up && (!numDown || now - numAt > Held);
+                numDown = !up; numAt = now;
+                if (!press) return 0;
+                Num = !Num;
+                return key;
             }
-            else if (key == 0x10 && shiftOff && !extended && !up) Caps = false;
+            if (key != 0x10 || !shiftOff || extended || up || !Caps) return 0;
+            Caps = false;
+            return 0x14;
+        }
+
+        /// <summary>The second reading after a press; it becomes what is followed from here.</summary>
+        /// <param name="certain">read where Windows guarantees it: our own window had the keyboard</param>
+        /// <returns>true when the state is sure: certain, or a reading that moved since last time and agrees with us</returns>
+        public bool Confirm(int key, bool reading, bool certain)
+        {
+            bool caps = key == 0x14;
+            // A reading that never changes is stale, however well it happens to agree
+            bool known = certain || (reading == (caps ? Caps : Num) && reading != (caps ? seenCaps : seenNum));
+            if (caps) Caps = reading; else Num = reading;
+            if (!certain) { if (caps) seenCaps = reading; else seenNum = reading; }
+            return known;
         }
     }
 
@@ -395,7 +412,9 @@ namespace BetterNotifications
         LockTracker locks;
         Sink sink;
         IntPtr powerSource, powerPercent, raw;
-        System.Windows.Forms.Timer later, keyRead;
+        System.Windows.Forms.Timer later;
+        IDisposable settle;                             // a burst of device changes is waited out
+        readonly IDisposable[] confirm = new IDisposable[2];    // Caps, Num
         IDisposable brightness;
         bool running, keys, listening;
         volatile int epoch;                 // counts up with every Stop, so what was on its way is dropped
@@ -410,6 +429,11 @@ namespace BetterNotifications
             t.Start();
             return t;
         };
+
+        // The keys as Windows tells them; tests tell their own
+        internal Func<int, bool> ReadKey = Fresh;               // the second reading
+        internal Func<int, bool?> ReadOwn = Own;                // null unless it is certain
+        internal Func<bool> ShiftOff = ShiftTurnsCapsOff;
 
         public StatusWatch(Action<Action> post) : this(post, () => new CoreSound()) { }
 
@@ -458,6 +482,7 @@ namespace BetterNotifications
             if (!running) return;
             running = false;
             epoch++;
+            if (settle != null) { settle.Dispose(); settle = null; }
             for (int flow = 0; flow < 2; flow++) { CancelRetry(flow); Close(flow); }
             if (sound != null) { sound.Dispose(); sound = null; watchingDevices = false; }
             ListenKeys(false);
@@ -496,9 +521,17 @@ namespace BetterNotifications
             int mine = epoch;
             try { sound = makeSound(); }
             catch (Exception ex) { Log.Write("Sound changes cannot be watched: " + ex.GetType().Name); return; }
-            try { sound.Watch(flow => Post(mine, delegate { Changes(flow); })); watchingDevices = true; }
+            try { sound.Watch(flow => Post(mine, delegate { if (flow < 0) Settle(); else Changes(flow); })); watchingDevices = true; }
             catch (Exception ex) { Log.Write("Sound device changes cannot be watched: " + ex.GetType().Name); }
             Changes(-1);
+        }
+
+        /// <summary>A dock sends a burst of state changes: one reopen, a moment after the last of them.</summary>
+        void Settle()
+        {
+            int mine = epoch;
+            if (settle != null) settle.Dispose();
+            settle = After(200, delegate { if (mine == epoch) { settle = null; Changes(-1); Send(); } });
         }
 
         /// <summary>Opens again even when the id is the same: a replugged or recreated device leaves the old one dead.</summary>
@@ -561,25 +594,40 @@ namespace BetterNotifications
             if (on)
             {
                 raw = Marshal.AllocHGlobal(64);
-                keyRead = new System.Windows.Forms.Timer { Interval = 40 };
-                keyRead.Tick += delegate
-                {
-                    keyRead.Stop();
-                    if (!Trusted()) return;
-                    locks.Set(Toggled(VkCapital), Toggled(VkNumLock));
-                    TellLocks();
-                    Send();
-                };
-                // The state at the start is the best there is until a key is pressed or our own window has the keyboard
-                locks = new LockTracker(ShiftTurnsCapsOff(), Toggled(VkCapital), Toggled(VkNumLock));
-                decider.ForgetLocks();
-                TellLocks();
+                Seed();
+                Microsoft.Win32.SystemEvents.SessionSwitch += OnSession;
+                Microsoft.Win32.SystemEvents.PowerModeChanged += OnResume;
             }
             else
             {
-                keyRead.Dispose(); keyRead = null;
+                Microsoft.Win32.SystemEvents.SessionSwitch -= OnSession;
+                Microsoft.Win32.SystemEvents.PowerModeChanged -= OnResume;
+                CancelConfirms();
                 Marshal.FreeHGlobal(raw); raw = IntPtr.Zero;
             }
+        }
+
+        void CancelConfirms()
+        {
+            for (int i = 0; i < 2; i++) { if (confirm[i] != null) confirm[i].Dispose(); confirm[i] = null; }
+        }
+
+        /// <summary>Starts following from what the keys are now; nothing is said.</summary>
+        void Seed()
+        {
+            CancelConfirms();
+            locks = new LockTracker(ShiftOff(), ReadKey(VkCapital), ReadKey(VkNumLock));
+        }
+
+        // Presses made at the lock screen or during sleep never reach us
+        internal void OnSession(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
+        {
+            if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Post(epoch, delegate { if (listening) Seed(); });
+        }
+
+        internal void OnResume(object sender, Microsoft.Win32.PowerModeChangedEventArgs e)
+        {
+            if (e.Mode == Microsoft.Win32.PowerModes.Resume) Post(epoch, delegate { if (listening) Seed(); });
         }
 
         void OnInput(IntPtr input)
@@ -588,30 +636,48 @@ namespace BetterNotifications
             uint size = 64, header = (uint)(8 + 2 * IntPtr.Size);
             uint got = GetRawInputData(input, 0x10000003, raw, ref size, header);
             if (got == uint.MaxValue || got < header + 8 || Marshal.ReadInt32(raw) != 1) return;     // not a keyboard
-            int key = (ushort)Marshal.ReadInt16(raw, (int)header + 6);
-            int flags = Marshal.ReadInt16(raw, (int)header + 2);
-            bool up = (flags & 1) != 0;
-            if (key != VkCapital && key != VkNumLock && key != VkShift) return;
-            locks.Key(key, up, (flags & 2) != 0);
-            TellLocks();
-            Send();
-            // With our own window in use, what Windows says a moment later puts right anything that was missed
-            if (up) { keyRead.Stop(); keyRead.Start(); }
+            KeyEvent((ushort)Marshal.ReadInt16(raw, (int)header + 6), Marshal.ReadInt16(raw, (int)header + 2));
         }
 
-        void TellLocks()
+        /// <param name="flags">of RAWKEYBOARD: 1 let go, 2 E0</param>
+        internal void KeyEvent(int key, int flags)
         {
-            decider.Lock(StatusKind.CapsLock, locks.Caps, clock.ElapsedMilliseconds);
-            decider.Lock(StatusKind.NumLock, locks.Num, clock.ElapsedMilliseconds);
+            if (!listening || (key != VkCapital && key != VkNumLock && key != VkShift)) return;
+            int which = locks.Key(key, (flags & 1) != 0, (flags & 2) != 0, clock.ElapsedMilliseconds);
+            if (which == 0) return;
+            // Read a moment later, when Windows has switched the lock
+            int i = which == VkCapital ? 0 : 1, mine = epoch;
+            if (confirm[i] != null) confirm[i].Dispose();
+            confirm[i] = After(40, delegate
+            {
+                if (mine != epoch || !listening) return;
+                confirm[i] = null;
+                bool? own = ReadOwn(which);
+                bool reading = own.HasValue ? own.Value : ReadKey(which);
+                bool known = locks.Confirm(which, reading, own.HasValue);
+                decider.Lock(which == VkCapital ? StatusKind.CapsLock : StatusKind.NumLock, known, reading, clock.ElapsedMilliseconds);
+                Send();
+            });
         }
 
         static bool Toggled(int key) { return (GetKeyState(key) & 1) != 0; }
 
+        /// <summary>A thread of its own, made for this: it seems to start with the keys as they really are.</summary>
+        static bool Fresh(int key)
+        {
+            bool on = false;
+            var t = new Thread(() => on = Toggled(key)) { IsBackground = true };
+            t.Start();
+            t.Join();
+            return on;
+        }
+
         /// <summary>GetKeyState is only current for the thread whose window has the keyboard.</summary>
-        static bool Trusted()
+        static bool? Own(int key)
         {
             int process;
-            return GetWindowThreadProcessId(Native.GetForegroundWindow(), out process) == GetCurrentThreadId();
+            if (GetWindowThreadProcessId(Native.GetForegroundWindow(), out process) != GetCurrentThreadId()) return null;
+            return Toggled(key);
         }
 
         static bool ShiftTurnsCapsOff()

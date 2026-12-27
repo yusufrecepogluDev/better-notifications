@@ -17,6 +17,8 @@ namespace BetterNotifications
             StatusHeld();
             StatusLocks();
             StatusCallbacks();
+            StatusLockKeys();
+            StatusOrder();
             StatusOwnChanges();
             StatusStartStop();
         }
@@ -89,20 +91,18 @@ namespace BetterNotifications
         static void StatusKeysAndBrightness()
         {
             var d = new StatusDecider();
-            d.Lock(StatusKind.CapsLock, false, 0);
-            d.Lock(StatusKind.NumLock, true, 0);
             d.Brightness(70, 0);
-            Eq("", Said(d, 0), "first key and brightness readings are silent");
-            d.Lock(StatusKind.CapsLock, true, 1000);
-            d.Lock(StatusKind.NumLock, true, 1000);
+            Eq("", Said(d, 0), "the first brightness reading is silent");
             d.Brightness(70, 1000);
-            Eq("CapsLock 0 on", Said(d, 1000), "only what changed");
-            d.Lock(StatusKind.NumLock, false, 2000);
+            Eq("", Said(d, 1000), "the same again too");
             d.Brightness(40, 2000);
-            Eq("NumLock 0 off, Brightness 40 on", Said(d, 2000), "num lock and brightness");
-            d.ForgetLocks();
-            d.Lock(StatusKind.CapsLock, false, 3000);
-            Eq("", Said(d, 3000), "switched off and on again: the key's state is not news");
+            Eq("Brightness 40 on", Said(d, 2000), "brightness");
+            d.Lock(StatusKind.CapsLock, true, true, 3000);
+            d.Lock(StatusKind.NumLock, false, true, 3000);
+            var keys = d.Take(3000);
+            Eq("CapsLock True True, NumLock False False", string.Join(", ", keys.Select(c => c.Kind + " " + c.Known + " " + c.On)), "a press is said; an unknown state claims nothing");
+            d.Lock(StatusKind.CapsLock, true, true, 4000);
+            Eq(1, d.Take(4000).Length, "and every press is said");
         }
 
         static void StatusPower()
@@ -168,22 +168,54 @@ namespace BetterNotifications
             var k = new LockTracker(false, false, true);
             Func<string> now = () => (k.Caps ? "C" : "-") + (k.Num ? "N" : "-");
             Eq("-N", now(), "starts from what it is told");
-            k.Key(0x14, false, false); k.Key(0x14, false, false); k.Key(0x14, false, false);
-            Eq("CN", now(), "a held key repeats but counts once");
-            k.Key(0x14, true, false); k.Key(0x10, false, false);
-            Eq("CN", now(), "Shift leaves Caps Lock alone");
-            k.Key(0x14, false, false); k.Key(0x14, true, false); k.Key(0x90, false, false); k.Key(0x90, true, false);
-            Eq("--", now(), "both switch off");
-            k.Set(true, true);
-            Eq("CN", now(), "a trusted reading wins");
+            Eq("20 0 0", k.Key(0x14, false, false, 0) + " " + k.Key(0x14, false, false, 500) + " " + k.Key(0x14, false, false, 533), "a held key repeats but counts once");
+            Eq(0, k.Key(0x10, false, false, 600), "Shift leaves Caps Lock alone");
+            k.Key(0x14, true, false, 700);
+            Eq("CN", now(), "on");
+
+            // Both right: the second reading moves and agrees
+            k = new LockTracker(false, false, false);
+            k.Key(0x14, false, false, 0); k.Key(0x14, true, false, 50);
+            Eq(true, k.Confirm(0x14, true, false), "both say on");
+            k.Key(0x14, false, false, 1000); k.Key(0x14, true, false, 1050);
+            Eq(true, k.Confirm(0x14, false, false), "both say off");
+
+            // A press that never arrived (lock screen): really on, we think off
+            k = new LockTracker(false, false, false);
+            k.Key(0x14, false, false, 0); k.Key(0x14, true, false, 50);
+            Eq(false, k.Confirm(0x14, false, false), "a missed press: they disagree, so the state is not claimed");
+            k.Key(0x14, false, false, 1000); k.Key(0x14, true, false, 1050);
+            Eq(true, k.Confirm(0x14, true, false), "and the next press is right again");
+
+            // A let-go that never arrived
+            k = new LockTracker(false, false, false);
+            k.Key(0x90, false, false, 0);
+            Eq(0x90, k.Key(0x90, false, false, LockTracker.Held + 1), "quiet for longer than a repeat gap: it was let go, this is a new press");
+
+            // The second reading never changes
+            foreach (var stuck in new[] { false, true })
+            {
+                k = new LockTracker(false, stuck, false);
+                bool claimed = false;
+                for (int i = 0; i < 6; i++)
+                {
+                    k.Key(0x14, false, false, i * 100); k.Key(0x14, true, false, i * 100 + 50);
+                    claimed |= k.Confirm(0x14, stuck, false);
+                }
+                Eq(false, claimed, "a stale reading never gets a state claimed");
+                // Our own window had the keyboard once, then a press is missed
+                k.Key(0x14, false, false, 1000); k.Key(0x14, true, false, 1050);
+                Eq(true, k.Confirm(0x14, !stuck, true), "a certain reading is claimed");
+                k.Key(0x14, false, false, 2000); k.Key(0x14, true, false, 2050);
+                Eq(false, k.Confirm(0x14, stuck, false), "and the stale one is still not believed");
+            }
 
             k = new LockTracker(true, false, false);
-            k.Key(0x14, false, false); k.Key(0x14, true, false); k.Key(0x14, false, false); k.Key(0x14, true, false);
+            k.Key(0x14, false, false, 0); k.Key(0x14, true, false, 0); k.Key(0x14, false, false, 0); k.Key(0x14, true, false, 0);
             Eq(true, k.Caps, "with Shift to turn off, Caps Lock only turns on");
-            k.Key(0x10, false, true);
-            Eq(true, k.Caps, "the arrow keys' made-up Shift does nothing");
-            k.Key(0x10, false, false);
-            Eq(false, k.Caps, "Shift turns it off");
+            Eq(0, k.Key(0x10, false, true, 0), "the arrow keys' made-up Shift does nothing");
+            Eq(0x14, k.Key(0x10, false, false, 0), "Shift turns it off");
+            Eq(0, k.Key(0x10, false, false, 0), "once");
 
             var b = new Backoff();
             Eq("500 1000 2000 4000 8000 -1 -1", string.Join(" ", Enumerable.Range(0, 7).Select(i => b.Next())), "longer every time, then gives up");
@@ -218,15 +250,35 @@ namespace BetterNotifications
             public void Dispose() { }
         }
 
+        /// <summary>Stands for StatusWatch.After: what waits, until a test runs it or it is cancelled.</summary>
+        sealed class FakeWait : IDisposable
+        {
+            public int Ms;
+            public Action Run;
+            public List<FakeWait> All;
+            public void Dispose() { All.Remove(this); }
+            public static Func<int, Action, IDisposable> Into(List<FakeWait> all)
+            {
+                return (ms, what) => { var x = new FakeWait { Ms = ms, Run = what, All = all }; all.Add(x); return x; };
+            }
+            /// <returns>how long each one had been told to wait</returns>
+            public static string RunAll(List<FakeWait> all)
+            {
+                var waited = new List<int>();
+                while (all.Count > 0 && waited.Count < 20) { var x = all[0]; all.RemoveAt(0); waited.Add(x.Ms); x.Run(); }
+                return string.Join(" ", waited);
+            }
+        }
+
         /// <summary>The watcher with a made-up sound system, and a queue for what goes to the UI thread.</summary>
         static void StatusCallbacks()
         {
             var fake = new FakeSound();
             var queue = new Queue<Action>();
             var said = new List<string>();
-            var waits = new List<KeyValuePair<int, Action>>();
+            var waits = new List<FakeWait>();
             var w = new StatusWatch(queue.Enqueue, () => fake);
-            w.After = (ms, what) => { waits.Add(new KeyValuePair<int, Action>(ms, what)); return new System.IO.MemoryStream(); };
+            w.After = FakeWait.Into(waits);
             w.Changed += c => said.Add(c.Kind + " " + (int)Math.Round(c.Level * 100) + (c.Ours ? " ours" : ""));
             Action run = () => { while (queue.Count > 0) queue.Dequeue()(); };
             Action rest = () => System.Threading.Thread.Sleep(StatusDecider.Merge + 20);
@@ -243,29 +295,81 @@ namespace BetterNotifications
             said.Clear(); rest();
             first.Heard(0.1f, false, false); run();
             Eq("", string.Join(", ", said), "the old endpoint is not believed");
-            fake.Changed(-1); run();
-            Eq(3, fake.Outputs.Count, "a device state change opens again too");
+            fake.Changed(-1); fake.Changed(-1); fake.Changed(-1); run();
+            Eq(2, fake.Outputs.Count, "state changes wait for the burst to end");
+            Eq("200", FakeWait.RunAll(waits), "one wait is left, from the last of them");
+            Eq(3, fake.Outputs.Count, "and one reopen");
 
             fake.Broken = true; fake.Tries = 0;
             fake.Changed(0); run();
-            for (int i = 0; i < waits.Count && i < 20; i++) waits[i].Value();
-            Eq("500 1000 2000 4000 8000", string.Join(" ", waits.Select(x => x.Key)), "tried again with growing delays");
+            Eq("500 1000 2000 4000 8000", FakeWait.RunAll(waits), "tried again with growing delays");
             Eq(6, fake.Tries, "and then no more");
-            waits.Clear(); fake.Broken = false;
+            fake.Broken = false;
             fake.Changed(0); run();
             Eq(true, w.HearsOutput, "the next notification tries again");
 
             said.Clear(); rest();
             var last = fake.Outputs[fake.Outputs.Count - 1];
             last.Heard(0.9f, false, false);
-            fake.Changed(0);
+            fake.Changed(0); fake.Changed(-1);
             w.Stop(); int count = fake.Outputs.Count;
             run();
-            Eq("0 " + count, said.Count + " " + fake.Outputs.Count, "what arrives after Stop does nothing");
-            last.Heard(0.2f, false, false);
-            w.Start(); run();
-            Eq("", string.Join(", ", said), "nor after a new Start");
+            Eq("0 0 " + count, said.Count + " " + waits.Count + " " + fake.Outputs.Count, "what arrives after Stop does nothing, not even a retry");
+            last.Heard(0.2f, false, false); fake.Changed(0);
+            w.Start(); fake.Tries = 0; run();
+            Eq("0 0 0", said.Count + " " + waits.Count + " " + fake.Tries, "nor after a new Start");
             w.Stop();
+        }
+
+        /// <summary>The watcher's lock keys with made-up readings. Nothing is pressed: the events are handed in.</summary>
+        static void StatusLockKeys()
+        {
+            var queue = new Queue<Action>();
+            var waits = new List<FakeWait>();
+            var said = new List<string>();
+            bool caps = false;
+            var w = new StatusWatch(queue.Enqueue, () => new FakeSound());
+            w.After = FakeWait.Into(waits);
+            w.ReadKey = key => key == 0x14 && caps;
+            w.ReadOwn = key => null;
+            w.ShiftOff = () => true;
+            w.Changed += c => said.Add(c.Kind + (c.Known ? c.On ? " on" : " off" : " ?"));
+            Action run = () => { while (queue.Count > 0) queue.Dequeue()(); };
+            Action rest = () => System.Threading.Thread.Sleep(StatusDecider.Merge + 20);
+            w.Keys = true;
+            w.Start(); run();
+
+            caps = true; w.KeyEvent(0x14, 0); w.KeyEvent(0x14, 1);
+            Eq("40", FakeWait.RunAll(waits), "read a moment after the press");
+            rest(); w.KeyEvent(0x10, 2); w.KeyEvent(0x41, 0);
+            Eq("0", waits.Count.ToString(), "other keys and the made-up Shift start nothing");
+            caps = false; w.KeyEvent(0x10, 0); FakeWait.RunAll(waits);
+            Eq("CapsLock on, CapsLock off", string.Join(", ", said), "Caps Lock on, then off by Shift");
+
+            // Switched on at the lock screen: the unlock reads it again
+            said.Clear(); rest();
+            caps = true; w.OnSession(null, new Microsoft.Win32.SessionSwitchEventArgs(Microsoft.Win32.SessionSwitchReason.SessionUnlock)); run();
+            caps = false; w.KeyEvent(0x10, 1); w.KeyEvent(0x10, 0); FakeWait.RunAll(waits);
+            Eq("CapsLock off", string.Join(", ", said), "after unlock it starts from the real state");
+            said.Clear(); rest();
+            caps = true; w.OnResume(null, new Microsoft.Win32.PowerModeChangedEventArgs(Microsoft.Win32.PowerModes.Resume)); run();
+            caps = false; w.KeyEvent(0x10, 1); w.KeyEvent(0x10, 0); FakeWait.RunAll(waits);
+            Eq("CapsLock off", string.Join(", ", said), "and after sleep");
+
+            said.Clear(); rest();
+            w.KeyEvent(0x14, 0); FakeWait.RunAll(waits);       // the reading does not move
+            Eq("CapsLock ?", string.Join(", ", said), "a reading that does not agree: only the press is said");
+            w.KeyEvent(0x14, 1); w.KeyEvent(0x14, 0);
+            var late = waits[0];
+            w.Stop(); said.Clear(); late.Run();
+            Eq("0 0", waits.Count + " " + said.Count, "a reading still due at Stop is dropped");
+        }
+
+        /// <summary>COM calls by position: the methods must stay in the order of mmdeviceapi.h.</summary>
+        static void StatusOrder()
+        {
+            Eq("OnDeviceStateChanged OnDeviceAdded OnDeviceRemoved OnDefaultDeviceChanged OnPropertyValueChanged",
+                string.Join(" ", typeof(StatusWatch.IDeviceEvents).GetMethods().OrderBy(m => m.MetadataToken).Select(m => m.Name)), "IMMNotificationClient order");
         }
 
         /// <summary>Records what Volume passes to Windows.</summary>
