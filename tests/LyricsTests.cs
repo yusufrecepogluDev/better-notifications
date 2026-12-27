@@ -57,6 +57,14 @@ namespace BetterNotifications
                 Eq("A|B", Asked(id, "A", "B"), "a known player needs no album: " + id);
             Eq("- - A|B", Asked("vlc.exe", "A", "B") + " " + Asked("SpotifyDownloader.exe", "A", "B") + " " + Asked("vlc.exe", "A", "B", "North"), "others only with an album");
             Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites - Topic", "Glass Harbour"), "the channel YouTube makes");
+            var said = new[] { "-", ".", "null", "NULL", "undefined", "Unknown", "unknown album", "N/A", "\u200B", "example.com", "www.example.co.uk", "drive.google.com/x" }.Where(a => Asked(web, "Bob", "Holiday", a) != "-").ToList();
+            Eq("", string.Join(" ", said), "an album that says nothing is no album");
+            Eq("- - -", Asked(web, "YouTube", "Holiday", "YouTube") + " " + Asked(web, "Google Chrome", "Holiday", "Google Chrome") + " " + Asked("msedge.exe", "Microsoft Edge", "Holiday", "microsoft edge"), "nor the site's or browser's name given as the artist too");
+            Eq("Paper Kites|Glass Harbour Paper Kites|Glass Harbour Bob|X", Asked(web, "Paper Kites", "Glass Harbour", "Glass Harbour") + " " + Asked(web, "Paper Kites", "Glass Harbour", "Paper Kites")
+                + " " + Asked(web, "Bob", "X", "Vol. 2"), "a single, a self-titled album and a dot in a name are");
+            Eq("- - - -", Asked(player, "Someone", "Advertisement") + " " + Asked(player, "Advertisement", "Buy now", "North") + " " + Asked(player, "Spotify", "Buy now") + " " + Asked("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", "Spotify", "advertisement"), "Spotify's advertisements");
+            Eq("Spotify|Song", Asked(player, "Spotify", "Song", "North"), "an artist of that name with an album is one");
+            Eq("A|B - -", Asked("Deezer.62021768415AF_q7m17pa7q8kj0!Deezer.Music", "A", "B") + " " + Asked("Deezer.SomethingElse_abc!App", "A", "B") + " " + Asked("Deezer.fake!Deezer.Music", "A", "B"), "Deezer's own package only");
             Eq("Paper Kites|Glass Harbour", Asked(web, "PaperKitesVEVO", "Paper Kites - Glass Harbour (Official Video)"), "VEVO");
             Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Paper Kites - Glass Harbour [Official Music Video]", "North"), "artist in the title");
             Eq("Paper Kites|Glass Harbour", Asked(web, "Paper Kites", "Glass Harbour - Paper Kites (Lyrics)", "North"), "the other way round, known by the artist");
@@ -315,6 +323,7 @@ namespace BetterNotifications
                 s.Time += TimeSpan.FromSeconds(1);
                 s.Page.Click(s.Lay().Find(LyricsPanel.Line, 1));
                 Eq(0, s.Island.Sought.Count, "a line past the end of the song does nothing");
+                Eq("True False", s.Lay().Find(LyricsPanel.Line, 0).Enabled + " " + s.Lay().Find(LyricsPanel.Line, 1).Enabled, "and does not light up");
             }
         }
 
@@ -538,6 +547,11 @@ namespace BetterNotifications
             Eq(true, two.Length == 2 && two.All(x => IslandCanvas.TextWidth(x, LyricsPanel.Size, true, 1f) <= 260) && string.Join(" ", two) == "the lighthouse keeper folds his paper maps and sends them out to sea", "wrapped at a space");
             Eq(2, LyricsPanel.Wrap(string.Concat(Enumerable.Repeat("灯台守は地図を折る", 20)), 260, 1f).Length, "without spaces too, and never more than two");
             Eq(1, LyricsPanel.Wrap("short", 260, 1f).Length, "a short one stays");
+            Func<string, float> across = x => IslandCanvas.TextWidth(x, LyricsPanel.Size, true, 1f);
+            string head = "the lighthouse keeper", tail = head + " Donaudampfschifffahrtsgesellschaftskapitaensmuetze and more";
+            Eq(head, LyricsPanel.Wrap(tail, across(head) * 1.5f, 1f)[0], "too long for two rows: still at a space past half of the row");
+            string joined = "في المستشفيااااااااااااااااااااااااااااااااااااااااااتتتتتتتتتتتتتتتتتتتتتتتت";
+            Eq("في", LyricsPanel.Wrap(joined, across("في") * 6, 1f)[0], "joined letters are not broken while there is a space, however early");
             foreach (var long_ in new[] { "aa Donaudampfschifffahrtsgesellschaftskapitaen", "ねえ きみはあしたもここでうたをうたってくれるのかな" })
             {
                 float wide = IslandCanvas.TextWidth(long_, LyricsPanel.Size, true, 1f) * .6f;

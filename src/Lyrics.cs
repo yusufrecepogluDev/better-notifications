@@ -110,8 +110,22 @@ namespace BetterNotifications
         static readonly Regex Dash = new Regex(@"\s+[-–—]\s+");
         // Programs that play music and nothing else worth hiding: their title and artist are enough
         static readonly Regex Players = new Regex(@"^(spotify(\.exe)?|spotifyab\.spotifymusic_.*|appleinc\.applemusicwin_.*|appleinc\.itunes_.*|itunes(\.exe)?|tidal(\.exe)?|com\.squirrel\.tidal\.tidal"
-            + @"|deezer(\.exe)?|com\.deezer\.deezer-desktop|deezer\..*!deezer\.music|microsoft\.zunemusic_.*|wmplayer\.exe|foobar2000(\.exe)?|musicbee(\.exe)?|aimp(\.exe)?|winamp(\.exe)?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+            + @"|deezer(\.exe)?|com\.deezer\.deezer-desktop|deezer\.62021768415af_q7m17pa7q8kj0!deezer\.music|microsoft\.zunemusic_.*|wmplayer\.exe|foobar2000(\.exe)?|musicbee(\.exe)?|aimp(\.exe)?|winamp(\.exe)?)$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         static readonly Regex Guests = new Regex(@"[\(\[]\s*(feat|ft|featuring)\b[^\)\]]*[\)\]]|\s(feat\.|ft\.|featuring)\s.*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        // What stands where an album should when there is none
+        static readonly HashSet<string> NoAlbum = new HashSet<string> { "null", "undefined", "unknown", "unknown album", "n a" };
+        // Browsers and sites that give their own name as artist and album alike
+        static readonly HashSet<string> Places = new HashSet<string> { "chrome", "google chrome", "edge", "microsoft edge", "firefox", "mozilla firefox", "brave", "opera", "opera gx", "vivaldi",
+            "youtube", "youtube music", "google drive", "vimeo", "twitch", "facebook", "instagram", "tiktok", "twitter", "x", "reddit", "netflix", "soundcloud", "loom", "zoom", "dailymotion" };
+        static readonly Regex Host = new Regex(@"^([\p{L}0-9-]+\.)+[a-z]{2,}(/\S*)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+        /// <summary>Does it name an album: it is what lets a program that is not a music player send anything.</summary>
+        static bool IsAlbum(string album, string artist)
+        {
+            string a = Norm(album);
+            return a.Length > 0 && !NoAlbum.Contains(a) && !Host.IsMatch(album) && !(a == Norm(artist) && Places.Contains(a));
+        }
 
         static bool IsNoise(string s)
         {
@@ -143,12 +157,15 @@ namespace BetterNotifications
             if (kind == AppKind.Chat) return null;
             if (video && kind != AppKind.Browser) return null;
             artist = Lrc.Clean(artist); title = Lrc.Clean(title); album = Lrc.Clean(album);
+            // Spotify names its advertisements like songs
+            if ((appId ?? "").StartsWith("spotify", StringComparison.OrdinalIgnoreCase) && (title.Equals("Advertisement", StringComparison.OrdinalIgnoreCase)
+                || artist.Equals("Advertisement", StringComparison.OrdinalIgnoreCase) || album.Length == 0 && artist.Equals("Spotify", StringComparison.OrdinalIgnoreCase))) return null;
             if (!Players.IsMatch(appId ?? ""))
             {
                 // Anything else plays meetings, messages and private videos too: it has to name an album, or be a channel only
                 // music has. What the title looks like never counts
                 bool topic = artist.EndsWith(" - Topic", StringComparison.OrdinalIgnoreCase), vevo = artist.Length > 4 && artist.EndsWith("VEVO", StringComparison.Ordinal);
-                if (!topic && !vevo && album.Length == 0) return null;
+                if (!topic && !vevo && !IsAlbum(album, artist)) return null;
                 if (topic) artist = artist.Substring(0, artist.Length - 8).Trim();
                 if (vevo) artist = artist.Substring(0, artist.Length - 4).Trim();
                 string bare = Lrc.Clean(Bracket.Replace(title, m => IsNoise(m.Value) ? " " : m.Value));

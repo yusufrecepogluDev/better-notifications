@@ -159,9 +159,13 @@ namespace BetterNotifications
             return fit < cuts.Length ? cuts[fit] : s.Length;
         }
 
+        /// <summary>Arabic letters on both sides: they are written joined.</summary>
+        static bool Joined(string s, int at) { return at > 0 && at < s.Length && Arabic(s[at - 1]) && Arabic(s[at]); }
+        static bool Arabic(char c) { return c >= '\u0600' && c <= '\u08FF' && (char.IsLetter(c) || char.GetUnicodeCategory(c) == UnicodeCategory.NonSpacingMark); }
+
         /// <summary>
-        /// At most two rows: broken at a space if the rest then fits, else after the last character that fits. What does not
-        /// fit into the second is cut there.
+        /// At most two rows: broken at a space if the rest then fits, if the first row is still half full, or if joined letters
+        /// would be torn apart; else after the last character that fits. What does not fit into the second is cut there.
         /// </summary>
         public static string[] Wrap(string s, float width, float k)
         {
@@ -169,7 +173,7 @@ namespace BetterNotifications
             {
                 if (Wide(s, f) <= width) return new[] { s };
                 int end = Fit(s, width, f), space = s.LastIndexOf(' ', Math.Min(end, s.Length - 1));
-                if (space > 0 && Wide(s.Substring(space).TrimStart(), f) <= width) end = space;
+                if (space > 0 && (Joined(s, end) || Wide(s.Substring(space).TrimStart(), f) <= width || Wide(s.Substring(0, space), f) >= width / 2)) end = space;
                 string rest = s.Substring(end).TrimStart();
                 // pictures are cut here, or drawing would try one length after another
                 if (EmojiText.NeedsColor(rest) && Wide(rest, f) > width) rest = rest.Substring(0, Fit(rest, width - f.Size, f)) + "…";
@@ -286,7 +290,7 @@ namespace BetterNotifications
                     if (y < Top - 1 || y + rows[i].H > Bottom + 1) continue;       // only a whole row can be clicked
                     var it = l.Add(Line, i, 0, y, w, rows[i].H);
                     it.Tag = rows[i].Timed;
-                    it.Enabled = seek && rows[i].Timed != null;
+                    it.Enabled = seek && rows[i].Timed != null && (fake != null || rows[i].Timed.At < m.Length);       // words of a longer recording
                 }
                 return Height;
             }
