@@ -201,6 +201,13 @@ namespace BetterNotifications
         /// <summary>One line of the list of voice channels: F favourite, R recent, G server, C channel, B back to the servers, I status line.</summary>
         sealed class ChanRow { public char Kind; public string Text = "", Guild = "", Id = ""; public bool Star; }
 
+        /// <summary>The island was shown, hidden or closed; see HiddenByGame.</summary>
+        public event Action SightChanged;
+        public bool HiddenByGame { get { return hiddenByGame && !ShowOverGame(cfg.IslandGame, Playing); } }
+        int sight;          // what was last told
+        void TellSight() { post(delegate { if (SightChanged != null) SightChanged(); }); }
+        internal void Game_(bool over) { hiddenByGame = over; Decide(); }
+
         /// <summary>The island wants the settings window, on the page of this name.</summary>
         public event Action<string> OpenSettings;
 
@@ -310,6 +317,7 @@ namespace BetterNotifications
         {
             var p = page.Panel;
             if (p == null) return;
+            if (p == panel) mouseOver = false;
             if (p.IsOpen) { if (p == panel) EndDrag(); p.IsOpen = false; Ask(p, "Closed", p.Closed); }
             Ask(p, "Dispose", p.Dispose);
         }
@@ -405,6 +413,8 @@ namespace BetterNotifications
             bool want = enabled && cfg.Island != IslandMode.Off && (!hiddenByGame || ShowOverGame(cfg.IslandGame, Playing)) && !idle;
             if (want && !shown) ShowIsland();
             else if (!want && shown) HideIsland();
+            int now = (shown ? 1 : 0) + (HiddenByGame ? 2 : 0);
+            if (now != sight) { sight = now; TellSight(); }
         }
 
         void ShowIsland()
@@ -1349,7 +1359,11 @@ namespace BetterNotifications
         {
             if (expanded || !CanOpen) return;
             string first = PageOn(memory.Page) ? memory.Page : pages[0].Info.Key;
-            if (first == "media" && media.Current == null && pages.Count > 1) first = pages.Find(p => p.Info.Key != "media").Info.Key;     // nothing to show there
+            if (first == "media" && media.Current == null)       // nothing to show there
+            {
+                var next = pages.Find(p => p.Info.Key != "media" && !Bare(p));
+                if (next != null) first = next.Info.Key;
+            }
             Use(first);
             menu = IslandMenu.None; scroll = 0; confirm = -1; guildView = "";
             UpdateScreen();
@@ -1366,8 +1380,16 @@ namespace BetterNotifications
             opening = true;
             try { Rebuild(); } finally { opening = false; }
             if (!expanded) return;
+            LookForMouse();
             if (hookMouse == IntPtr.Zero && !Headless) hookMouse = SetWindowsHookEx(14, mouseProc, GetModuleHandle(null), 0);
             if (page == IslandPage.Media) volTimer.Start();
+        }
+
+        bool Bare(LivePage p)
+        {
+            bool none = false;
+            if (p.Panel != null) Ask(p.Panel, "NothingToShow", () => none = p.Panel.NothingToShow);
+            return none;
         }
 
         /// <summary>Makes a page the open one; nothing is drawn yet.</summary>
@@ -1399,6 +1421,7 @@ namespace BetterNotifications
         {
             tickTimer.Stop();
             EndDrag();
+            mouseOver = false;
             if (panel == null || !panel.IsOpen) return;
             panel.IsOpen = false;
             Ask(panel, "Closed", panel.Closed);
@@ -1420,6 +1443,7 @@ namespace BetterNotifications
         {
             if (!expanded) return;
             expanded = false; hover = false; hoverOpened = 0;
+            TellSight();
             StopTyping();
             ClosePanel();
             menu = IslandMenu.None;
@@ -1463,7 +1487,7 @@ namespace BetterNotifications
             if (page == IslandPage.Media) { ReadVolumes(); volTimer.Start(); } else volTimer.Stop();
             if (page == IslandPage.Hub) hub.Refresh(); else hub.Clear();
             OpenPanel();
-            if (expanded) Rebuild();
+            if (expanded) { Rebuild(); LookForMouse(); }
         }
 
         /// <summary>One page on or back, as far as there are any.</summary>
@@ -1587,10 +1611,31 @@ namespace BetterNotifications
         {
             base.OnMouseLeave(e);
             hoverTimer.Stop();
+            TellMouse(false);
             if (dragging != Kind.Empty || moving) return;
             SetHot(null);
             if (expanded) { if (typing == null) closeTimer.Start(); }       // while writing it stays
             else if (hover) { hover = false; Retarget(IslandMotion.Move.Glide); Kick(); }
+        }
+
+        bool mouseOver;       // anywhere over the opened island, see IslandPanel.MouseOver
+
+        bool OverIsland(Point p) { return p.X >= 0 && p.X < layout.Size.Width && p.Y >= 0 && p.Y < layout.Size.Height; }
+
+        void TellMouse(bool over)
+        {
+            if (over == mouseOver || !expanded || panel == null || !panel.IsOpen) return;
+            mouseOver = over;
+            var p = panel;
+            Ask(p, "MouseOver", () => p.MouseOver(over));
+        }
+
+        /// <summary>A page may come up under a mouse that rests, which sends no move. The island may still be growing, so the screen counts.</summary>
+        void LookForMouse()
+        {
+            if (Headless) return;
+            var at = Cursor.Position;
+            if (bounds.Contains(at)) TellMouse(OverIsland(new Point(at.X - bounds.X - (bounds.Width - layout.Size.Width) / 2, at.Y - bounds.Y)));
         }
 
         Point ToLayout(Point p) { return new Point(p.X - (bounds.Width - layout.Size.Width) / 2, p.Y); }
@@ -1621,6 +1666,7 @@ namespace BetterNotifications
                 return;
             }
             if (!expanded) { Cursor = Cursors.Hand; return; }
+            TellMouse(OverIsland(ToLayout(e.Location)));
             if (dragging == Kind.Panel) { dragAt = ToLayout(e.Location); Ask(panel, "Drag", () => panel.Drag(dragItem, dragAt, DragStep.Move)); return; }
             if (dragging != Kind.Empty) { Drag(e.X); return; }
             var it = layout.At(ToLayout(e.Location));
@@ -1701,7 +1747,7 @@ namespace BetterNotifications
             var it = layout.At(ToLayout(e.Location));
             var was = pressed;
             pressed = null;
-            if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index) Activate(it);
+            if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index && Equals(it.Tag, was.Tag)) Activate(it);
         }
 
         /// <summary>Ends a press on the island. While it lasted, leaving the island was not acted on, so that is done now.</summary>
@@ -2189,6 +2235,10 @@ namespace BetterNotifications
         internal void Press_(Item it) { OnMouseDown(new MouseEventArgs(MouseButtons.Left, 1, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
         internal void Wheel_(Item it, int notches) { OnMouseWheel(new MouseEventArgs(MouseButtons.None, 0, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, -120 * notches)); }
         internal void Key_(Keys k, bool down) { if (down) OnKeyDown(new KeyEventArgs(k)); else OnKeyUp(new KeyEventArgs(k)); }
+        internal void Move_(Item it) { OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
+        internal void Leave_() { OnMouseLeave(EventArgs.Empty); }
+        internal void Release_(Item it) { OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
+        internal string PageNow { get { return pageKey; } }
         internal IslandFocus Keyboard { get { return focus; } }
         internal void Kick_() { Kick(); }
         internal Size RestNow { get { return RestSize(false); } }

@@ -752,6 +752,15 @@ namespace BetterNotifications.Ui
             Choice("island.clock", Options("island.clock", "off", "time", "date"), () => (int)S.IslandClock, n => S.IslandClock = (IslandClock)n);
             Choice("island.game", Options("island.game", "hide", "show", "playing"), () => (int)S.IslandGame, n => S.IslandGame = (IslandInGame)n);
             Switch("island.hover", () => S.IslandHover, v => S.IslandHover = v);
+            Group(Lang.T("popup.group"));
+            Switch("popup.sound", () => S.IslandSound, v => S.IslandSound = v);
+            Switch("popup.mic", () => S.IslandMic, v => S.IslandMic = v);
+            Switch("popup.locks", () => S.IslandLocks, v => S.IslandLocks = v);
+            if (StatusWatch.HasBattery())       // a desktop PC has neither
+            {
+                Switch("popup.battery", () => S.IslandBattery, v => S.IslandBattery = v);
+                Switch("popup.brightness", () => S.IslandBrightness, v => S.IslandBrightness = v);
+            }
             Group(Lang.T("island.pages"));
             foreach (var info in IslandPanels.All) { var p = info; Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v)); }
 

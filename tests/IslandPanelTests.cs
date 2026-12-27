@@ -18,7 +18,7 @@ namespace BetterNotifications
 
         static void PageSettings()
         {
-            Eq("media discord hub", string.Join(" ", IslandPanels.All.Take(3).Select(p => p.Key)), "the first three pages and their order");
+            Eq("media discord hub", string.Join(" ", IslandPanels.All.Where(p => p.Make == null).Select(p => p.Key)), "the island's own pages and their order");
             Eq(true, IslandPanels.All.All(p => IslandPanels.ValidKey(p.Key)) && IslandPanels.All.Select(p => p.Key).Distinct().Count() == IslandPanels.All.Length, "keys can be written to the settings file and are not used twice");
             Eq("False False False True", string.Join(" ", new[] { "", "a=b", "Media", "media2" }.Select(k => IslandPanels.ValidKey(k).ToString())), "small letters and digits only");
 
@@ -206,7 +206,7 @@ namespace BetterNotifications
                 using (var f = new IslandForm(new Settings { Island = IslandMode.Compact }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 7, 0) })
                 {
                     DemoPanel demo = null;
-                    f.Registry = IslandPanels.All.Take(3).Concat(new[] { new PanelInfo("outputs", true, () => demo = new DemoPanel(Glyph.Star)) }).Concat(DemoPanel.Pages(12).Where(p => p.Key != "outputs")).ToArray();
+                    f.Registry = IslandPanels.All.Where(p => p.Make == null).Concat(new[] { new PanelInfo("outputs", true, () => demo = new DemoPanel(Glyph.Star)) }).Concat(DemoPanel.Pages(12).Where(p => p.Key != "outputs")).ToArray();
                     foreach (string code in new[] { "en", "ar" })
                         foreach (float k in new[] { 1f, 1.25f, 1.5f, 2f })
                         {
@@ -256,7 +256,7 @@ namespace BetterNotifications
                     using (var b = f.Preview(false, "media", "", IslandMenu.None, ready, null, null, 1f, 0, 0, false)) Eq(new Size(46, 13), b.Size, "clock off: the notch");
                 using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat")))
                 {
-                    f.Registry = IslandPanels.All.Take(3).ToArray();
+                    f.Registry = IslandPanels.All.Where(p => p.Make == null).ToArray();
                     using (var b = f.Preview(true, "media", "", IslandMenu.None, ready, null, null, 1f, 0, 0, false)) Eq(null, f.CurrentLayout.Picker, "one page: no picker");
                 }
 

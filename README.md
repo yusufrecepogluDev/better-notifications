@@ -97,7 +97,7 @@ No Discord client ID or secret is built into the app. After step 4 it connects b
 
 ## Privacy
 
-Your notifications are read on your computer and stay there. There is no account, no server and no tracking. The app goes online in two cases only. It downloads the sender's WhatsApp profile picture, from WhatsApp's own server. And if you set up Discord, it talks to discord.com to sign in when you press *Connect*, and again now and then to renew that sign-in. Nothing else leaves your computer: the media controls only talk to Windows, and the Discord controls only talk to the Discord app on your computer.
+Your notifications are read on your computer and stay there. There is no account, no server and no tracking. The app goes online in two cases only. It downloads the sender's WhatsApp profile picture, from WhatsApp's own server. And if you set up Discord, it talks to discord.com to sign in when you press *Connect*, and again now and then to renew that sign-in. Nothing else leaves your computer: the media controls only talk to Windows, and the Discord controls only talk to the Discord app on your computer. The messages for Caps Lock and Num Lock are off by default; while they are on, Windows sends the app every key press, of which it looks only at Caps Lock, Num Lock and Shift, and nothing is stored or sent.
 
 ## For developers
 

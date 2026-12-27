@@ -19,6 +19,13 @@ namespace BetterNotifications
         public bool Known = true;   // false for a lock key pressed whose state is not sure: On says nothing then
     }
 
+    /// <summary>The power supply as it is now.</summary>
+    struct PowerNow
+    {
+        public bool Battery, Online;    // Battery false also while Windows cannot tell
+        public int Percent;             // outside 0..100 when Windows does not know it
+    }
+
     /// <summary>
     /// Turns raw readings into changes; no Windows in here. The first reading is silent, so are repeats, and changes
     /// that follow each other quickly are joined: the first goes out at once, then only the latest, a moment later.
@@ -26,6 +33,9 @@ namespace BetterNotifications
     sealed class StatusDecider
     {
         public const int Merge = 80;            // ms
+        public const int BrightnessStep = 4;    // points: smaller steps are the slow ramps of adaptive brightness
+        public const int BrightnessLive = 1500; // ms after one was said: small steps keep its number right
+        long brightnessLive = long.MinValue;
 
         sealed class Slot { public StatusChange Sent, Held; public long At = long.MinValue / 2; }
         readonly Dictionary<StatusKind, Slot> slots = new Dictionary<StatusKind, Slot>();
@@ -103,7 +113,19 @@ namespace BetterNotifications
         {
             int before = brightness;
             brightness = Math.Max(0, Math.Min(100, percent));
-            if (before >= 0 && before != brightness) Offer(new StatusChange { Kind = StatusKind.Brightness, On = true, Level = brightness / 100f }, now);
+            if (before < 0 || before == brightness || (Math.Abs(brightness - before) < BrightnessStep && now >= brightnessLive)) return;
+            brightnessLive = now + BrightnessLive;
+            Offer(new StatusChange { Kind = StatusKind.Brightness, On = true, Level = brightness / 100f }, now);
+        }
+
+        /// <summary>A source was closed: what it reads when it is opened again is a first reading.</summary>
+        public void Forget(StatusKind kind)
+        {
+            if (kind == StatusKind.Output) { outputSeen = false; outputId = ""; slots.Remove(StatusKind.Volume); }
+            if (kind == StatusKind.Microphone) micId = "";
+            if (kind == StatusKind.Charger) { powerSeen = low20 = low10 = false; slots.Remove(StatusKind.BatteryLow); }
+            if (kind == StatusKind.Brightness) { brightness = -1; brightnessLive = long.MinValue; }
+            slots.Remove(kind);
         }
 
         void Offer(StatusChange c, long now)
@@ -417,9 +439,41 @@ namespace BetterNotifications
         readonly IDisposable[] confirm = new IDisposable[2];    // Caps, Num
         IDisposable brightness;
         bool running, keys, listening;
+        readonly bool[] wantSound = { true, true };    // output, microphone
+        bool wantPower = true, wantLight = true;
+        int lightNumber;                    // counts up with every close, so an opening still on its way is dropped
         volatile int epoch;                 // counts up with every Stop, so what was on its way is dropped
 
         public event Action<StatusChange> Changed;
+        /// <summary>Windows had news of the power supply, whether or not that is worth a message.</summary>
+        public event Action PowerRead;
+
+        // Power and brightness as Windows tells them; tests tell their own
+        internal Func<bool> Battery = HasBattery;
+        internal Func<PowerNow> State = WindowsPower;
+        internal Func<Action<int>, IDisposable> OpenBrightness = heard => BrightnessEvents.Open(heard);      // in a lambda: WMI is loaded only when it runs
+
+        /// <summary>Which sources are opened at all; may change while running.</summary>
+        public void Want(bool output, bool microphone, bool power, bool light)
+        {
+            bool[] was = { wantSound[0], wantSound[1] };
+            bool hadPower = wantPower, hadLight = wantLight;
+            wantSound[0] = output; wantSound[1] = microphone; wantPower = power; wantLight = light;
+            if (!running) return;
+            for (int f = 0; f < 2; f++)
+                if (was[f] && !wantSound[f]) { CancelRetry(f); Close(f); decider.Forget(f == 0 ? StatusKind.Output : StatusKind.Microphone); }
+            if (!output && !microphone) StopSound();
+            else if (sound == null) StartSound();
+            else for (int f = 0; f < 2; f++) if (!was[f] && wantSound[f]) { backoff[f].Reset(); Follow(f); }
+            if (sink != null && Battery())
+            {
+                if (power && !hadPower) StartPower();
+                if (light && !hadLight) StartBrightness();
+            }
+            if (!power && hadPower) { StopPower(); decider.Forget(StatusKind.Charger); }
+            if (!light && hadLight) { StopBrightness(); decider.Forget(StatusKind.Brightness); }
+            Send();
+        }
 
         /// <summary>Runs something once after some ms on the UI thread; tests run it by hand.</summary>
         internal Func<int, Action, IDisposable> After = delegate(int ms, Action what)
@@ -451,6 +505,8 @@ namespace BetterNotifications
 
         // For tests: did Windows take our callbacks?
         internal bool HearsOutput { get { return device[0] != null; } }
+        internal bool HearsMic { get { return device[1] != null; } }
+        internal bool HearsPower { get { return powerSource != IntPtr.Zero; } }
         internal bool HearsDevices { get { return watchingDevices; } }
         internal bool HearsKeys { get { return listening; } }
 
@@ -459,19 +515,15 @@ namespace BetterNotifications
             if (running) return;
             running = true;
             decider = new StatusDecider();
-            StartSound();
+            if (wantSound[0] || wantSound[1]) StartSound();
             try
             {
                 sink = new Sink { Input = OnInput, Power = ReadPower };
                 if (keys) ListenKeys(true);
-                if (HasBattery())
+                if (Battery())
                 {
-                    ReadPower();
-                    var source = new Guid("5d3e9a59-e9d5-4b00-a6bd-ff34ff516548");
-                    var percent = new Guid("a7ad8041-b45a-4cae-87a3-eecbb468a9e1");
-                    powerSource = RegisterPowerSettingNotification(sink.Handle, ref source, 0);
-                    powerPercent = RegisterPowerSettingNotification(sink.Handle, ref percent, 0);
-                    StartBrightness();      // laptops only: desktops never load WMI
+                    if (wantPower) StartPower();
+                    if (wantLight) StartBrightness();      // laptops only: desktops never load WMI
                 }
             }
             catch (Exception ex) { Log.Write("Keys and power cannot be watched: " + ex.GetType().Name); }
@@ -482,15 +534,40 @@ namespace BetterNotifications
             if (!running) return;
             running = false;
             epoch++;
+            StopSound();
+            ListenKeys(false);
+            StopPower();
+            if (sink != null) { sink.DestroyHandle(); sink = null; }
+            if (later != null) { later.Dispose(); later = null; }
+            StopBrightness();
+        }
+
+        void StopSound()
+        {
             if (settle != null) { settle.Dispose(); settle = null; }
             for (int flow = 0; flow < 2; flow++) { CancelRetry(flow); Close(flow); }
             if (sound != null) { sound.Dispose(); sound = null; watchingDevices = false; }
-            ListenKeys(false);
+        }
+
+        void StartPower()
+        {
+            ReadPower();
+            var source = new Guid("5d3e9a59-e9d5-4b00-a6bd-ff34ff516548");
+            var percent = new Guid("a7ad8041-b45a-4cae-87a3-eecbb468a9e1");
+            powerSource = RegisterPowerSettingNotification(sink.Handle, ref source, 0);
+            powerPercent = RegisterPowerSettingNotification(sink.Handle, ref percent, 0);
+        }
+
+        void StopPower()
+        {
             if (powerSource != IntPtr.Zero) UnregisterPowerSettingNotification(powerSource);
             if (powerPercent != IntPtr.Zero) UnregisterPowerSettingNotification(powerPercent);
             powerSource = powerPercent = IntPtr.Zero;
-            if (sink != null) { sink.DestroyHandle(); sink = null; }
-            if (later != null) { later.Dispose(); later = null; }
+        }
+
+        void StopBrightness()
+        {
+            lightNumber++;
             if (brightness != null) { brightness.Dispose(); brightness = null; }
         }
 
@@ -538,7 +615,7 @@ namespace BetterNotifications
         void Changes(int flow)
         {
             for (int f = 0; f < 2; f++)
-                if (flow == -1 || flow == f) { backoff[f].Reset(); Follow(f); }
+                if ((flow == -1 || flow == f) && wantSound[f]) { backoff[f].Reset(); Follow(f); }
         }
 
         void Close(int flow)
@@ -692,33 +769,40 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ power and brightness
 
-        static bool HasBattery()
+        internal static bool HasBattery()
         {
             var s = SystemInformation.PowerStatus.BatteryChargeStatus;
             return s != BatteryChargeStatus.Unknown && (s & BatteryChargeStatus.NoSystemBattery) == 0;
         }
 
-        void ReadPower()
+        static PowerNow WindowsPower()
         {
             var p = SystemInformation.PowerStatus;
-            if (p.PowerLineStatus == PowerLineStatus.Unknown) return;
-            decider.Power(HasBattery(), p.PowerLineStatus == PowerLineStatus.Online, (int)Math.Round(p.BatteryLifePercent * 100), clock.ElapsedMilliseconds);
+            return new PowerNow { Battery = p.PowerLineStatus != PowerLineStatus.Unknown && HasBattery(), Online = p.PowerLineStatus == PowerLineStatus.Online, Percent = (int)Math.Round(p.BatteryLifePercent * 100) };
+        }
+
+        internal void ReadPower()
+        {
+            var p = State();
+            if (!p.Battery) return;
+            decider.Power(true, p.Online, p.Percent, clock.ElapsedMilliseconds);
             Send();
+            var h = PowerRead; if (h != null && running) h();
         }
 
         /// <summary>WMI takes its time, so it is set up on a worker thread.</summary>
         void StartBrightness()
         {
-            int mine = epoch;
+            int mine = epoch, number = lightNumber;
             ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    var b = BrightnessEvents.Open(level => Post(mine, delegate { decider.Brightness(level, clock.ElapsedMilliseconds); }));
+                    var b = OpenBrightness(level => Post(mine, delegate { if (number == lightNumber) decider.Brightness(level, clock.ElapsedMilliseconds); }));
                     if (b == null) return;
                     post(delegate
                     {
-                        if (mine == epoch) brightness = b; else b.Dispose();
+                        if (mine == epoch && number == lightNumber) brightness = b; else b.Dispose();
                     });
                 }
                 catch (Exception ex) { Log.Write("Screen brightness cannot be watched: " + ex.GetType().Name); }

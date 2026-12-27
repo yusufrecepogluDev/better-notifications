@@ -97,7 +97,7 @@ Uygulamanın içinde hazır bir Discord istemci kimliği ya da sırrı yoktur. 4
 
 ## Gizlilik
 
-Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. Uygulama yalnızca iki durumda internete çıkar. Yazan kişinin WhatsApp profil fotoğrafını WhatsApp'ın kendi sunucusundan indirir. Discord'u kurarsan da, *Bağlan*'a bastığında giriş için ve sonra ara sıra bu girişi yenilemek için discord.com ile konuşur. Bilgisayarından başka hiçbir şey çıkmaz: medya denetimleri yalnızca Windows ile, Discord denetimleri yalnızca bilgisayarındaki Discord uygulamasıyla konuşur.
+Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. Uygulama yalnızca iki durumda internete çıkar. Yazan kişinin WhatsApp profil fotoğrafını WhatsApp'ın kendi sunucusundan indirir. Discord'u kurarsan da, *Bağlan*'a bastığında giriş için ve sonra ara sıra bu girişi yenilemek için discord.com ile konuşur. Bilgisayarından başka hiçbir şey çıkmaz: medya denetimleri yalnızca Windows ile, Discord denetimleri yalnızca bilgisayarındaki Discord uygulamasıyla konuşur. Caps Lock ve Num Lock bildirimleri varsayılan olarak kapalıdır; açıkken Windows uygulamaya basılan her tuşu gönderir, uygulama bunlardan yalnızca Caps Lock, Num Lock ve Shift tuşlarına bakar, hiçbir şey saklanmaz ve gönderilmez.
 
 ## Geliştiriciler için
 
