@@ -311,39 +311,18 @@ namespace BetterNotifications
             return true;
         }
 
-        /// <summary>The only place the app talks to the internet for Discord, and only to discord.com.</summary>
+        /// <summary>The only request for Discord, and only to discord.com.</summary>
         public static async Task<string> Post(string body, CancellationToken ct)
         {
-            HttpWebRequest rq = null;
             try
             {
-                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;     // TLS 1.2
-                rq = (HttpWebRequest)WebRequest.Create(TokenUrl);
-                if (rq.RequestUri.Host != "discord.com" || rq.RequestUri.Scheme != "https") return null;
-                rq.Method = "POST";
-                rq.ContentType = "application/x-www-form-urlencoded";
-                rq.UserAgent = "BetterNotifications";
-                // The timeout of a request only covers the synchronous calls, so the whole exchange is cut off from outside
-                var work = Exchange(rq, body);
-                using (ct.Register(rq.Abort))
-                {
-                    var done = await Task.WhenAny(work, Task.Delay(15000)).ConfigureAwait(false);
-                    if (done != work) { rq.Abort(); Log.Write("Discord sign-in step timed out."); return null; }
-                    return work.Result;
-                }
+                var u = new Uri(TokenUrl);
+                if (u.Host != "discord.com" || u.Scheme != "https") return null;
+                var answer = await Net.Send(new NetRequest { Url = TokenUrl, Body = body, Agent = "BetterNotifications", TotalMs = 15000, Finish = true }, ct).ConfigureAwait(false);
+                using (var r = new StreamReader(new MemoryStream(answer.Body), Encoding.UTF8)) return r.ReadToEnd();
             }
-            catch (Exception ex) { Log.Write("Discord sign-in step failed: " + ex.GetType().Name); return null; }
-        }
-
-        static async Task<string> Exchange(HttpWebRequest rq, string body)
-        {
-            try
-            {
-                var bytes = Encoding.ASCII.GetBytes(body);
-                using (var s = await rq.GetRequestStreamAsync().ConfigureAwait(false)) await s.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
-                using (var rs = (HttpWebResponse)await rq.GetResponseAsync().ConfigureAwait(false))
-                using (var r = new StreamReader(rs.GetResponseStream(), Encoding.UTF8)) return await r.ReadToEndAsync().ConfigureAwait(false);
-            }
+            catch (OperationCanceledException) { return null; }      // switched off, or this connection is not wanted any more
+            catch (TimeoutException) { Log.Write("Discord sign-in step timed out."); return null; }
             catch (WebException ex)
             {
                 var r = ex.Response as HttpWebResponse;
@@ -566,9 +545,19 @@ namespace BetterNotifications
         /// <summary>The user pressed Connect: the next connection asks Discord for permission.</summary>
         public void SignIn()
         {
-            if (state.Status == DiscordStatus.Off || state.Status == DiscordStatus.NoSetup) return;
+            if (state.Status == DiscordStatus.Off || state.Status == DiscordStatus.NoSetup || !Net.Enabled) return;
             signInAsked = true;
             var w = wake; wake = new TaskCompletionSource<bool>(); w.TrySetResult(true);
+        }
+
+        /// <summary>The internet is back: a connection that was left waiting for a new sign-in tries what is stored again.</summary>
+        public void Reconnect()
+        {
+            if (state.Status != DiscordStatus.SignIn) return;
+            string id = clientId;
+            Stop();
+            clientId = "";
+            Configure(true, id);
         }
 
         public void SignOut()
@@ -679,7 +668,8 @@ namespace BetterNotifications
                     signInAsked = false;
                     Set(gen, s => s.Status = DiscordStatus.Connecting);
                     if (await Ask(p, gen, ct).ConfigureAwait(false)) return true;
-                    Set(gen, s => s.Status = DiscordStatus.Denied);
+                    // switched off on the way: it was not Discord that said no
+                    Set(gen, s => s.Status = Net.Enabled ? DiscordStatus.Denied : DiscordStatus.SignIn);
                 }
                 else Set(gen, s => { if (s.Status != DiscordStatus.Denied) s.Status = DiscordStatus.SignIn; });
                 if (!signInAsked) await Task.WhenAny(w.Task, closed.Task).ConfigureAwait(false);
@@ -697,13 +687,38 @@ namespace BetterNotifications
             }
         }
 
+        readonly SemaphoreSlim renewing = new SemaphoreSlim(1);
+
         async Task<bool> Renew(DiscordVault v, int gen, CancellationToken ct)
         {
-            string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(clientId, v.Refresh, v.SecretOf(clientId)), ct).ConfigureAwait(false);
-            if (gen != generation) return false;
-            if (text == null || !DiscordAuth.ReadTokens(text, v, DateTime.UtcNow)) { v.Access = ""; return false; }
-            Keep(v, gen);
-            return true;
+            if (!Net.Enabled) return false;       // the old token stays, and is used for as long as Discord takes it
+            await renewing.WaitAsync().ConfigureAwait(false);      // one at a time: a refresh token is good once
+            try
+            {
+                if (gen != generation) return false;
+                string id = clientId, used = v.Refresh;
+                var now = DiscordVault.Load(vaultPath);
+                if (now.ClientId == id && now.Refresh != used && now.Access.Length > 0)
+                {
+                    // an earlier connection renewed in the meantime
+                    v.Access = now.Access; v.Refresh = now.Refresh; v.Expires = now.Expires;
+                    return true;
+                }
+                string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(id, used, v.SecretOf(id)), ct).ConfigureAwait(false);
+                bool got = text != null && DiscordAuth.ReadTokens(text, v, DateTime.UtcNow);
+                // Discord may have made the old refresh token void: the new one is stored whatever has happened here since,
+                // unless the sign-in it replaces is gone (signed out) or another one
+                if (got)
+                    lock (DiscordVault.Gate)
+                    {
+                        var s = DiscordVault.Load(vaultPath);
+                        if (s.ClientId == id && s.Refresh == used) { s.Access = v.Access; s.Refresh = v.Refresh; s.Expires = v.Expires; s.Save(vaultPath); }
+                    }
+                if (gen != generation) return false;
+                if (!got && Net.Enabled) v.Access = "";
+                return got;
+            }
+            finally { renewing.Release(); }
         }
 
         /// <summary>Discord shows its own permission window; the code that comes out is traded for tokens at discord.com.</summary>

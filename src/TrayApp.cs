@@ -41,6 +41,7 @@ namespace BetterNotifications
             Settings = Settings.Load();
             Lang.Use(Settings.Language);
             Settings.MigrateAutostart();
+            Net.Switch(Settings.Internet);      // before anything could go online
             overlay = new OverlayForm(Settings.Clone());
             GC.KeepAlive(overlay.Handle);       // create the window now; it stays hidden
             island = new IslandForm(Settings.Clone(), OnUi);
@@ -107,6 +108,7 @@ namespace BetterNotifications
             StartReminders();
             StartNotes();
             StartPages();
+            StartWeather();
             island.Update(Settings.Clone());
             popups.Update(Settings);
             tray.Visible = true;
@@ -267,7 +269,11 @@ namespace BetterNotifications
             ApplyReminders();
             ApplyNotes();
             ApplyPages();
+            bool back = c.Internet && !Net.Enabled;
+            Net.Switch(c.Internet);
+            weather.Use(c);
             island.Update(c);
+            if (back) island.Discord.Reconnect();       // a sign-in that waited for it
             popups.Update(c);
             UpdateBadge();
             watcher.Update(c);

@@ -816,7 +816,7 @@ namespace BetterNotifications.Ui
             secretHelp = Row(Lang.T("island.secret"), Lang.T(app.DiscordSecret ? "island.secret.saved" : "island.secret.help"), secret);
 
             var buttons = new StackPanel { Orientation = Orientation.Horizontal };
-            var connect = new Button { Content = Lang.T("island.connect"), Margin = new Thickness(0, 0, 8, 0) };
+            var connect = new Button { Content = Lang.T("island.connect"), Margin = new Thickness(0, 0, 8, 0), IsEnabled = S.Internet };
             var disconnect = new Button { Content = Lang.T("island.disconnect") };
             connect.Click += delegate { Commit(); app.DiscordConnect(secret.Password); secret.Clear(); };
             disconnect.Click += delegate { app.DiscordDisconnect(); };
@@ -826,7 +826,7 @@ namespace BetterNotifications.Ui
 
         TextBlock linkHelp, secretHelp;
 
-        string DiscordText() { return Lang.T("island.state." + app.Discord.ToString().ToLowerInvariant()); }
+        string DiscordText() { return Lang.T("island.state." + (!S.Internet && app.Discord == DiscordStatus.SignIn ? "offline" : app.Discord.ToString().ToLowerInvariant())); }
 
         void OnDiscordChanged()
         {
@@ -847,6 +847,8 @@ namespace BetterNotifications.Ui
                 () => Math.Max(0, codes.IndexOf(S.Language)), n => { S.Language = codes[n]; Lang.Use(S.Language); Rebuild(); });
             var themes = new[] { "auto", "light", "dark" };
             Choice("general.theme", Options("general.theme", themes), () => Math.Max(0, Array.IndexOf(themes, S.Theme)), n => { S.Theme = themes[n]; Rebuild(); });
+            Group(null);
+            Switch("general.internet", () => S.Internet, v => S.Internet = v);
             Group(null);
             Switch("general.autostart", () => Settings.Autostart, v => Settings.Autostart = v);
             pauseBox = Switch("general.pause", () => app.Paused, v => { if (v != app.Paused) app.TogglePause(); });

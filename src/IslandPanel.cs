@@ -33,6 +33,7 @@ namespace BetterNotifications
             new PanelInfo("calendar", true, () => new CalendarPanel()),
             new PanelInfo("clipboard", false, () => new ClipPanel()),
             new PanelInfo("shelf", true, () => new ShelfPanel()),
+            new PanelInfo("weather", true, () => new WeatherPanel()),
         };
 
         public static PanelInfo Find(string key) { return Array.Find(All, p => p.Key == key); }

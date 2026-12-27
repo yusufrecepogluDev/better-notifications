@@ -5,6 +5,7 @@ using System.Drawing.Drawing2D;
 using System.IO;
 using System.Net;
 using System.Threading;
+using System.Threading.Tasks;
 
 namespace BetterNotifications
 {
@@ -18,11 +19,6 @@ namespace BetterNotifications
         static readonly Dictionary<string, Bitmap> cache = new Dictionary<string, Bitmap>(StringComparer.OrdinalIgnoreCase);
         static readonly Dictionary<string, string> cachedFrom = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         static readonly object gate = new object();
-
-        static Avatars()
-        {
-            ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
-        }
 
         /// <summary>Returns a picture that is available right away (file or cache), otherwise null. Caller disposes.</summary>
         public static Bitmap GetNow(Toast t)
@@ -41,7 +37,7 @@ namespace BetterNotifications
         /// <summary>True if we have no picture yet, or the person changed it.</summary>
         public static bool NeedsDownload(Toast t)
         {
-            if (!IsAllowedUrl(t.ImageSrc)) return false;
+            if (!Net.Enabled || !IsAllowedUrl(t.ImageSrc)) return false;
             string from;
             lock (gate) return !cachedFrom.TryGetValue(t.CountKey, out from) || from != WithoutQuery(t.ImageSrc);
         }
@@ -52,15 +48,16 @@ namespace BetterNotifications
         /// <summary>Downloads in the background and calls back on a worker thread. The callback owns the bitmap.</summary>
         public static void Download(Toast t, Action<Bitmap> done)
         {
-            ThreadPool.QueueUserWorkItem(delegate
+            ThreadPool.QueueUserWorkItem(async delegate
             {
                 try
                 {
-                    var b = Fetch(t.ImageSrc);
+                    var b = await Fetch(t.ImageSrc);
                     if (b == null) return;
                     Remember(t, b);
                     done(b);
                 }
+                catch (OperationCanceledException) { }      // the internet was switched off
                 catch (Exception ex)
                 {
                     var web = ex as WebException;
@@ -77,16 +74,10 @@ namespace BetterNotifications
                 && u.Host.EndsWith(".whatsapp.net", StringComparison.OrdinalIgnoreCase);
         }
 
-        static Bitmap Fetch(string url)
+        static async Task<Bitmap> Fetch(string url)
         {
-            var rq = (HttpWebRequest)WebRequest.Create(url);
-            rq.Timeout = rq.ReadWriteTimeout = 5000;
-            rq.AllowAutoRedirect = false;
-            using (var rs = (HttpWebResponse)rq.GetResponse())
-            {
-                if (rs.StatusCode != HttpStatusCode.OK) return null;
-                using (var s = rs.GetResponseStream()) return Decode(ReadAll(s));
-            }
+            var answer = await Net.Send(new NetRequest { Url = url, StepMs = 5000, MaxBytes = MaxBytes }, CancellationToken.None).ConfigureAwait(false);
+            return answer.Status == 200 ? Decode(answer.Body) : null;
         }
 
         static void Remember(Toast t, Bitmap b)
