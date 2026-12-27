@@ -692,7 +692,7 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ power and brightness
 
-        static bool HasBattery()
+        internal static bool HasBattery()
         {
             var s = SystemInformation.PowerStatus.BatteryChargeStatus;
             return s != BatteryChargeStatus.Unknown && (s & BatteryChargeStatus.NoSystemBattery) == 0;
