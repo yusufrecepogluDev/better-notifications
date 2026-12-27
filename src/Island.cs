@@ -1991,14 +1991,13 @@ namespace BetterNotifications
             if (pulling || !shown || target == null) return false;
             closeTimer.Stop(); hoverTimer.Stop();
             if (!expanded) Expand(target.Info.Key);
-            else if (pageKey != target.Info.Key) SetPage(target.Info.Key, false);      // only passing by, so far
+            else if (pageKey != target.Info.Key) ByHand(() => SetPage(target.Info.Key, false));      // only passing by, so far. The page may be shorter, so it stays as after a click
             return expanded && pageKey == target.Info.Key;
         }
 
         internal void FilesGone()
         {
             TellMouse(false);       // no leave of the mouse comes for a drag
-            stayUntil = Never;      // as ever for a drag
             if (expanded && typing == null) CloseLater();
         }
 

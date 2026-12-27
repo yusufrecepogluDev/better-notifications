@@ -173,7 +173,7 @@ namespace BetterNotifications
                 r.Page.High = 30; r.Other.High = 400;
                 r.Form.Open_(); r.Form.Turn_("clock"); r.World.At = new Point(960, 300);
                 Eq(true, r.Form.FilesOver() && r.Form.PageNow == "outputs", "files over another page");
-                r.Form.FilesGone(); Eq(650, r.Form.ClosingIn, "and away: as before");
+                r.Form.FilesGone(); Eq(true, r.Form.ClosingIn > 4000 && r.Form.ClosingIn <= 5000, "and away: the page has changed under the file, so it stays for a while");
             }
         }
 
