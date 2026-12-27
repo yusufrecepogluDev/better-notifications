@@ -15,6 +15,9 @@ namespace BetterNotifications
         public DateTime Utc;
         /// <summary>The same on the wall clock. For a day without a time, midnight.</summary>
         public DateTime Local;
+        /// <summary>Only a part of the day was said ("yarın akşam"): the hour is ours, so show it as a suggestion.
+        /// Morning 09:00, noon 12:00, afternoon 15:00, evening 19:00, night 21:00.</summary>
+        public bool Guess;
     }
 
     /// <summary>
@@ -48,29 +51,62 @@ namespace BetterNotifications
 
         // ---- how long from now ----
 
-        const string Number = @"(?:\d{1,5}(?:[.,]\d)?(?: bucuk)?|bir bucuk|yarim|bir|iki|uc|dort|bes|on bes|onbes|on|yirmi|otuz|kirk|half an|half a|an|a|one|two|three|four|five|ten|fifteen|twenty|thirty)";
-        const string Unit = @"(?:saniye|seconds?|secs?|sn|dakika|dakka|minutes?|mins?|dak|dk|m|saat|hours?|hrs?|sa|h|gun|days?|d|hafta|weeks?|wk)";
+        const string TrOne = "bir|iki|uc|dort|bes|alti|yedi|sekiz|dokuz", TrTens = "on|yirmi|otuz|kirk|elli";
+        const string EnOne = "one|two|three|four|five|six|seven|eight|nine";
+        const string EnTeen = "ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen", EnTens = "twenty|thirty|forty|fifty";
+        // "yirmi beş" is one number, so the longer readings come first
+        const string Number = @"(?:\d{1,5}(?:[.,]\d)?(?: bucuk)?"
+            + "|(?:(?:" + TrTens + ")(?: ?(?:" + TrOne + "))?|(?:" + TrOne + "))(?: bucuk)?|yarim|ceyrek|half an|half a|an(?= )|a(?= )"
+            + "|(?:(?:" + EnTens + ")(?:[ -](?:" + EnOne + "))?|" + EnTeen + "|" + EnOne + ")(?: and a half)?)";
+        // the one-letter units only after digits: "a" and "d" must not be read out of "and"
+        const string Unit = @"(?:saniye|seconds?|secs?|sn|dakika|dakka|minutes?|mins?|dak|dk|saat|hours?|hrs?|sa|gun|days?|hafta|weeks?|wk|months?|ay|(?<=\d ?)[mhd])";
         // a case ending may follow the unit: "5 dk'ya", "bir saate"
         const string Ending = @"(?:'?(?:ya|ye)|(?<=saat|gun)e)?";
-        const string Part = "(?<n>" + Number + @") ?(?<u>" + Unit + ")(?=" + Ending + @"(?![\p{L}\p{M}]))";
-        // "1h30m": the second number may touch the first unit
-        const string Span = L + Part + @"(?:(?: ?, ?| ve | and | )?(?<![\d_'.,])" + Part + ")*";
+        const string Part = "(?<n>" + Number + @") ?(?<u>" + Unit + ")(?=" + Ending + @"(?![\p{L}\p{M}]))(?: and a half(?<plus>))?";
+        // "1h30m": the second number may touch the first unit. "yüz yirmi" is beyond us, so it is not "yirmi" either
+        const string Span = L + @"(?<!(?:yuz|bin|hundred|thousand) (?:and )?)" + Part + @"(?:(?: ?, ?| ve | and | )?(?<![\d_'.,])" + Part + ")*";
 
         static readonly Regex[] Relative =
         {
             new Regex(Span + @"(?:'?(?:ya|ye|a|e))? (?:sonra(?:ya|da)?|icinde)" + R),
             new Regex(L + @"(?:in|after) " + Span),
             new Regex(Span + @" (?:later|from now)" + R),
-            new Regex(Span + @"(?:'?(?:ya|ye)|(?<=saat|gun)e)" + R),       // "in ten minutes" said with the ending alone
+            new Regex(Span + @"(?:'?(?:ya|ye)|(?<=saat|gun)e)" + R),       // "yedi dakikaya"
             new Regex(@"^\s*" + Span + @"\s*$"),                            // nothing but "10 dk"
         };
 
-        static readonly Dictionary<string, double> Words = new Dictionary<string, double>
+        static readonly Dictionary<string, double> Words = Numbers();
+
+        static Dictionary<string, double> Numbers()
         {
-            { "bir bucuk", 1.5 }, { "yarim", .5 }, { "bir", 1 }, { "iki", 2 }, { "uc", 3 }, { "dort", 4 }, { "bes", 5 }, { "on bes", 15 }, { "onbes", 15 }, { "on", 10 },
-            { "yirmi", 20 }, { "otuz", 30 }, { "kirk", 40 }, { "half an", .5 }, { "half a", .5 }, { "an", 1 }, { "a", 1 }, { "one", 1 }, { "two", 2 }, { "three", 3 },
-            { "four", 4 }, { "five", 5 }, { "ten", 10 }, { "fifteen", 15 }, { "twenty", 20 }, { "thirty", 30 }
-        };
+            var d = new Dictionary<string, double> { { "yarim", .5 }, { "ceyrek", .25 }, { "half an", .5 }, { "half a", .5 }, { "an", 1 }, { "a", 1 } };
+            var tr = TrOne.Split('|');
+            var en = EnOne.Split('|');
+            var teen = EnTeen.Split('|');
+            for (int i = 0; i < 9; i++) { d[tr[i]] = i + 1; d[en[i]] = i + 1; }
+            for (int i = 0; i < 10; i++) d[teen[i]] = i + 10;
+            for (int i = 0; i < 5; i++) d[TrTens.Split('|')[i]] = (i + 1) * 10;
+            for (int i = 0; i < 4; i++) d[EnTens.Split('|')[i]] = (i + 2) * 10;
+            return d;
+        }
+
+        /// <summary>A number in digits or words: "25", "yirmi beş", "onbeş", "twenty-five", "iki buçuk".</summary>
+        static double Value(string word)
+        {
+            double half = 0, v;
+            foreach (var end in new[] { " bucuk", " and a half" })
+                if (word.EndsWith(end)) { half = .5; word = word.Substring(0, word.Length - end.Length); }
+            if (Words.TryGetValue(word, out v)) return v + half;
+            if (char.IsDigit(word[0])) return double.Parse(word.Replace(',', '.'), CultureInfo.InvariantCulture) + half;
+            foreach (var part in word.Split(' ', '-'))
+            {
+                double one;
+                if (Words.TryGetValue(part, out one)) v += one;
+                else foreach (var ten in new[] { "on", "yirmi", "otuz", "kirk", "elli" })      // written as one word
+                    if (part.StartsWith(ten) && Words.TryGetValue(part.Substring(ten.Length), out one)) v += Words[ten] + one;
+            }
+            return v + half;
+        }
 
         // ---- the other languages: minute words, hour words, day words, words before and after ----
 
@@ -106,10 +142,14 @@ namespace BetterNotifications
         };
         static readonly string MonthWord = "(?<mo>" + string.Join("|", Months) + ")";
         const string DateTail = @"(?:'?(?:de|da|te|ta|ye|ya|e|a))?" + R;
+        static readonly Regex MonthDay = new Regex(L + @"ayin (?<d>\d{1,2})(?:'?(?:inde|sinde|unde|unda|inda|sinda|ine|ina|inci|nci|uncu|ncu|si|su|i|u))?(?: gunu(?:nde)?)?" + R);
+        static readonly Regex Weekend = new Regex(L + @"(?:(?<pre>haftaya|gelecek|next) )?(?:this )?(?:hafta sonu(?:nda|na|nu)?|weekend)(?: kadar)?" + R);
+        // what is over has no time to come
+        static readonly Regex Past = new Regex(L + @"(?:dun(?:ku)?|yesterday|gecen (?:hafta|ay|sene|yil|pazartesi|sali|carsamba|persembe|cumartesi|cuma|pazar)|last (?:week|night|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday))" + R);
         static readonly Regex Numeric = new Regex(@"(?:" + L + @"on )?(?<![\p{L}\d.,/:])(?<d>\d{1,2})(?<s>[./])(?<mo>\d{1,2})(?:\k<s>(?<y>\d{4}|\d\d))?(?![./:]?\d)" + DateTail);
         static readonly Regex[] Named =
         {
-            new Regex(@"(?:" + L + @"on )?" + L + @"(?<d>\d{1,2})(?:st|nd|rd|th)? " + MonthWord + @"(?: (?<y>20\d\d))?" + DateTail),
+            new Regex(@"(?:" + L + @"on )?(?:" + L + @"the )?" + L + @"(?<d>\d{1,2})(?:st|nd|rd|th)?(?: of)? " + MonthWord + @"(?: (?<y>20\d\d))?" + DateTail),
             new Regex(@"(?:" + L + @"on )?" + L + MonthWord + @" (?<d>\d{1,2})(?:st|nd|rd|th)?(?![:.]?\d)(?:,? (?<y>20\d\d))?" + DateTail),
         };
 
@@ -117,26 +157,46 @@ namespace BetterNotifications
 
         static readonly Regex Weekday = new Regex(L + @"(?:(?<pre>haftaya|gelecek hafta|next week|onumuzdeki|gelecek|bu|next|on|this) )?"
             + @"(?<w>pazartesi|sali|carsamba|persembe|cumartesi|cuma|pazar(?!a? (?:alisveris|yeri|arabasi|filesi|git|ugra))|monday|tuesday|wednesday|thursday|friday|saturday|sunday|(?<short>mon|tues|tue|wed|thurs|thur|thu|fri|sat|sun))"
-            + @"(?:'?(?:ye|ya|yi|e|a))?(?: gunu(?:ne)?)?" + R);
+            + @"(?<end>'?(?:ye|ya|yi|e|a))?(?<gunu> gunu(?:ne)?)?(?<till> kadar)?" + R);
+        // a weekday that is part of a name: "cuma namazı", "Black Friday"
+        static readonly Regex NameAfter = new Regex(@"^ (?:namazi|kahvaltisi|alisverisi|yemegi|aksami|sabahi|gecesi|indirimi|pazari|vaazi|hutbesi|keyfi|brunch|deals?|sales?|roast|blues|league)" + R);
+        static readonly Regex NameBefore = new Regex(L + @"(?:black|cyber|good|ash|palm|easter|super) $");
 
         // ---- the clock ----
 
         const string AmPm = @"(?<ap>a\.m\.|p\.m\.|am|pm)(?![\p{L}\p{M}])";
         const string Half = @"(?<half> bucuk)?";
         const string Lead = @"(?:" + L + @"(?:saat|at) )?";
-        const string PartOfDay = @"(?:(?:this|bu) )?(?:ogleden sonra|oglen|ogle|sabahleyin|sabah|aksamustu|aksam|gece|(?:in the )?morning|(?:in the )?afternoon|(?:in the )?evening|at night|tonight|night)";
+        const string HourWord = "(?:on ?bir|on ?iki|on|" + TrOne + ")";
+        const string HourEnd = "(?:sinde|sinda|sunde|sunda|inde|inda|unde|unda|de|da|te|ta|ye|ya)";
+        // an hour in digits, or in Turkish words with an ending: "8", "8.30'da", "beşte", "on ikide"
+        const string Hour = @"(?:(?<h>\d{1,2})(?:[.](?<m>\d\d))?" + Half + @"(?![.,:/]?\d)(?!'?(?:inci|nci|uncu|st|nd|rd|th))(?: ?'?" + HourEnd + ")?"
+            + "|(?<h>" + HourWord + ")(?:(?<half> bucuk)(?:'?" + HourEnd + ")?|'?" + HourEnd + "|(?=$)))" + R;
+        const string PartOfDay = @"(?:(?:this|bu) )?(?:ogleden sonra|ogle vakti|oglen(?:de|ki|in|i|e)?|ogle(?:yin|ye|de)?|sabah(?:leyin|tan|isi|in|ki|a|i)?"
+            + @"|aksam ?(?:ustu|uzeri)(?:nde|ne)?|aksam(?:leyin|inda|dan|in|ki|a|i)?|gece yarisi|gece(?:leyin|sinde|nin|ye|si|ki)?"
+            + @"|(?:in the )?morning|(?:in the )?afternoon|(?:in the )?evening|at night|tonight|night)(?![\p{L}\p{M}])";
 
+        static readonly Regex Till = new Regex(L + @"(?:saat )?(?<h>\d{1,2}|" + HourWord + @")'?(?:ye|ya|e|a) (?<n>\d{1,2}|ceyrek|(?:" + TrTens + ")(?: (?:" + TrOne + "))?|" + TrOne + @") (?:dakika )?(?<till>kala|var)" + R);
+        static readonly Regex After = new Regex(L + @"(?:saat )?(?<h>\d{1,2}|" + HourWord + @")'?(?:yi|yu|i|u) (?<n>\d{1,2}|ceyrek|(?:" + TrTens + ")(?: (?:" + TrOne + "))?|" + TrOne + @") (?:dakika )?gece" + R);
+        static readonly Regex HalfPast = new Regex(L + @"(?:at )?(?<q>half past|quarter past|quarter to) (?<h>\d{1,2}|eleven|twelve|ten|" + EnOne + @")(?![\p{L}\d:])(?: ?" + AmPm + ")?");
         static readonly Regex Colon = new Regex(Lead + @"(?<![\p{L}\d:.,])(?<h>\d{1,2}):(?<m>\d\d)(?![:\d])(?: ?" + AmPm + @"|(?![a-z])|(?=')|(?=(?:de|da|te|ta|ye|ya)" + R + "))" + Suffix);
         static readonly Regex Meridiem = new Regex(Lead + @"(?<![\p{L}\d:.,])(?<h>\d{1,2})(?:[.:](?<m>\d\d))? ?" + AmPm);
-        static readonly Regex Marked = new Regex(L + @"(?:saat|at) (?<h>\d{1,2})(?:[.](?<m>\d\d))?" + Half + @"(?![.,:/]?\d)(?!'?(?:inci|nci|uncu|st|nd|rd|th))(?: ?'?(?:de|da|te|ta|ye|ya))?" + R);
+        static readonly Regex Marked = new Regex(L + @"(?:saat|at) " + Hour);
         static readonly Regex Ended = new Regex(@"(?<![\p{L}\d:.,/])(?<h>\d{1,2})(?:[.](?<m>\d\d))?" + Half + @"'?(?:de|da|te|ta)" + R);
-        static readonly Regex AfterPart = new Regex(L + @"(?=" + PartOfDay + @" \d)(?<none>)(?<pod>" + PartOfDay + @") (?<h>\d{1,2})(?:[.](?<m>\d\d))?" + Half + @"(?![.,:/]?\d)(?: ?'?(?:de|da|te|ta|ye|ya))?" + R);
+        static readonly Regex AfterPart = new Regex(L + "(?<pod>" + PartOfDay + @")(?: saat)? " + Hour);
         static readonly Regex BeforePart = new Regex(@"(?<![\p{L}\d:.,/])(?<h>\d{1,2})(?= (?:tonight|in the |at night))");
         static readonly Regex Dotted = new Regex(@"(?<![\p{L}\d:.,/])(?<h>\d{1,2})\.(?<m>\d\d)(?![.,:/]?\d)(?!\s*(?:tl|lira|usd|eur|gb|mb|km|kg|cm|[$€%₺]))" + R);
-        static readonly Regex Noon = new Regex(L + @"(?:at )?(?<w>noon|midnight)" + R);
+        static readonly Regex Noon = new Regex(L + @"(?:at )?(?<w>noon|midnight|gece yarisi(?!(?: saat)? \d))" + R);
         static readonly Regex PartBefore = new Regex(L + "(?<pod>" + PartOfDay + @")(?: saat| at)? ?$");
         // Turkish says the part of the day first: in "12'de öğle yemeği" it is lunch
         static readonly Regex PartAfter = new Regex(@"^ ?(?<pod>tonight|in the morning|in the afternoon|in the evening|at night)" + R);
+        static readonly Regex Bare = new Regex(L + "(?<pod>" + PartOfDay + ")");
+        // "akşam yemeği" is a meal, not a time
+        static readonly Regex Meal = new Regex(@"^ (?:yemegi|yemegini|kahvaltisi|namazi|sporu|haberleri|yuruyusu|kremi|lambasi|vardiyasi|ezani|mesaisi|rutini|bulteni|seansi|kusagi)(?![\p{L}])");
+        // "chapter 3:16", "skor 14:10"
+        static readonly Regex NotAClock = new Regex(L + @"(?:chapter|bolum|ayet|sure|verse|john|matthew|mark|luke|genesis|psalm|score|skor|ratio|oran) $");
+        static readonly Regex UntilTail = new Regex(@"^(?:(?:'?(?:ye|ya|e|a))? kadar| gibi)" + R);      // goes with the time
+        static readonly string[] Products = { "windows", "iphone", "ipad", "ios", "android", "galaxy", "pixel", "fifa", "gta", "ps", "xbox", "office", "redmi" };
 
         // ---- reading ----
 
@@ -179,7 +239,7 @@ namespace BetterNotifications
             }
         }
 
-        static int Num(Group g) { return g.Success ? int.Parse(g.Value, CultureInfo.InvariantCulture) : 0; }
+        static int Num(Group g) { return g.Success ? (int)Value(g.Value) : 0; }
 
         static Found Find(string input, DateTime nowUtc, string lang, TimeZoneInfo zone)
         {
@@ -197,31 +257,50 @@ namespace BetterNotifications
 
             // 1. From now: minutes and hours are a length of time, days and weeks are a page of the calendar
             double seconds = 0;
-            int days = 0;
-            bool relative = (tongue != null && TongueSpan(line, tongue, out seconds)) || FromNow(line, out seconds, out days);
+            int days = 0, months = 0;
+            bool relative = (tongue != null && TongueSpan(line, tongue, out seconds)) || FromNow(line, out seconds, out days, out months);
             if (relative && seconds > 0)
             {
-                var utc = nowUtc.AddSeconds(seconds).AddDays(days);
+                var utc = nowUtc.AddMonths(months).AddDays(days).AddSeconds(seconds);
                 return Finish(found, input, line, utc, TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(utc, DateTimeKind.Utc), zone));
             }
 
+            if (!relative && Past.IsMatch(line.Text)) return found;
+
             // 2. A date
-            DateTime? date = relative ? today.AddDays(days) : (DateTime?)null;
-            bool yearly = false, weekday = false, nextWeek = false;
+            DateTime? date = relative ? today.AddMonths(months).AddDays(days) : (DateTime?)null;
+            bool yearly = false, weekday = false, nextWeek = false, keep = false;
             if (date == null) date = Date(line, today, out yearly);
+            var end = date == null ? Weekend.Match(line.Text) : Match.Empty;
+            if (end.Success)
+            {
+                bool now_ = today.DayOfWeek == DayOfWeek.Saturday || today.DayOfWeek == DayOfWeek.Sunday, next = end.Groups["pre"].Success;
+                var saturday = today.AddDays((6 - (int)today.DayOfWeek + 7) % 7);
+                date = now_ && !next ? today : next && !now_ ? saturday.AddDays(7) : saturday;
+                line.Take(end.Index, end.Length);
+            }
 
             // 3. The clock
             int hour = -1, minute = 0, shift = 0;
             bool loose = false;          // "at 6": morning or evening is open
             string pod = "";
-            Clock(line, tongue, date != null || DayWord.IsMatch(line.Text) || Weekday.IsMatch(line.Text), ref hour, ref minute, ref loose, ref pod, ref shift);
+            bool hasDay = date != null || DayWord.IsMatch(line.Text) || Weekday.IsMatch(line.Text);
+            Clock(line, input, tongue, hasDay, ref hour, ref minute, ref loose, ref pod, ref shift);
+            if (hour < 0 && !relative) found.Result.Guess = Guess(line, hasDay, ref hour, ref pod);
 
             // 4. Words for a day
             if (date == null)
-            {
-                var m = Weekday.Matches(line.Text).Cast<Match>().FirstOrDefault(x => !x.Groups["short"].Success || Beside(line, x));
-                if (m != null)
+                foreach (Match m in Weekday.Matches(line.Text))
                 {
+                    bool beside = Beside(line, m), said_ = m.Groups["pre"].Success || m.Groups["end"].Success || m.Groups["gunu"].Success || m.Groups["till"].Success;
+                    if (m.Groups["short"].Success && !beside) continue;
+                    if (!beside && !said_)
+                    {
+                        // a bare weekday in the middle of a line is as likely part of what is to be done
+                        if (!AtEdge(line, m.Index, m.Length)) continue;
+                        var text = line.Text;
+                        keep = NameAfter.IsMatch(text.Substring(m.Index + m.Length)) || NameBefore.IsMatch(text.Substring(0, m.Index));
+                    }
                     var names = new[] { "pazar", "pazartesi", "sali", "carsamba", "persembe", "cuma", "cumartesi" };
                     var w = m.Groups["w"].Value;
                     int day = Array.IndexOf(names, w);
@@ -231,9 +310,9 @@ namespace BetterNotifications
                     // "haftaya cuma" is the one in next week, weeks starting on Monday
                     date = nextWeek ? today.AddDays(7 - ((int)today.DayOfWeek + 6) % 7 + (day + 6) % 7) : today.AddDays((day - (int)today.DayOfWeek + 7) % 7);
                     weekday = !nextWeek;
-                    line.Take(m.Index, m.Length);
+                    if (!keep) line.Take(m.Index, m.Length);
+                    break;
                 }
-            }
             var words = DayWord.Match(line.Text);
             if (date == null && words.Success)
             {
@@ -241,8 +320,11 @@ namespace BetterNotifications
                 line.Take(words.Index, words.Length);
             }
             bool said = date != null;
-            if (date == null && (pod.Contains("tonight") || pod.StartsWith("this ") || pod.StartsWith("bu "))) date = today;
+            bool thisOne = pod.Contains("tonight") || pod.StartsWith("this ") || pod.StartsWith("bu ");
+            if (date == null && thisOne) date = today;
 
+            // "bu sabah" said at ten is over: better no time than tomorrow's
+            if (found.Result.Guess && date == today && !weekday && Ahead(today.AddDays(shift).AddHours(hour), nowUtc, zone) == null) { hour = -1; found.Result.Guess = false; said = true; }
             if (hour < 0 && !relative)
             {
                 if (said) { found.HasDay = true; found.Result.Local = date.Value; found.Result.Text = Rest(input, line); }
@@ -304,9 +386,9 @@ namespace BetterNotifications
             return TimeZoneInfo.ConvertTimeToUtc(local, zone);
         }
 
-        static bool FromNow(Line line, out double seconds, out int days)
+        static bool FromNow(Line line, out double seconds, out int days, out int months)
         {
-            seconds = 0; days = 0;
+            seconds = 0; days = 0; months = 0;
             var text = line.Text;
             foreach (var r in Relative)
             {
@@ -316,21 +398,19 @@ namespace BetterNotifications
                 var u = m.Groups["u"].Captures;
                 for (int i = 0; i < n.Count && i < u.Count; i++)
                 {
-                    double v;
-                    var word = n[i].Value;
-                    if (!Words.TryGetValue(word, out v))
-                    {
-                        bool half = word.EndsWith(" bucuk");
-                        if (half) word = word.Substring(0, word.Length - 6);
-                        v = double.Parse(word.Replace(',', '.'), CultureInfo.InvariantCulture) + (half ? .5 : 0);
-                    }
+                    double v = Value(n[i].Value);
+                    // "an hour and a half"
+                    int at = u[i].Index, next = i + 1 < u.Count ? u[i + 1].Index : int.MaxValue;
+                    if (m.Groups["plus"].Captures.Cast<Capture>().Any(p => p.Index > at && p.Index < next)) v += .5;
                     var unit = u[i].Value;
                     if (unit == "d" || unit.StartsWith("day") || unit == "gun") days += (int)v;
                     else if (unit.StartsWith("w") || unit == "hafta") days += (int)(v * 7);
+                    else if (unit == "ay" || unit.StartsWith("month")) months += (int)v;
                     else seconds += v * (unit == "sn" || unit.StartsWith("sec") || unit == "saniye" ? 1 : unit == "m" || unit.StartsWith("min") || unit.StartsWith("dak") || unit == "dk" ? 60 : 3600);
                 }
-                if (seconds <= 0 && days <= 0 || days > 3660 || seconds > 3660 * 86400.0) { seconds = 0; days = 0; return false; }
+                if (seconds <= 0 && days <= 0 && months <= 0 || days > 3660 || months > 120 || seconds > 3660 * 86400.0) { seconds = 0; days = months = 0; return false; }
                 line.Take(m.Index, m.Length);
+                TakeTail(line, m.Index + m.Length);
                 return true;
             }
             return false;
@@ -365,12 +445,25 @@ namespace BetterNotifications
         {
             yearly = false;
             var text = line.Text;
+            var month = MonthDay.Match(text);
+            if (month.Success)
+            {
+                int d = Num(month.Groups["d"]);
+                // this month if that day is still to come, else the next one that has it
+                for (int i = 0; d >= 1 && d <= 31 && i < 3; i++)
+                {
+                    var first = new DateTime(today.Year, today.Month, 1).AddMonths(i);
+                    if (d > DateTime.DaysInMonth(first.Year, first.Month) || first.AddDays(d - 1) < today) continue;
+                    line.Take(month.Index, month.Length);
+                    return first.AddDays(d - 1);
+                }
+            }
             foreach (Match m in Numeric.Matches(text))
             {
                 bool year = m.Groups["y"].Success;
                 // "3.5" and "1/2" are amounts, "at 9.10" is a clock
                 if (!year && m.Groups["mo"].Length < 2 && m.Groups["d"].Value.Length + m.Groups["mo"].Length < 4) continue;
-                if (Regex.IsMatch(text.Substring(0, m.Index), L + @"(?:saat|at) $")) continue;
+                if (Regex.IsMatch(text.Substring(0, m.Index), L + @"(?:saat|at) $") || m.Value == "7/24" || m.Value == "24/7") continue;
                 int d = Num(m.Groups["d"]), mo = Num(m.Groups["mo"]);
                 if (mo > 12 && m.Groups["s"].Value == "/") { int swap = d; d = mo; mo = swap; }      // 12/25
                 var date = Day(line, m, today, d, mo, ref yearly);
@@ -416,16 +509,20 @@ namespace BetterNotifications
             return date;
         }
 
-        static void Clock(Line line, Tongue tongue, bool hasDay, ref int hour, ref int minute, ref bool loose, ref string pod, ref int shift)
+        static void Clock(Line line, string input, Tongue tongue, bool hasDay, ref int hour, ref int minute, ref bool loose, ref string pod, ref int shift)
         {
             var text = line.Text;
-            var patterns = new List<Regex> { Colon, Meridiem };
+            var patterns = new List<Regex> { Till, After, HalfPast, Colon, Meridiem };
             if (tongue != null) patterns.Add(new Regex(@"(?<![\p{L}\d:.,])(?:" + tongue.Clock + ")" + (tongue.Spaced ? R : "")));
             patterns.AddRange(new[] { Marked, AfterPart, Ended, BeforePart });
             if (hasDay) patterns.Add(Dotted);
             foreach (var r in patterns)
                 foreach (Match m in r.Matches(text))
+                {
+                    if (r == Colon && !m.Groups["ap"].Success && NotAClock.IsMatch(text.Substring(0, m.Index))) continue;
+                    if (r == Ended && !Trusted(line, input, m, hasDay) && !PartBefore.IsMatch(text.Substring(0, m.Index))) continue;
                     if (Take(line, tongue, m, r, ref hour, ref minute, ref loose, ref pod, ref shift)) return;
+                }
             // "14.30 toplantı": without any other hint only a time people really say, so that prices stay
             foreach (Match m in Dotted.Matches(text))
                 if (Num(m.Groups["m"]) > 12 && Num(m.Groups["m"]) % 5 == 0 && Take(line, tongue, m, Dotted, ref hour, ref minute, ref loose, ref pod, ref shift)) return;
@@ -433,11 +530,71 @@ namespace BetterNotifications
             if (n.Success) { hour = n.Groups["w"].Value == "noon" ? 12 : 0; minute = 0; line.Take(n.Index, n.Length); }
         }
 
+        /// <summary>A bare "10'da" also follows names ("Windows 10'da") and fractions ("5'te 4'ü").</summary>
+        static bool Trusted(Line line, string input, Match m, bool hasDay)
+        {
+            if (Regex.IsMatch(line.Text.Substring(m.Index + m.Length), @"^ ?\d+'?(?:i|u|si|su)(?![\p{L}])")) return false;
+            if (!hasDay && !AtEdge(line, m.Index, m.Length)) return false;
+            var before = input.Substring(0, m.Index).Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (before.Length == 0) return true;
+            var word = before[before.Length - 1];
+            if (Products.Contains(Fold(word))) return false;
+            // a capital inside the word, or at its start in the middle of a line, looks like the name of a thing
+            return hasDay || !word.Skip(1).Any(char.IsUpper) && (before.Length == 1 || !char.IsUpper(word[0]));
+        }
+
+        /// <summary>Nothing but blanks and what was understood on one side of it.</summary>
+        static bool AtEdge(Line line, int from, int length)
+        {
+            Func<char, bool> empty = c => c == '\u0001' || c == ' ' || ",.;:!?-".IndexOf(c) >= 0;
+            return line.Left.Take(from).All(empty) || line.Left.Skip(from + length).All(empty);
+        }
+
+        /// <summary>"yarın akşam", "öğlen ara": only a part of the day, so the hour is a suggestion.</summary>
+        static bool Guess(Line line, bool hasDay, ref int hour, ref string pod)
+        {
+            var text = line.Text;
+            foreach (Match m in Bare.Matches(text))
+            {
+                var part = m.Groups["pod"].Value;
+                bool meal = Meal.IsMatch(text.Substring(m.Index + m.Length));
+                if (!hasDay)
+                {
+                    bool plain = part == "aksam" || part == "sabah" || part == "gece" || part == "ogle";
+                    bool clear = Regex.IsMatch(part, @"^(?:this |bu |in the |at |tonight$|ogleden sonra$|oglen(?:de)?$|ogleyin$|aksam ?(?:ustu|uzeri)|(?:aksam|sabah|gece)leyin$|aksama$|sabaha$)");
+                    if (meal || !clear && !(plain && AtEdge(line, m.Index, m.Length))) continue;
+                }
+                pod = part;
+                hour = part.Contains("sonra") || part.Contains("afternoon") ? 15 : part.Contains("ogle") ? 12 : part.Contains("aksam") || part.Contains("evening") ? 19
+                    : part.Contains("gece") || part.Contains("night") ? 21 : 9;
+                if (!meal) { line.Take(m.Index, m.Length); TakeTail(line, m.Index + m.Length); }      // "akşam yemeği" keeps its words
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>"1 saate kadar", "9 gibi": the word after belongs to what ends at this place.</summary>
+        static void TakeTail(Line line, int end)
+        {
+            var tail = UntilTail.Match(line.Text.Substring(end));
+            if (tail.Success) line.Take(end, tail.Length);
+        }
+
         static bool Take(Line line, Tongue tongue, Match m, Regex r, ref int hour, ref int minute, ref bool loose, ref string pod, ref int shift)
         {
             int h = Num(m.Groups["h"]), min = m.Groups["half"].Success ? 30 : Num(m.Groups["m"]);
             var ap = m.Groups["ap"].Value.Replace(".", "");
             if (h > 23 || min > 59 || ap.Length > 0 && (h < 1 || h > 12)) return false;
+            // ten to three, quarter past five
+            var q = m.Groups["q"].Value;
+            if (r == Till || r == After || q.Length > 0)
+            {
+                int n = q.Length > 0 ? (q == "half past" ? 30 : 15) : m.Groups["n"].Value == "ceyrek" ? 15 : Num(m.Groups["n"]);
+                if (n < 1 || n > 59 || h < 1) return false;
+                int total = h * 60 + (r == Till || q == "quarter to" ? -n : n);
+                h = total / 60 % 24; min = total % 60;
+                if (h == 0) h = 12;
+            }
 
             var text = line.Text;
             int from = m.Index, to = m.Index + m.Length;
@@ -474,9 +631,10 @@ namespace BetterNotifications
                 else if (part.Contains("gece") || part.Contains("night")) { if (h == 12) { h = 0; shift = 1; } else if (h >= 6) h += 12; }
             }
             // a bare hour can be either half of the day; one written as 09:00 or in another language cannot
-            loose = ap.Length == 0 && part.Length == 0 && h >= 1 && h < 12 && (r == Marked || r == Ended) && !m.Groups["h"].Value.StartsWith("0");
+            loose = ap.Length == 0 && part.Length == 0 && h >= 1 && h < 12 && (r == Marked || r == Ended || r == Till || r == After || r == HalfPast) && !m.Groups["h"].Value.StartsWith("0");
             hour = h; minute = min; pod = part;
             line.Take(from, to - from);
+            TakeTail(line, to);
             return true;
         }
 

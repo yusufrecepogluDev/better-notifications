@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -33,7 +34,7 @@ namespace BetterNotifications
 
         public SystemAlarm()
         {
-            timer = new Timer(_ => { var r = ring; if (r != null) r(); });
+            timer = new Timer(_ => JsonFile.Guard("alarm", () => { var r = ring; if (r != null) r(); }));
             SystemEvents.TimeChanged += OnTime;
             SystemEvents.PowerModeChanged += OnPower;
         }
@@ -45,7 +46,7 @@ namespace BetterNotifications
 
         void OnTime(object sender, EventArgs e) { TimeZoneInfo.ClearCachedData(); Jump(); }
         void OnPower(object sender, PowerModeChangedEventArgs e) { if (e.Mode == PowerModes.Resume) Jump(); }
-        void Jump() { var j = Jumped; if (j != null) j(); }
+        void Jump() { var j = Jumped; if (j != null) JsonFile.Guard("clock change", j); }
 
         public void Dispose()
         {
@@ -57,64 +58,90 @@ namespace BetterNotifications
     }
 
     /// <summary>
-    /// One small file of JSON. Saving is put off a moment, happens on a pool thread and never writes over the file itself:
-    /// the new text goes beside it and takes its place, and the one before stays as .bak. A file that cannot be understood
-    /// is kept as .broken-* and the .bak is used.
+    /// One small file of JSON. Saving is put off a moment (but never for long), happens on a pool thread and never writes over
+    /// the file itself: the new text goes beside it and takes its place, and the one before stays as .bak. A file that cannot
+    /// be understood is kept as .broken-* and the .bak is used. A file that cannot be opened is tried again until it can,
+    /// and nothing is written before that.
     /// </summary>
     sealed class JsonFile : IDisposable
     {
+        public static Action<string> Report = m => Log.Write(m);
+        /// <summary>Changes that never stop are still saved this often (ms).</summary>
+        public static int LongestDelay = 3000;
+
         readonly string path;
         readonly Func<object> content;
         readonly object state = new object(), writing = new object();
         readonly Timer timer;
         readonly int delay;
-        bool dirty, disposed, blocked;
+        readonly Stopwatch since = new Stopwatch();      // the oldest change not yet saved
+        Func<Dictionary<string, object>, bool> read;
+        int tries;
+        bool dirty, disposed;
+        volatile bool blocked;
+
+        /// <summary>Not read yet: something else holds the file.</summary>
+        public bool Blocked { get { return blocked; } }
+        /// <summary>It could be read after all. On a pool thread, or the one that called Flush.</summary>
+        public event Action Loaded;
 
         public JsonFile(string folder, string name, Func<object> content, int delay = 400)
         {
             path = Path.Combine(folder, name);
             this.content = content;
             this.delay = delay;
-            timer = new Timer(_ => Flush());
+            timer = new Timer(_ => Guard("save", () => { Flush(); }));
         }
 
-        /// <param name="read">takes in what was in the file; false when some of it made no sense</param>
+        /// <summary>Logs the kind of an error and nothing it says: that could quote somebody's text.</summary>
+        public static void Guard(string what, Action a)
+        {
+            try { a(); }
+            catch (Exception e) { try { Report("Reminders and notes, " + what + ": " + e.GetType().Name); } catch (Exception) { } }
+        }
+
+        /// <param name="read">merges in what was in the file, locking what it touches; false when some of it made no sense.
+        /// It may be called again, so what is there already must not come twice.</param>
         public void Load(Func<Dictionary<string, object>, bool> read)
+        {
+            this.read = read;
+            lock (writing) { blocked = !TryLoad(); }
+            if (blocked) lock (state) timer.Change(1000, Timeout.Infinite);
+        }
+
+        bool TryLoad()
         {
             bool main = File.Exists(path);
             foreach (var file in new[] { path, path + ".bak" })
             {
                 if (!File.Exists(file)) continue;
-                string text = null;
-                for (int i = 0; i < 4 && text == null; i++)
-                {
-                    try { text = File.ReadAllText(file, Encoding.UTF8); }
-                    catch (IOException) { Thread.Sleep(50); }
-                    catch (UnauthorizedAccessException) { break; }
-                }
-                // there but not readable: what it holds must not be written over
-                if (text == null) { blocked = true; return; }
+                string text;
+                try { text = File.ReadAllText(file, Encoding.UTF8); }
+                catch (IOException) { return false; }
+                catch (UnauthorizedAccessException) { return false; }
                 var data = Json.Parse(text) as Dictionary<string, object>;
                 bool whole = data != null && read(data);
-                if (!whole) Aside(file, data == null);
+                if (!whole && !Aside(file, data == null)) return false;
                 if (data != null)
                 {
                     if (file != path || !whole) Changed();
-                    return;
+                    return true;
                 }
             }
             if (main) Changed();
+            return true;
         }
 
-        void Aside(string file, bool move)
+        bool Aside(string file, bool move)
         {
             try
             {
                 string to = file + ".broken-" + DateTime.UtcNow.ToString("yyyyMMddHHmmssfff", CultureInfo.InvariantCulture);
                 if (move) File.Move(file, to); else File.Copy(file, to);
+                return true;
             }
-            catch (IOException) { blocked = true; }
-            catch (UnauthorizedAccessException) { blocked = true; }
+            catch (IOException) { return false; }
+            catch (UnauthorizedAccessException) { return false; }
         }
 
         /// <summary>Something changed: save soon. Cheap, and safe to call with the data locked.</summary>
@@ -123,16 +150,39 @@ namespace BetterNotifications
             lock (state)
             {
                 if (disposed) return;
+                if (!dirty) since.Restart();
                 dirty = true;
-                timer.Change(delay, Timeout.Infinite);
+                timer.Change(Math.Max(0, Math.Min(delay, LongestDelay - (int)since.ElapsedMilliseconds)), Timeout.Infinite);
             }
         }
 
-        public void Flush()
+        /// <summary>Saves now what is waiting, for the end of the Windows session.</summary>
+        /// <returns>false when it could not; it is tried again later</returns>
+        public bool Flush()
+        {
+            bool late = false, done = Write(ref late);
+            var l = Loaded;
+            if (late && l != null) l();
+            return done;
+        }
+
+        bool Write(ref bool late)
         {
             lock (writing)
             {
-                lock (state) { if (!dirty || blocked) return; dirty = false; }
+                if (blocked)
+                {
+                    if (!TryLoad())
+                    {
+                        // often at first, then now and then
+                        lock (state) if (!disposed) timer.Change(++tries < 20 ? 500 : 5000, Timeout.Infinite);
+                        return false;
+                    }
+                    blocked = false;
+                    late = true;
+                }
+                lock (state) { if (!dirty) return true; dirty = false; }
+                bool saved = false;
                 try
                 {
                     var bytes = new UTF8Encoding(false).GetBytes(Json.Write(content()));
@@ -145,12 +195,15 @@ namespace BetterNotifications
                     }
                     if (File.Exists(path)) File.Replace(tmp, path, path + ".bak", true);
                     else File.Move(tmp, path);
+                    saved = true;
                 }
-                catch (Exception e)
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                finally
                 {
-                    if (!(e is IOException) && !(e is UnauthorizedAccessException)) throw;
-                    lock (state) { dirty = true; if (!disposed) timer.Change(5000, Timeout.Infinite); }      // busy or full: again later
+                    if (!saved) lock (state) { dirty = true; since.Restart(); if (!disposed) timer.Change(5000, Timeout.Infinite); }      // busy or full: again later
                 }
+                return saved;
             }
         }
 
@@ -158,8 +211,13 @@ namespace BetterNotifications
         {
             lock (state) disposed = true;
             timer.Dispose();
-            try { Flush(); }
-            catch (Exception) { }      // nothing to be done on the way out
+            // whoever holds the file for a moment is waited for; more than that would hold up closing
+            bool done = false;
+            for (int i = 0; i < 10 && !done; i++)
+            {
+                if (i > 0) Thread.Sleep(60);
+                Guard("last save", () => done = Flush());
+            }
         }
 
         // ---- reading values back ----
@@ -220,6 +278,7 @@ namespace BetterNotifications
         readonly List<Reminder> list = new List<Reminder>();
         readonly List<Countdown> timers = new List<Countdown>();
         readonly Dictionary<string, Countdown> rungTimers = new Dictionary<string, Countdown>();     // for snooze
+        readonly HashSet<string> missed = new HashSet<string>();     // read from the file already overdue
         bool started, disposed;
 
         /// <summary>One call for everything that is due at the same moment.</summary>
@@ -231,15 +290,21 @@ namespace BetterNotifications
         {
             this.alarm = alarm;
             file = new JsonFile(folder, "reminders.json", Snapshot);
-            lock (gate) file.Load(Read);
+            file.Loaded += OnLoaded;
+            file.Load(Read);
             alarm.Jumped += OnJump;
         }
+
+        /// <summary>The saved reminders are not in yet, because something holds their file. What is added meanwhile is kept.</summary>
+        public bool Loading { get { return file.Blocked; } }
+        /// <summary>Saves now what is waiting. False when it could not.</summary>
+        public bool Flush() { return file.Flush(); }
 
         /// <summary>Call once, after subscribing: reports what was missed and sets the timer.</summary>
         public void Start()
         {
             lock (gate) started = true;
-            Check(true);
+            Check();
         }
 
         public IList<Reminder> All { get { lock (gate) return list.OrderBy(r => r.Due).Select(r => r.Copy()).ToList(); } }
@@ -345,14 +410,21 @@ namespace BetterNotifications
         {
             file.Changed();
             lock (gate) Arm();
-            var c = Changed;
-            if (c != null) c();
+            Tell();
         }
 
-        void OnJump() { Check(false); }
-        void OnRing() { Check(false); }
+        // one listener's fault must not keep the others from hearing, or end the process from a timer thread
+        void Tell()
+        {
+            var c = Changed;
+            if (c != null) foreach (Action one in c.GetInvocationList()) JsonFile.Guard("listener", one);
+        }
 
-        void Check(bool first)
+        void OnJump() { file.Changed(); Check(); }      // a countdown's end on the wall clock has moved
+        void OnRing() { Check(); }
+        void OnLoaded() { Check(); Tell(); }
+
+        void Check()
         {
             var rings = new List<Ring>();
             lock (gate)
@@ -364,22 +436,23 @@ namespace BetterNotifications
                     if (!r.Done && !r.Rang && r.Due <= now)
                     {
                         r.Rang = true;
-                        rings.Add(new Ring { Id = r.Id, Text = r.Text, Due = r.Due, Missed = first });
+                        rings.Add(new Ring { Id = r.Id, Text = r.Text, Due = r.Due, Missed = missed.Remove(r.Id) });
                     }
                 foreach (var c in timers.Where(t => !t.Paused && t.End <= up).ToList())
                 {
                     timers.Remove(c);
                     rungTimers[c.Id] = c;
-                    rings.Add(new Ring { Id = c.Id, Text = c.Text, IsTimer = true, Due = now + (c.End - up), Missed = first });
+                    rings.Add(new Ring { Id = c.Id, Text = c.Text, IsTimer = true, Due = now + (c.End - up), Missed = missed.Remove(c.Id) });
                 }
                 if (rings.Count > 0) file.Changed();
                 Arm();
             }
             if (rings.Count == 0) return;
+            file.Flush();      // on disk that it rang, whatever happens next
             var due = Due;
-            if (due != null) due(rings.OrderBy(r => r.Due).ToList());
-            var changed = Changed;
-            if (changed != null) changed();
+            var sorted = rings.OrderBy(r => r.Due).ToList();
+            if (due != null) foreach (Action<IList<Ring>> one in due.GetInvocationList()) { var listener = one; JsonFile.Guard("listener", () => listener(sorted)); }
+            Tell();
         }
 
         void Arm()
@@ -407,15 +480,18 @@ namespace BetterNotifications
 
         bool Read(Dictionary<string, object> data)
         {
-            list.Clear();
-            timers.Clear();
+            lock (gate)
+            {
             bool whole = data.ContainsKey("reminders") && data.ContainsKey("timers");
             foreach (var o in Json.List(data, "reminders"))
             {
                 DateTime due;
                 string id = Json.Str(o, "id"), text = Json.Str(o, "text");
                 if (id == null || text == null || !JsonFile.Time(o, "due", out due)) { whole = false; continue; }
-                list.Add(new Reminder { Id = id, Text = text, Due = Utc(due), Done = Json.Flag(o, false, "done"), Rang = Json.Flag(o, false, "rang") });
+                if (list.Any(x => x.Id == id)) continue;
+                var r = new Reminder { Id = id, Text = text, Due = Utc(due), Done = Json.Flag(o, false, "done"), Rang = Json.Flag(o, false, "rang") };
+                list.Add(r);
+                if (r.Due <= alarm.UtcNow) missed.Add(id);
             }
             foreach (var o in Json.List(data, "timers"))
             {
@@ -426,6 +502,7 @@ namespace BetterNotifications
                 const long Year = 366L * 86400000;
                 if (id == null || text == null || !long.TryParse(Json.Str(o, "length"), out length) || length <= 0 || length > Year
                     || (paused ? !long.TryParse(Json.Str(o, "left"), out left) || left < 0 || left > Year : !JsonFile.Time(o, "ends", out ends))) { whole = false; continue; }
+                if (timers.Any(x => x.Id == id) || rungTimers.ContainsKey(id)) continue;
                 var c = new Countdown { Id = id, Text = text, Length = TimeSpan.FromMilliseconds(length), Paused = paused, Rest = TimeSpan.FromMilliseconds(left) };
                 if (!paused)
                 {
@@ -434,8 +511,10 @@ namespace BetterNotifications
                     c.End = alarm.Uptime + rest;
                 }
                 timers.Add(c);
+                if (!paused && c.End <= alarm.Uptime) missed.Add(id);
             }
             return whole;
+            }
         }
 
         /// <summary>Writes what is pending. The alarm stays the caller's to dispose.</summary>

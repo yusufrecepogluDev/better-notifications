@@ -28,7 +28,8 @@ namespace BetterNotifications
         public NoteStore(string folder)
         {
             file = new JsonFile(folder, "notes.json", Snapshot);
-            lock (gate) file.Load(Read);
+            file.Loaded += () => Tell();
+            file.Load(Read);
         }
 
         public string Note
@@ -41,6 +42,10 @@ namespace BetterNotifications
             }
         }
 
+        /// <summary>The saved note and to-dos are not in yet, because something holds their file. What is typed meanwhile is kept.</summary>
+        public bool Loading { get { return file.Blocked; } }
+        /// <summary>Saves now what is waiting. False when it could not.</summary>
+        public bool Flush() { return file.Flush(); }
         public IList<Todo> Todos { get { lock (gate) return todos.Select(t => t.Copy()).ToList(); } }
         public bool CanUndo { get { lock (gate) return deleted != null; } }
 
@@ -124,8 +129,13 @@ namespace BetterNotifications
         void Touch()
         {
             file.Changed();
+            Tell();
+        }
+
+        void Tell()
+        {
             var c = Changed;
-            if (c != null) c();
+            if (c != null) foreach (Action one in c.GetInvocationList()) JsonFile.Guard("listener", one);
         }
 
         object Snapshot()
@@ -141,19 +151,25 @@ namespace BetterNotifications
 
         bool Read(Dictionary<string, object> data)
         {
-            todos.Clear();
-            var n = Json.At(data, "note") as string;
-            bool whole = n != null && data.ContainsKey("todos");
-            note = n ?? "";
-            foreach (var o in Json.List(data, "todos"))
+            lock (gate)
             {
-                string id = Json.Str(o, "id"), text = Json.Str(o, "text");
-                if (id == null || text == null) { whole = false; continue; }
-                DateTime day;
-                bool has = DateTime.TryParseExact(Json.Str(o, "day") ?? "", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
-                todos.Add(new Todo { Id = id, Text = text, Done = Json.Flag(o, false, "done"), Day = has ? day : (DateTime?)null });
+                var n = Json.At(data, "note") as string;
+                bool whole = n != null && data.ContainsKey("todos");
+                // something typed while the file could not be read: keep both
+                if (!string.IsNullOrEmpty(n) && note != n && !note.StartsWith(n + "\n")) { if (note.Length > 0) file.Changed(); note = note.Length == 0 ? n : n + "\n" + note; }
+                var read = new List<Todo>();
+                foreach (var o in Json.List(data, "todos"))
+                {
+                    string id = Json.Str(o, "id"), text = Json.Str(o, "text");
+                    if (id == null || text == null) { whole = false; continue; }
+                    DateTime day;
+                    bool has = DateTime.TryParseExact(Json.Str(o, "day") ?? "", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
+                    if (!todos.Any(t => t.Id == id) && !read.Any(t => t.Id == id)) read.Add(new Todo { Id = id, Text = text, Done = Json.Flag(o, false, "done"), Day = has ? day : (DateTime?)null });
+                }
+                // the saved ones first, then what was added meanwhile
+                todos.InsertRange(0, read);
+                return whole;
             }
-            return whole;
         }
 
         public void Dispose() { file.Dispose(); }
