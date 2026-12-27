@@ -15,63 +15,176 @@ namespace BetterNotifications
     {
         static void ClipReview()
         {
-            Step("unread settings", UnreadSettings); Step("clear twice", ClearSlowly); Step("search cost", SearchCost); Step("still stored", StillStored);
+            Step("unread settings", UnreadSettings); Step("damaged settings", DamagedSettings); Step("quiet rereads", QuietRereads); Step("locked window", LockedWindow); Step("long texts", LongTexts); Step("clear twice", ClearSlowly); Step("search cost", SearchCost); Step("still stored", StillStored);
             Step("drawn texts", DrawnTexts); Step("clear while searching", ClearSearching); Step("thumbs of the gone", ThumbsGone);
         }
 
         static void ShelfReview()
         {
             Step("shown names", ShownNames); Step("shelf looks", ShelfLooks); Step("short names", ShortNames); Step("dragged past", DraggedPast);
-            Step("press after close", PressAfterClose); Step("vanished file", Vanished);
+            Step("press after close", PressAfterClose); Step("vanished file", Vanished); Step("one open", OneOpen); Step("old close", OldClose);
         }
 
-        /// <summary>A settings file another program holds: nothing is erased or written over because of the stand-ins.</summary>
+        static void Held(string file, Action test) { using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.None)) test(); }
+
+        static readonly PanelInfo ClipInfo = IslandPanels.Find("clipboard");
+
+        /// <summary>A file with the clipboard page on and kept, and one pinned entry stored beside it.</summary>
+        static string GoodFiles(string dir)
+        {
+            string ini = Path.Combine(dir, "settings.ini");
+            var good = new Settings { ClipboardKeep = true, IslandHover = true };
+            good.SetPage("clipboard", true);
+            good.Save(ini);
+            using (var s = Clipper(dir, new FakeClipboard()))
+            {
+                s.Apply(true, true, true);
+                s.History.Add(ClipData.OfText("pinned")); s.History.Pin(s.History.Items[0], true);
+            }
+            return ini;
+        }
+
+        static void ApplyAsTray(ClipService clips, Settings s) { clips.Apply(s.PageOn(ClipInfo), s.ClipboardKeep, s.Island != IslandMode.Off, !s.Unread && !s.KeepStored); }
+
+        static Settings Window(Settings mine, Settings tray)
+        {
+            bool merged;
+            return Ui.SettingsProcess.Receive(mine, Settings.Parse(tray.ForWindow()) , out merged);
+        }
+
+        /// <summary>A settings file another program holds: nothing is changed, erased or written over until it is read.</summary>
         static void UnreadSettings()
         {
             WithFolder(dir =>
             {
-                string ini = Path.Combine(dir, "settings.ini"), stored = Path.Combine(dir, ClipStore.FileName);
-                var good = new Settings { ClipboardKeep = true };
-                good.SetPage("clipboard", true);
-                good.Save(ini);
-                var fake = new FakeClipboard();
-                using (var s = Clipper(dir, fake))
+                string ini = GoodFiles(dir), stored = Path.Combine(dir, ClipStore.FileName), before = File.ReadAllText(ini);
+                using (var clips = Clipper(dir, new FakeClipboard()))
                 {
-                    s.Apply(true, true, true);
-                    s.History.Add(ClipData.OfText("pinned")); s.History.Pin(s.History.Items[0], true);
+                    Settings tray = null, window = null;
+                    Held(ini, () =>
+                    {
+                        tray = Settings.Load(ini);
+                        Eq(true, tray.Unread, "held: said to be unread");
+                        ApplyAsTray(clips, tray);
+                        window = Window(null, tray);
+                        Eq(true, window.Unread, "the window knows it holds stand-ins");
+                        Eq(null, Settings.Reread(tray, ini), "still held");
+                        window.IslandHover = false; window.Theme = "dark";
+                        Eq(null, Settings.Take(tray, window.ForWindow()), "while unread nothing is changed");
+                        tray.Save(ini);
+                    });
+                    Eq(true, File.Exists(stored) && File.ReadAllText(ini) == before, "nothing erased, nothing written");
+                    string onItsWay = window.ForWindow();
+                    var reset = new Settings { Unread = window.Unread }.ForWindow();
+                    tray = Settings.Reread(tray, ini);
+                    Eq(true, tray != null && !tray.Unread && tray.ClipboardKeep, "readable again: the file holds");
+                    ApplyAsTray(clips, tray);
+                    Eq("pinned", Texts(clips.History.Items), "the kept list is there");
+                    Eq(true, Settings.Take(tray, onItsWay) == null && Settings.Take(tray, reset) == null, "a change made to stand-ins and still on its way is refused, a reset too");
+                    window = Window(window, tray);
+                    Eq(true, !window.Unread && window.ClipboardKeep && window.Theme == "auto", "the real settings replace all the window held");
+                    window.Theme = "light";
+                    tray = Settings.Take(tray, window.ForWindow());
+                    ApplyAsTray(clips, tray);
+                    tray.Save(ini);
+                    var after = Settings.Load(ini);
+                    Eq(true, after.Theme == "light" && after.PageOn(ClipInfo) && after.ClipboardKeep && after.IslandHover, "the next flip changes that and nothing else");
+                    clips.Flush();
+                    Eq(true, File.Exists(stored), "and the stored list stays");
                 }
-                Settings unread;
-                using (new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.None))
-                {
-                    unread = Settings.Load(ini);
-                    Eq(true, unread.Unread, "held: said to be unread");
-                }
-                Eq(false, Settings.Load(ini).Unread, "read: not so");
-                string before = File.ReadAllText(ini);
-                unread.Save(ini);
-                Eq(before, File.ReadAllText(ini), "stand-ins are never written over the file");
-                using (var s = Clipper(dir, fake))
-                {
-                    s.Apply(false, false, true, false);
-                    Eq(true, File.Exists(stored), "and nothing stored is erased for them");
-                    s.Apply(true, false, true, false);
-                    Eq(true, File.Exists(stored), "nor when the page is switched on without keeping");
-                    s.Apply(true, true, true, false);
-                    Eq("pinned", Texts(s.History.Items), "switched on by hand, what was kept is there");
-                    s.Apply(false, false, true, false);
-                    Eq(false, File.Exists(stored), "and switched off by hand it goes");
-                }
-                var window = Settings.Parse(unread.Serialize());
-                window.ClipboardKeep = true;
-                using (new FileStream(ini, FileMode.Open, FileAccess.Read, FileShare.None))
-                {
-                    var t = Settings.Take(unread, window.Serialize(), ini);
-                    Eq(true, t.Unread && t.ClipboardKeep, "a change of the settings window applies, and stays stand-ins");
-                }
-                var now = Settings.Take(unread, window.Serialize(), ini);
-                Eq(true, !now.Unread && now.PageOn(IslandPanels.Find("clipboard")), "the file readable again: it wins over a change made to stand-ins");
-                Eq(false, Settings.Take(now, window.Serialize(), ini).PageOn(IslandPanels.Find("clipboard")), "after that the window's changes count as ever");
             });
+        }
+
+        /// <summary>A file of zeros, an empty one or rubbish: defaults, a copy of it kept, and no stored data erased for it.</summary>
+        static void DamagedSettings()
+        {
+            foreach (var bytes in new[] { new byte[200], new byte[0], Encoding.UTF8.GetBytes("\u0001garbage = x\r\n<<<>>>") })
+                WithFolder(dir =>
+                {
+                    string ini = GoodFiles(dir), stored = Path.Combine(dir, ClipStore.FileName);
+                    File.WriteAllBytes(ini, bytes);
+                    var s = Settings.Load(ini);
+                    Eq(true, !s.Unread && s.KeepStored, "damaged: read as defaults that erase nothing");
+                    Eq(true, File.Exists(ini + ".bad") && File.ReadAllBytes(ini + ".bad").SequenceEqual(bytes), "a copy is kept");
+                    using (var clips = Clipper(dir, new FakeClipboard()))
+                    {
+                        ApplyAsTray(clips, s);
+                        s.Save(ini);
+                        var next = Settings.Load(ini);
+                        Eq(true, next.KeepStored && File.Exists(stored), "saved normally, and the next start erases nothing either");
+                        ApplyAsTray(clips, next);
+                        Eq(false, ClipService.StillStored(next, dir), "nothing to complain of");
+                        var window = Window(null, next);
+                        window.SetPage("clipboard", true);
+                        var on = Settings.Take(next, window.ForWindow());
+                        ApplyAsTray(clips, on);
+                        window = Window(null, on);
+                        window.SetPage("clipboard", false);
+                        var off = Settings.Take(on, window.ForWindow());
+                        ApplyAsTray(clips, off);
+                        Eq(true, !off.KeepStored && !File.Exists(stored), "switched off by hand: then it goes");
+                    }
+                });
+        }
+
+        static void QuietRereads()
+        {
+            WithFolder(dir =>
+            {
+                string ini = GoodFiles(dir);
+                Func<int> lines = () => File.Exists(Log.FilePath) ? File.ReadAllLines(Log.FilePath).Count(l => l.Contains("Settings could not be read")) : 0;
+                Held(ini, () =>
+                {
+                    int before = lines();
+                    var s = Settings.Load(ini);
+                    for (int i = 0; i < 3; i++) Settings.Reread(s, ini);
+                    Eq(before + 1, lines(), "a file that stays held is logged once");
+                });
+            });
+        }
+
+        /// <summary>The window itself, made and never shown.</summary>
+        static void LockedWindow()
+        {
+            Exception error = null;
+            var t = new Thread(() =>
+            {
+                try
+                {
+                    Lang.Use("en");
+                    var app = new WindowApp { Settings = new Settings { Unread = true } };
+                    var w = new Ui.SettingsWindow(app);
+                    w.ShowPage("game");
+                    Eq(true, !w.Editable && w.Says(Lang.T("settings.locked")), "stand-ins: one line says so, and nothing can be flipped");
+                    w.ShowPage("general");
+                    Eq(false, w.Editable, "Reset neither");
+                    app.Settings = new Settings();
+                    w.ShowPage("game");
+                    Eq(true, w.Editable && !w.Says(Lang.T("settings.locked")), "the real ones: as ever");
+                }
+                catch (Exception ex) { error = ex; }
+            });
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            t.Join();
+            Eq(null, error == null ? null : error.ToString(), "the window is made");
+        }
+
+        sealed class WindowApp : Ui.IApp
+        {
+            public Settings Settings { get; set; }
+            public bool Paused { get { return false; } }
+            public WatcherState State { get { return WatcherState.Listening; } }
+            public string StatusText() { return ""; }
+            public void Apply() { } public void Test() { } public void TestSound(string appId) { } public void TogglePause() { } public void ResetSettings() { }
+            public event Action StatusChanged { add { } remove { } }
+            public event Action AppsChanged { add { } remove { } }
+            public event Action SettingsReplaced { add { } remove { } }
+            public event Action SoundFailed { add { } remove { } }
+            public DiscordStatus Discord { get { return DiscordStatus.Ready; } }
+            public bool DiscordSecret { get { return false; } }
+            public void DiscordConnect(string secret) { } public void DiscordDisconnect() { }
+            public event Action DiscordChanged { add { } remove { } }
         }
 
         static void ClearSlowly()
@@ -203,6 +316,76 @@ namespace BetterNotifications
                     s.History.Delete(s.History.Items[0]);
                     page.Build(new PanelLayout(1f, false));
                     Eq(0, page.Thumbs, "removed: its small picture too");
+                    page.Dispose();
+                }
+            });
+        }
+
+        static void OneOpen()
+        {
+            WithFolder(dir =>
+            {
+                string a = Path.Combine(dir, "a.txt");
+                File.WriteAllText(a, "a");
+                var waiting = new List<Action>();
+                var opened = new List<string>();
+                var service = new ShelfService(new FileShelf(), x => x(), waiting.Add, (p, show) => opened.Add(p));
+                service.Shelf.Add(new[] { a }, false, false);
+                var page = new ShelfPanel(service) { Host = new Island1 { Settings = new Settings(), CaptureProtected = true } };
+                page.Start(); page.IsOpen = true;
+                var l = new PanelLayout(1f, false); page.Build(l);
+                var row = l.Find(ShelfPanel.RowId, 0);
+                for (int i = 0; i < 6; i++) page.Click(row);
+                Eq(1, waiting.Count, "one open under way, however often it is clicked");
+                waiting[0]();
+                page.Click(row);
+                Eq("1 2", opened.Count + " " + waiting.Count, "answered: it can be opened again");
+                page.Dispose();
+            });
+        }
+
+        /// <summary>The tick counter goes round: a close from weeks ago must not look like a moment ago.</summary>
+        static void OldClose()
+        {
+            WithFolder(dir =>
+            {
+                var service = new ShelfService(new FileShelf(), x => x(), x => x(), (p, show) => { });
+                var cfg = new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false, HideFromCapture = false };
+                var world = new FakeWorld { At = new Point(960, 20) };
+                using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat"), world))
+                {
+                    f.Registry = new[] { new PanelInfo("shelf", true, () => new ShelfPanel(service)) };
+                    f.RunHeadless(false);
+                    f.ClosedByPage_ = unchecked(Environment.TickCount + 1000000000);
+                    var bar = new Item { Rect = new Rectangle(90, 2, 1, 1) };
+                    f.Press_(bar); f.Release_(bar);
+                    Eq(true, f.Expanded, "it opens");
+                }
+            });
+        }
+
+        static void LongTexts()
+        {
+            WithFolder(dir =>
+            {
+                using (var s = Clipper(dir, new FakeClipboard()))
+                {
+                    s.Apply(true, false, true);
+                    s.History.Add(ClipData.OfText("short"));
+                    var page = new ClipPanel(s) { Host = new Island1 { Settings = new Settings(), CaptureProtected = true } };
+                    page.Start(); page.IsOpen = true; page.Opened();
+                    page.Field.Insert("zzz");
+                    Func<object> said = () => { var l = new PanelLayout(1f, false); page.Build(l); return l.Find(ClipPanel.EmptyId).Tag; };
+                    Eq("island.clipboard.nomatch", (string)said(), "no match");
+                    s.History.Add(ClipData.OfText(new string('a', ClipHistory.SearchLength + 1)));
+                    Eq("island.clipboard.onlystart", (string)said(), "a longer text is there: said how far the search looks");
+                    string lang = Lang.Code;
+                    foreach (var code in Lang.Available.Select(x => x.Key))
+                    {
+                        Lang.Use(code);
+                        Eq(true, IslandCanvas.TextWidth(Lang.T("island.clipboard.onlystart"), IslandCanvas.Body, false, 1f) <= PanelLayout.Width, "and it fits: " + code);
+                    }
+                    Lang.Use(lang);
                     page.Dispose();
                 }
             });

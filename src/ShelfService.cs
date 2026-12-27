@@ -76,12 +76,15 @@ namespace BetterNotifications
         /// <param name="result">on the UI thread; false: it is not there any more, and the entry says so</param>
         public void Open(ShelfItem item, bool inFolder, Action<bool> result)
         {
+            if (item.Opening) return;       // one at a time: more clicks would mean more threads, and the file opened again and again
+            item.Opening = true;
             work(() =>
             {
                 bool there = Directory.Exists(item.Path) || File.Exists(item.Path);
                 if (there) open(item.Path, inFolder);
                 post(() =>
                 {
+                    item.Opening = false;
                     if (!there) { item.Stamp++; Mark(item, true, item.IsFolder); }
                     result(there);
                 });

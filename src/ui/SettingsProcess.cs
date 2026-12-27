@@ -22,7 +22,7 @@ namespace BetterNotifications.Ui
         public bool Paused { get { return paused; } }
         public DiscordStatus Discord { get; private set; }
         public bool DiscordSecret { get; private set; }
-        public event Action StatusChanged, AppsChanged, SoundFailed, DiscordChanged;
+        public event Action StatusChanged, AppsChanged, SettingsReplaced, SoundFailed, DiscordChanged;
 
         // ------------------------------------------------------------------ start
 
@@ -58,9 +58,16 @@ namespace BetterNotifications.Ui
             switch (m)
             {
                 case Note.Settings:
-                    var s = Settings.Parse(text);
-                    if (Settings == null) { Settings = s; Lang.Use(s.Language); }
-                    else if (Merge(Settings, s)) Later(() => AppsChanged);
+                    bool merged;
+                    var now = Receive(Settings, Settings.Parse(text), out merged);
+                    if (now != Settings)
+                    {
+                        bool replaced = Settings != null;
+                        Settings = now;
+                        Lang.Use(now.Language);
+                        if (replaced) { AddKnownApps(); Later(() => SettingsReplaced); }
+                    }
+                    else if (merged) Later(() => AppsChanged);
                     break;
                 case Note.Status:
                     var p = text.Split(' ');
@@ -88,6 +95,15 @@ namespace BetterNotifications.Ui
             System.Windows.Threading.Dispatcher.CurrentDispatcher.BeginInvoke(new Action(() => { var h = e(); if (h != null) h(); }));
         }
 
+        /// <summary>What the window holds after the tray has sent its settings. Real ones replace stand-ins altogether.</summary>
+        public static Settings Receive(Settings mine, Settings seen, out bool merged)
+        {
+            merged = false;
+            if (mine == null || mine.Unread && !seen.Unread) return seen;
+            merged = Merge(mine, seen);
+            return mine;
+        }
+
         /// <summary>Adds apps and sites the tray has just seen for the first time. What is here already stays: it may be newer.</summary>
         public static bool Merge(Settings mine, Settings seen)
         {
@@ -106,7 +122,7 @@ namespace BetterNotifications.Ui
         void Tell(Note m, string text) { Link.Send(tray, m, text); }
 
         public string StatusText() { return TrayApp.StatusText(Settings, paused, pauseEnd, State, pending, DateTime.Now); }
-        public void Apply() { Tell(Note.Change, Settings.Serialize()); }
+        public void Apply() { Tell(Note.Change, Settings.ForWindow()); }
         public void Test() { Tell(Note.Test, ""); }
         public void TestSound(string appId) { Tell(Note.TestSound, appId); }
         public void TogglePause() { paused = !paused; pauseEnd = DateTime.MaxValue; Tell(Note.Pause, paused ? "1" : "0"); }
@@ -115,6 +131,7 @@ namespace BetterNotifications.Ui
 
         public void ResetSettings()
         {
+            if (Settings.Unread) return;
             Settings = new Settings();
             Lang.Use(Settings.Language);
             AddKnownApps();

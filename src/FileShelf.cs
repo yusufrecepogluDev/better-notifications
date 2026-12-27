@@ -12,6 +12,7 @@ namespace BetterNotifications
         public bool Missing { get; internal set; }
         public bool IsFolder { get; internal set; }      // known once it was looked at
         internal int Stamp;                              // counts up when a newer answer than a running look's is in
+        internal bool Opening;                           // a click is being answered; a silent disk takes long
         public string Name { get { return ClipItem.NameOf(Path); } }
         internal ShelfItem(string path) { Path = path; }
     }

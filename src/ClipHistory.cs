@@ -107,6 +107,8 @@ namespace BetterNotifications
         }
 
         public IList<ClipItem> Items { get { return items.AsReadOnly(); } }
+        /// <summary>One of the texts is longer than a search looks.</summary>
+        public bool HasLongText { get { return items.Any(i => i.Kind == ClipKind.Text && i.Data.Text.Length > SearchLength); } }
         public long Bytes { get { return items.Sum(i => i.Bytes); } }
 
         bool Fits(ClipData d)

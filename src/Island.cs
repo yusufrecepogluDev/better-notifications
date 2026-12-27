@@ -184,6 +184,7 @@ namespace BetterNotifications
         Point pressedAt;                    // where the button went down on the island
         bool pulling;                       // one of our rows is being dragged out as a file
         int closedByPage;                   // when a page last closed the island, or 0
+        internal int ClosedByPage_ { set { closedByPage = value; } }
         bool spent;                         // the press under way is the second click of a double click that closed it
         /// <summary>Starts the Windows drag of files; returns when it is over. A copy only: the target may not move them. Tests give their own.</summary>
         internal Action<string[]> StartDrag;
@@ -1691,8 +1692,10 @@ namespace BetterNotifications
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
             // A row's click closes the island; the second click of a double click must not bring it back
-            spent = !expanded && closedByPage != 0 && unchecked(Environment.TickCount - closedByPage) < IslandPanel.SettleTime.TotalMilliseconds;
+            // Unsigned, and forgotten once old: the tick counter goes round
+            spent = !expanded && closedByPage != 0 && unchecked((uint)(Environment.TickCount - closedByPage)) < IslandPanel.SettleTime.TotalMilliseconds;
             if (spent) return;
+            closedByPage = 0;
             hoverTimer.Stop();
             // Right after the mouse alone opened it, a click was meant to open it: it must not press what has just appeared there. It can still become a move.
             bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;

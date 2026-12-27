@@ -288,7 +288,7 @@ namespace BetterNotifications
             if (host.Length > 0 && !r.Sites.ContainsKey(host)) { r.Sites[host] = AppCatalog.IsChatSite(host); changed = true; }
             if (!changed) return;
             Apply();
-            Tell(Note.Settings, Settings.Serialize());
+            Tell(Note.Settings, Settings.ForWindow());
         }
 
         public void OpenSettings(string page = null)
@@ -315,17 +315,22 @@ namespace BetterNotifications
                 case Note.Hello:
                     uiLink = (IntPtr)long.Parse(text);
                     Reread();
-                    Tell(Note.Settings, Settings.Serialize());
+                    Tell(Note.Settings, Settings.ForWindow());
                     TellStatus();
                     TellDiscord();
                     break;
                 case Note.Change:
-                    bool stand = Settings.Unread;
-                    Settings = Settings.Take(Settings, text);
+                    var taken = Settings.Take(Settings, text);
+                    if (taken == null)      // made to stand-ins: the window gets what holds instead
+                    {
+                        Reread();
+                        Tell(Note.Settings, Settings.ForWindow());
+                        break;
+                    }
+                    Settings = taken;
                     Lang.Use(Settings.Language);
                     Apply();
                     Status();
-                    if (stand && !Settings.Unread) Tell(Note.Settings, Settings.Serialize());
                     break;
                 case Note.Test: OnUi(Test); break;
                 case Note.TestSound: OnUi(() => Chime.Play(Settings, Settings.SoundFor(text), false)); break;
@@ -354,13 +359,13 @@ namespace BetterNotifications
         void Reread()
         {
             if (!Settings.Unread) return;
-            var read = Settings.Load();
-            if (read.Unread) return;
+            var read = Settings.Reread(Settings);
+            if (read == null) return;
             Settings = read;
             Lang.Use(read.Language);
             Apply();
             Status();
-            Tell(Note.Settings, read.Serialize());
+            Tell(Note.Settings, read.ForWindow());
         }
 
         void TellDiscord() { Tell(Note.DiscordState, (int)island.Discord.State.Status + " " + (island.Discord.HasSecret ? "1" : "0")); }

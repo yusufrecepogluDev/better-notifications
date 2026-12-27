@@ -53,6 +53,7 @@ namespace BetterNotifications
                 watching = false;
                 if (Watcher != null) Watcher.Dispose();
                 Watcher = null;
+                if (History != null) sure = true;       // it was on: this is the person switching it off
                 Unstore(sure);
                 if (History != null) TextRun.Forget();
                 History = null;
@@ -110,7 +111,7 @@ namespace BetterNotifications
         /// <summary>For the settings window: something is stored that the settings say is not to be.</summary>
         public static bool StillStored(Settings s, string folder)
         {
-            if (s.Unread || s.PageOn(IslandPanels.Find("clipboard")) && s.ClipboardKeep) return false;
+            if (s.Unread || s.KeepStored || s.PageOn(IslandPanels.Find("clipboard")) && s.ClipboardKeep) return false;
             try { return !ClipStore.Gone(folder); }
             catch (Exception) { return false; }
         }

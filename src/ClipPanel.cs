@@ -193,7 +193,7 @@ namespace BetterNotifications
             // "Empty" only when that is known: not while the stored list is being read, nor while nothing is watched
             if (list.Count == 0)
             {
-                if (made != null || service == null || !service.Loading && !service.Blind && !service.Broken) l.Text(EmptyId, 0, 0, Top, w, height - Top).Tag = field.Text.Length > 0 ? "island.clipboard.nomatch" : "island.clipboard.empty";
+                if (made != null || service == null || !service.Loading && !service.Blind && !service.Broken) l.Text(EmptyId, 0, 0, Top, w, height - Top).Tag = field.Text.Length == 0 ? "island.clipboard.empty" : h.HasLongText ? "island.clipboard.onlystart" : "island.clipboard.nomatch";
             }
             else if (slots.Length == 0) l.Text(AboveId, 0, 0, Top, w, High).Tag = list.Count;       // they came while the empty list was under the mouse
             return height;

@@ -27,6 +27,7 @@ namespace BetterNotifications.Ui
         void ResetSettings();
         event Action StatusChanged;
         event Action AppsChanged;
+        event Action SettingsReplaced;      // all of Settings is another object now
         event Action SoundFailed;      // the user's sound file could not be played
         DiscordStatus Discord { get; }
         bool DiscordSecret { get; }
@@ -80,10 +81,11 @@ namespace BetterNotifications.Ui
             PreviewKeyDown += OnKey;
             app.StatusChanged += UpdateStatus;
             app.AppsChanged += OnAppsChanged;
+            app.SettingsReplaced += Rebuild;
             app.SoundFailed += OnFileFailed;
             app.DiscordChanged += OnDiscordChanged;
             Closing += delegate { Commit(); };
-            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; };
+            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SettingsReplaced -= Rebuild; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; };
             Build();
         }
 
@@ -187,6 +189,8 @@ namespace BetterNotifications.Ui
         }
 
         TextBlock fileHelp;
+        internal bool Editable { get { return column.IsEnabled; } }
+        internal bool Says(string text) { return column.Children.OfType<TextBlock>().Any(t => t.Text == text); }
         void OnFileFailed() { Dispatcher.BeginInvoke(new Action(() => { if (fileHelp != null) fileHelp.Text = Lang.T("alert.file.failed"); })); }
 
         StackPanel CaptionButtons()
@@ -294,6 +298,14 @@ namespace BetterNotifications.Ui
                 case "island": IslandSettingsPage(); break;
                 case "general": GeneralPage(); break;
                 default: AboutPage(); break;
+            }
+            // Stand-ins for a file that could not be read: shown, not to be changed
+            column.IsEnabled = !S.Unread;
+            if (S.Unread)
+            {
+                var locked = Soft(Lang.T("settings.locked"), 13.5);
+                locked.Margin = new Thickness(0, 0, 0, 12);
+                column.Children.Insert(0, locked);
             }
             Fit();
             scroll.ScrollToVerticalOffset(offset);
@@ -463,6 +475,7 @@ namespace BetterNotifications.Ui
 
         void Changed()
         {
+            if (S.Unread) return;
             app.Apply();
             foreach (var p in previews) p.Update(S, sample);
         }

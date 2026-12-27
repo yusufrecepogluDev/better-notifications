@@ -82,6 +82,8 @@ namespace BetterNotifications
 
         /// <summary>The file is there and could not be read: these are stand-ins, and nothing may be written or erased because of them.</summary>
         public bool Unread;
+        /// <summary>The file was found damaged: stored data is not erased for the defaults that took its place, until the page is switched off by hand.</summary>
+        public bool KeepStored;
 
         public static string Dir
         {
@@ -149,39 +151,66 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ load / save
 
-        /// <summary>
-        /// What holds after a change from the settings window. While ours are stand-ins the file is tried again first, and wins:
-        /// the change was made to stand-ins.
-        /// </summary>
-        public static Settings Take(Settings current, string fromWindow, string path = null)
+        const string StandIns = "# stand-ins\n";      // first line of a message about settings that were not read; never in the file
+
+        /// <summary>What the tray and the settings window send each other.</summary>
+        public string ForWindow() { return (Unread ? StandIns : "") + Serialize(); }
+
+        /// <summary>What holds after a change from the settings window, or null if it is refused: nothing is changed by or on stand-ins.</summary>
+        public static Settings Take(Settings current, string fromWindow)
         {
-            if (current.Unread)
-            {
-                var read = Load(path);
-                if (!read.Unread) return read;
-            }
+            if (current.Unread || fromWindow.StartsWith(StandIns, StringComparison.Ordinal)) return null;
             var s = Parse(fromWindow);
-            s.Unread = current.Unread;
+            var page = IslandPanels.Find("clipboard");
+            s.KeepStored = current.KeepStored && !(current.PageOn(page) && !s.PageOn(page));
             return s;
         }
 
-        public static Settings Load(string path = null)
+        /// <returns>the settings from the file, if ours are stand-ins and it can be read now; else null</returns>
+        public static Settings Reread(Settings current, string path = null)
         {
+            if (!current.Unread) return null;
+            var read = Load(path, true);
+            return read.Unread ? null : read;
+        }
+
+        public static Settings Load(string path = null, bool quiet = false)
+        {
+            string file = path ?? FilePath;
             try
             {
-                if (File.Exists(path ?? FilePath)) return Parse(File.ReadAllText(path ?? FilePath, Encoding.UTF8));
+                if (File.Exists(file))
+                {
+                    int known;
+                    var s = Parse(File.ReadAllText(file, Encoding.UTF8), out known);
+                    return known > 0 ? s : Damaged(file);      // zeros after a power cut, empty, rubbish
+                }
                 return MigrateOld() ?? new Settings();
             }
             catch (Exception ex)
             {
-                Log.Write("Settings could not be read: " + ex.GetType().Name);
-                return new Settings { Unread = ex is IOException || ex is UnauthorizedAccessException };
+                bool held = ex is IOException || ex is UnauthorizedAccessException;
+                if (!held || !quiet) Log.Write("Settings could not be read: " + ex.GetType().Name);
+                return held ? new Settings { Unread = true } : Damaged(file);
             }
         }
 
-        public static Settings Parse(string text)
+        /// <summary>Defaults, saved like any others, with a copy of what was there.</summary>
+        static Settings Damaged(string file)
         {
-            var s = new Settings();
+            Log.Write("The settings file is damaged; the defaults apply.");
+            try { if (!File.Exists(file + ".bad")) File.Copy(file, file + ".bad"); }
+            catch (Exception ex) { Log.Write("No copy of it could be kept: " + ex.GetType().Name); }
+            return new Settings { KeepStored = true };
+        }
+
+        public static Settings Parse(string text) { int known; return Parse(text, out known); }
+
+        /// <param name="known">how many settings of ours it held</param>
+        static Settings Parse(string text, out int known)
+        {
+            known = 0;
+            var s = new Settings { Unread = text.StartsWith(StandIns, StringComparison.Ordinal) };
             AppRule app = null;
             bool clock = false, notch = false;
             foreach (var raw in text.Split('\n'))
@@ -204,7 +233,7 @@ namespace BetterNotifications
                 if (eq <= 0) continue;
                 string k = line.Substring(0, eq).Trim(), v = line.Substring(eq + 1).Trim();
                 if (app != null) { SetApp(app, k, v); continue; }
-                s.Set(k, v);
+                if (s.Set(k, v)) known++;
                 if (k.Equals("IslandClock", StringComparison.OrdinalIgnoreCase)) clock = true;
                 if (k.Equals("Island", StringComparison.OrdinalIgnoreCase)) notch = v.Equals("Notch", StringComparison.OrdinalIgnoreCase);
             }
@@ -212,9 +241,9 @@ namespace BetterNotifications
             return s;
         }
 
-        void Set(string k, string v)
+        bool Set(string k, string v)
         {
-            if (k.StartsWith("IslandPage.", StringComparison.OrdinalIgnoreCase)) { SetPage(k.Substring(11).ToLowerInvariant(), Bool(v, false)); return; }      // also pages this version does not know: they are kept
+            if (k.StartsWith("IslandPage.", StringComparison.OrdinalIgnoreCase)) { SetPage(k.Substring(11).ToLowerInvariant(), Bool(v, false)); return true; }      // also pages this version does not know: they are kept
             switch (k.ToLowerInvariant())
             {
                 case "language": Language = v.Length > 0 ? v : "auto"; break;
@@ -252,7 +281,10 @@ namespace BetterNotifications
                 case "islandbattery": IslandBattery = Bool(v, IslandBattery); break;
                 case "islandbrightness": IslandBrightness = Bool(v, IslandBrightness); break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
+                case "keepstored": KeepStored = Bool(v, KeepStored); break;
+                default: return false;
             }
+            return true;
         }
 
         static void SetApp(AppRule a, string k, string v)
@@ -290,6 +322,7 @@ namespace BetterNotifications
             sb.AppendLine("ClickOpens=" + B(ClickOpens));
             sb.AppendLine("HideFromCapture=" + B(HideFromCapture));
             sb.AppendLine("HideCallWindow=" + B(HideCallWindow));
+            if (KeepStored) sb.AppendLine("KeepStored=1");
             sb.AppendLine("Sound=" + Sound);
             sb.AppendLine("Volume=" + Volume);
             sb.AppendLine("SoundFile=" + SoundFile);
