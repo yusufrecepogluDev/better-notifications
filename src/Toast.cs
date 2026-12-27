@@ -204,7 +204,7 @@ namespace BetterNotifications
         }
 
         /// <summary>Partial match that ignores case and accents. Turkish i/I rules and the common ones both count.</summary>
-        static bool Has(string source, string value)
+        internal static bool Has(string source, string value)
         {
             if (string.IsNullOrEmpty(source) || string.IsNullOrEmpty(value)) return false;
             const CompareOptions o = CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace;
