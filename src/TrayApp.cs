@@ -41,6 +41,7 @@ namespace BetterNotifications
             Settings = Settings.Load();
             Lang.Use(Settings.Language);
             Settings.MigrateAutostart();
+            Net.Switch(Settings.Internet);      // before anything could go online
             overlay = new OverlayForm(Settings.Clone());
             GC.KeepAlive(overlay.Handle);       // create the window now; it stays hidden
             island = new IslandForm(Settings.Clone(), OnUi);
@@ -262,7 +263,10 @@ namespace BetterNotifications
             calls.HideRing = c.HideCallWindow;
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
             ApplyReminders();
+            bool back = c.Internet && !Net.Enabled;
+            Net.Switch(c.Internet);
             island.Update(c);
+            if (back) island.Discord.Reconnect();       // a sign-in that waited for it
             popups.Update(c);
             UpdateBadge();
             watcher.Update(c);

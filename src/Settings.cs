@@ -77,6 +77,7 @@ namespace BetterNotifications
         // The island's short messages, see StatusFlash. Lock keys are off: for them Windows sends the app every key press
         public bool IslandSound = true, IslandMic = true, IslandLocks = false, IslandBattery = true, IslandBrightness = true;
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
+        public bool Internet = true;           // off: nothing goes online, see Net
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
         public static string Dir
@@ -226,6 +227,7 @@ namespace BetterNotifications
                 case "islandlocks": IslandLocks = Bool(v, IslandLocks); break;
                 case "islandbattery": IslandBattery = Bool(v, IslandBattery); break;
                 case "islandbrightness": IslandBrightness = Bool(v, IslandBrightness); break;
+                case "internet": Internet = Bool(v, Internet); break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
             }
         }
@@ -286,6 +288,7 @@ namespace BetterNotifications
             sb.AppendLine("IslandBattery=" + B(IslandBattery));
             sb.AppendLine("IslandBrightness=" + B(IslandBrightness));
             sb.AppendLine("DiscordId=" + DiscordId);
+            sb.AppendLine("Internet=" + B(Internet));
             foreach (var a in Apps.Values)
             {
                 sb.AppendLine();

@@ -97,7 +97,16 @@ Uygulamanın içinde hazır bir Discord istemci kimliği ya da sırrı yoktur. 4
 
 ## Gizlilik
 
-Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, sunucu ve takip yok. Uygulama yalnızca iki durumda internete çıkar. Yazan kişinin WhatsApp profil fotoğrafını WhatsApp'ın kendi sunucusundan indirir. Discord'u kurarsan da, *Bağlan*'a bastığında giriş için ve sonra ara sıra bu girişi yenilemek için discord.com ile konuşur. Bilgisayarından başka hiçbir şey çıkmaz: medya denetimleri yalnızca Windows ile, Discord denetimleri yalnızca bilgisayarındaki Discord uygulamasıyla konuşur. Caps Lock ve Num Lock bildirimleri varsayılan olarak kapalıdır; açıkken Windows uygulamaya basılan her tuşu gönderir, uygulama bunlardan yalnızca Caps Lock, Num Lock ve Shift tuşlarına bakar, hiçbir şey saklanmaz ve gönderilmez.
+Bildirimlerin bilgisayarında okunur ve orada kalır. Hesap, bize ait bir sunucu ve takip yok. Uygulamanın internete kurduğu bağlantıların tamamı aşağıdadır, hepsi HTTPS üzerinden:
+
+| Nereye bağlanır | Ne için | Ne gönderilir | Ne zaman | Nasıl kapatılır |
+|---|---|---|---|---|
+| WhatsApp'ın fotoğraf sunucusu (bildirimden alınan bir `*.whatsapp.net` adresi) | Yazan kişinin profil fotoğrafı | WhatsApp'ın bildirime koyduğu o adres için bir istek | Kartta bir WhatsApp bildirimi gösterilecekken ve uygulamada güncel fotoğraf yoksa | *Ayarlar > Kart*: yalnızca uygulama adını göster; ya da *İnterneti kullan* |
+| `discord.com/api/oauth2/token` | Discord'a giriş ve girişi yenilemek, yalnızca Discord'u kurduysan | Uygulama kimliğin, giriş kodu ya da yenileme anahtarı, ona ait doğrulama kodu, yönlendirme adresi olarak `http://127.0.0.1`, girdiysen istemci sırrı ve uygulamanın adı (`BetterNotifications`) | *Bağlan*'a bastığında ve uygulama Discord'a bağlanırken girişin süresi dolmuşsa, dolmak üzereyse ya da artık kabul edilmiyorsa | *Bağlantıyı kes* ya da *İnterneti kullan* |
+
+Her bağlantıda olduğu gibi sunucu internet adresini de görür. Çerez gönderilmez. *Ayarlar > Genel > İnterneti kullan* varsayılan olarak açıktır; kapattığında uygulama hiçbir yere bağlanmaz, yoldaki istekler iptal edilir. O zaman yeni WhatsApp fotoğrafları yerine baş harfleri görürsün, Discord'a giriş yapılamaz ve giriş yenilenemez (Discord düğmeleri mevcut girişin süresi dolana kadar, yaklaşık bir hafta, çalışır). Projenin sayfası gibi tıkladığın bağlantılar tarayıcında açılır ve bundan etkilenmez.
+
+Bilgisayarından başka hiçbir şey çıkmaz: medya denetimleri yalnızca Windows ile, Discord denetimleri yalnızca bilgisayarındaki Discord uygulamasıyla konuşur. Caps Lock ve Num Lock bildirimleri varsayılan olarak kapalıdır; açıkken Windows uygulamaya basılan her tuşu gönderir, uygulama bunlardan yalnızca Caps Lock, Num Lock ve Shift tuşlarına bakar, hiçbir şey saklanmaz ve gönderilmez.
 
 ## Geliştiriciler için
 

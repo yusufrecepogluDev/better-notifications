@@ -97,7 +97,16 @@ No Discord client ID or secret is built into the app. After step 4 it connects b
 
 ## Privacy
 
-Your notifications are read on your computer and stay there. There is no account, no server and no tracking. The app goes online in two cases only. It downloads the sender's WhatsApp profile picture, from WhatsApp's own server. And if you set up Discord, it talks to discord.com to sign in when you press *Connect*, and again now and then to renew that sign-in. Nothing else leaves your computer: the media controls only talk to Windows, and the Discord controls only talk to the Discord app on your computer. The messages for Caps Lock and Num Lock are off by default; while they are on, Windows sends the app every key press, of which it looks only at Caps Lock, Num Lock and Shift, and nothing is stored or sent.
+Your notifications are read on your computer and stay there. There is no account, no server of our own and no tracking. These are all the connections the app itself makes to the internet, always over HTTPS:
+
+| Connects to | What for | What is sent | When | How to switch it off |
+|---|---|---|---|---|
+| WhatsApp's picture server (a `*.whatsapp.net` address taken from the notification) | The sender's profile picture | A request for that address, which WhatsApp put into the notification | A card is about to show a WhatsApp notification and the app has no current picture | *Settings > Card*: show only the app's name; or *Use the internet* |
+| `discord.com/api/oauth2/token` | Signing in to Discord and renewing the sign-in, only if you set Discord up | Your application's ID, the sign-in code or renewal token, the matching check code, `http://127.0.0.1` as the redirect, the client secret if you entered one, and the app's name (`BetterNotifications`) | When you press *Connect*, and when the app connects to Discord and the sign-in has run out, is about to, or is no longer accepted | *Disconnect*, or *Use the internet* |
+
+As with any connection, the server also sees your internet address. No cookies are sent. *Settings > General > Use the internet* is on by default; switched off, the app connects to nothing, and what is on the way is cancelled. You then see initials instead of new WhatsApp pictures and Discord cannot be signed in to or renewed (its controls keep working until the current sign-in runs out, about a week). Links you click, such as this project's page, open in your browser and are not affected.
+
+Nothing else leaves your computer: the media controls only talk to Windows, and the Discord controls only talk to the Discord app on your computer. The messages for Caps Lock and Num Lock are off by default; while they are on, Windows sends the app every key press, of which it looks only at Caps Lock, Num Lock and Shift, and nothing is stored or sent.
 
 ## For developers
 

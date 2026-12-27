@@ -311,39 +311,18 @@ namespace BetterNotifications
             return true;
         }
 
-        /// <summary>The only place the app talks to the internet for Discord, and only to discord.com.</summary>
+        /// <summary>The only request for Discord, and only to discord.com.</summary>
         public static async Task<string> Post(string body, CancellationToken ct)
         {
-            HttpWebRequest rq = null;
             try
             {
-                ServicePointManager.SecurityProtocol |= (SecurityProtocolType)3072;     // TLS 1.2
-                rq = (HttpWebRequest)WebRequest.Create(TokenUrl);
-                if (rq.RequestUri.Host != "discord.com" || rq.RequestUri.Scheme != "https") return null;
-                rq.Method = "POST";
-                rq.ContentType = "application/x-www-form-urlencoded";
-                rq.UserAgent = "BetterNotifications";
-                // The timeout of a request only covers the synchronous calls, so the whole exchange is cut off from outside
-                var work = Exchange(rq, body);
-                using (ct.Register(rq.Abort))
-                {
-                    var done = await Task.WhenAny(work, Task.Delay(15000)).ConfigureAwait(false);
-                    if (done != work) { rq.Abort(); Log.Write("Discord sign-in step timed out."); return null; }
-                    return work.Result;
-                }
+                var u = new Uri(TokenUrl);
+                if (u.Host != "discord.com" || u.Scheme != "https") return null;
+                var answer = await Net.Send(new NetRequest { Url = TokenUrl, Body = body, Agent = "BetterNotifications", TotalMs = 15000, Redirect = true }, ct).ConfigureAwait(false);
+                using (var r = new StreamReader(new MemoryStream(answer.Body), Encoding.UTF8)) return r.ReadToEnd();
             }
-            catch (Exception ex) { Log.Write("Discord sign-in step failed: " + ex.GetType().Name); return null; }
-        }
-
-        static async Task<string> Exchange(HttpWebRequest rq, string body)
-        {
-            try
-            {
-                var bytes = Encoding.ASCII.GetBytes(body);
-                using (var s = await rq.GetRequestStreamAsync().ConfigureAwait(false)) await s.WriteAsync(bytes, 0, bytes.Length).ConfigureAwait(false);
-                using (var rs = (HttpWebResponse)await rq.GetResponseAsync().ConfigureAwait(false))
-                using (var r = new StreamReader(rs.GetResponseStream(), Encoding.UTF8)) return await r.ReadToEndAsync().ConfigureAwait(false);
-            }
+            catch (OperationCanceledException) { return null; }      // switched off, or this connection is not wanted any more
+            catch (TimeoutException) { Log.Write("Discord sign-in step timed out."); return null; }
             catch (WebException ex)
             {
                 var r = ex.Response as HttpWebResponse;
@@ -566,9 +545,19 @@ namespace BetterNotifications
         /// <summary>The user pressed Connect: the next connection asks Discord for permission.</summary>
         public void SignIn()
         {
-            if (state.Status == DiscordStatus.Off || state.Status == DiscordStatus.NoSetup) return;
+            if (state.Status == DiscordStatus.Off || state.Status == DiscordStatus.NoSetup || !Net.Enabled) return;
             signInAsked = true;
             var w = wake; wake = new TaskCompletionSource<bool>(); w.TrySetResult(true);
+        }
+
+        /// <summary>The internet is back: a connection that was left waiting for a new sign-in tries what is stored again.</summary>
+        public void Reconnect()
+        {
+            if (state.Status != DiscordStatus.SignIn) return;
+            string id = clientId;
+            Stop();
+            clientId = "";
+            Configure(true, id);
         }
 
         public void SignOut()
@@ -699,8 +688,10 @@ namespace BetterNotifications
 
         async Task<bool> Renew(DiscordVault v, int gen, CancellationToken ct)
         {
+            if (!Net.Enabled) return false;       // the old token stays, and is used for as long as Discord takes it
             string text = await DiscordAuth.Post(DiscordAuth.RefreshBody(clientId, v.Refresh, v.SecretOf(clientId)), ct).ConfigureAwait(false);
             if (gen != generation) return false;
+            if (text == null && !Net.Enabled) return false;
             if (text == null || !DiscordAuth.ReadTokens(text, v, DateTime.UtcNow)) { v.Access = ""; return false; }
             Keep(v, gen);
             return true;

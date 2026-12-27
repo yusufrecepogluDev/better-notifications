@@ -1,0 +1,133 @@
+using System;
+using System.IO;
+using System.Net;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace BetterNotifications
+{
+    sealed class NetRequest
+    {
+        public string Url;
+        public string Body;                 // null: a GET; else a form that is posted
+        public string Agent;                // the User-Agent; null: none
+        public int StepMs;                  // connecting, the answer's start and each read; 0: the system's usual
+        public int TotalMs;                 // the whole exchange; 0: no limit of its own
+        public int MaxBytes = 1 << 20;      // a longer answer is refused
+        public bool Redirect;               // whether the server may send us on
+    }
+
+    sealed class NetAnswer
+    {
+        public int Status;
+        public byte[] Body;
+    }
+
+    /// <summary>
+    /// The only way out of this computer. Nothing else in the app makes a web request (a test checks that), so the switch
+    /// "Use the internet" holds for all of it: it is asked when a request is made and again when it is about to be sent,
+    /// and switching it off cancels what is on the way. Addresses and answers never go to the log here.
+    /// </summary>
+    static class Net
+    {
+        static readonly object gate = new object();
+        static bool on = true;
+        static CancellationTokenSource all = new CancellationTokenSource();      // cancelled when the switch goes off
+
+        /// <summary>Does the exchange. Tests put their own in its place, so that they never go online.</summary>
+        internal static Func<NetRequest, CancellationToken, Task<NetAnswer>> Transport = Wire;
+
+        static Net()
+        {
+            // The compiler that ships with Windows would otherwise start at SSL 3 and TLS 1.0
+            ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;     // TLS 1.2
+        }
+
+        public static bool Enabled { get { lock (gate) return on; } }
+
+        public static void Switch(bool use)
+        {
+            CancellationTokenSource old = null;
+            lock (gate)
+            {
+                if (on == use) return;
+                on = use;
+                if (!use) { old = all; all = new CancellationTokenSource(); }
+            }
+            if (old != null) old.Cancel();
+        }
+
+        /// <summary>
+        /// Throws OperationCanceledException when the internet is switched off, before or during the request, or ct says stop;
+        /// TimeoutException after TotalMs; and what the web throws (WebException, for one with an error status).
+        /// </summary>
+        public static async Task<NetAnswer> Send(NetRequest rq, CancellationToken ct)
+        {
+            Uri u;
+            if (!Uri.TryCreate(rq.Url, UriKind.Absolute, out u) || u.Scheme != "https") throw new ArgumentException("only https");
+            CancellationToken off;
+            lock (gate)
+            {
+                if (!on) throw new OperationCanceledException();
+                off = all.Token;
+            }
+            using (var cts = CancellationTokenSource.CreateLinkedTokenSource(ct, off))
+            {
+                cts.Token.ThrowIfCancellationRequested();
+                var work = Transport(rq, cts.Token);
+                var stop = Task.Delay(rq.TotalMs > 0 ? rq.TotalMs : Timeout.Infinite, cts.Token);
+                var done = await Task.WhenAny(work, stop).ConfigureAwait(false);
+                bool cancelled = cts.IsCancellationRequested;
+                cts.Cancel();                   // ends the wait, and whatever of the request is still going on
+                if (cancelled) throw new OperationCanceledException();
+                if (done != work) throw new TimeoutException();
+                var answer = await work.ConfigureAwait(false);
+                if (answer != null && answer.Body != null && answer.Body.Length > rq.MaxBytes) throw new InvalidDataException("answer too large");
+                return answer;
+            }
+        }
+
+        static Task<NetAnswer> Wire(NetRequest r, CancellationToken ct) { return Task.Run(() => Exchange(r, ct)); }
+
+        static NetAnswer Exchange(NetRequest r, CancellationToken ct)
+        {
+            var rq = (HttpWebRequest)WebRequest.Create(r.Url);
+            if (r.StepMs > 0) rq.Timeout = rq.ReadWriteTimeout = r.StepMs;
+            rq.AllowAutoRedirect = r.Redirect;
+            if (r.Agent != null) rq.UserAgent = r.Agent;
+            using (ct.Register(rq.Abort))
+            {
+                if (ct.IsCancellationRequested || !Enabled) throw new OperationCanceledException();       // asked again at the moment of sending
+                if (r.Body != null)
+                {
+                    var bytes = Encoding.ASCII.GetBytes(r.Body);
+                    rq.Method = "POST";
+                    rq.ContentType = "application/x-www-form-urlencoded";
+                    using (var s = rq.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                }
+                using (var rs = (HttpWebResponse)rq.GetResponse())
+                {
+                    var answer = new NetAnswer { Status = (int)rs.StatusCode };
+                    using (var s = rs.GetResponseStream()) answer.Body = ReadAll(s, r.MaxBytes);
+                    return answer;
+                }
+            }
+        }
+
+        static byte[] ReadAll(Stream s, int most)
+        {
+            using (var ms = new MemoryStream())
+            {
+                var buf = new byte[16384];
+                int n;
+                while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                {
+                    ms.Write(buf, 0, n);
+                    if (ms.Length > most) throw new InvalidDataException("answer too large");
+                }
+                return ms.ToArray();
+            }
+        }
+    }
+}

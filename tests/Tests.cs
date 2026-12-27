@@ -37,6 +37,7 @@ namespace BetterNotifications
             // The tests of the ring window use one file in the settings folder, so they stay together.
             string part = args.Length > 1 ? args[1] : "";
             Log.Folder = Path.Combine(Path.GetTempPath(), "bn-test-log-" + Guid.NewGuid().ToString("N"));      // never the real log
+            Net.Transport = (r, ct) => { throw new InvalidOperationException("no test may go online"); };
             try { return Run(args, part); }
             finally { try { Directory.Delete(Log.Folder, true); } catch (Exception) { } }
         }
@@ -52,6 +53,7 @@ namespace BetterNotifications
             if (part == "" || part == "status") Status();
             if (part == "" || part == "popups") Popups();
             if (part == "" || part == "recent") RecentTests();
+            if (part == "" || part == "net") NetTests(args.Length > 0 ? args[0] : "src\\lang");
             int link;
             if (part == "") IslandLink(-1);
             else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);
