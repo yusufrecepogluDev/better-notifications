@@ -14,6 +14,10 @@ namespace BetterNotifications
             StatusKeysAndBrightness();
             StatusPower();
             StatusNotification();
+            StatusHeld();
+            StatusLocks();
+            StatusCallbacks();
+            StatusOwnChanges();
             StatusStartStop();
         }
 
@@ -130,6 +134,167 @@ namespace BetterNotifications
             Eq("BatteryLow 10 off", at(false, 10), "but warned at 10");
         }
 
+        static void StatusHeld()
+        {
+            var d = new StatusDecider();
+            d.Output("a", "A", 0.5f, false, false, 0);
+            d.Output("b", "B", 0.5f, false, false, 1000);
+            Said(d, 1000);
+            d.Output("c", "C", 0.5f, false, false, 1010);
+            d.Output("", "", 0, false, false, 1020);
+            Eq("", Said(d, 2000), "a device that left before it was named is not named");
+            d.Output("b", "B", 0.5f, false, false, 3000);
+            Said(d, 3000);
+            d.Output("c", "C", 0.5f, false, false, 3010);
+            d.Output("b", "B", 0.5f, false, false, 3020);
+            Eq("", Said(d, 4000), "there and back within the moment");
+            d.Output("c", "C", 0.5f, false, false, 5000);
+            d.Output("d", "D", 0.5f, false, false, 5010);
+            d.Output("d", "", 0.3f, false, false, 5020);
+            Eq("Output 50 on C, Volume 30 on", Said(d, 5020), "volume of a device not yet named");
+            Eq("Output 30 on D", Said(d, 6000), "it is named with its latest volume");
+
+            d = new StatusDecider();
+            d.Microphone("m", false, false, 0);
+            d.Microphone("m", true, false, 1000);
+            Said(d, 1000);
+            d.Microphone("m", false, false, 1010);
+            d.Microphone("n", true, false, 1020);
+            Eq("", Said(d, 2000), "the old microphone's news is dropped with it");
+        }
+
+        static void StatusLocks()
+        {
+            var k = new LockTracker(false, false, true);
+            Func<string> now = () => (k.Caps ? "C" : "-") + (k.Num ? "N" : "-");
+            Eq("-N", now(), "starts from what it is told");
+            k.Key(0x14, false, false); k.Key(0x14, false, false); k.Key(0x14, false, false);
+            Eq("CN", now(), "a held key repeats but counts once");
+            k.Key(0x14, true, false); k.Key(0x10, false, false);
+            Eq("CN", now(), "Shift leaves Caps Lock alone");
+            k.Key(0x14, false, false); k.Key(0x14, true, false); k.Key(0x90, false, false); k.Key(0x90, true, false);
+            Eq("--", now(), "both switch off");
+            k.Set(true, true);
+            Eq("CN", now(), "a trusted reading wins");
+
+            k = new LockTracker(true, false, false);
+            k.Key(0x14, false, false); k.Key(0x14, true, false); k.Key(0x14, false, false); k.Key(0x14, true, false);
+            Eq(true, k.Caps, "with Shift to turn off, Caps Lock only turns on");
+            k.Key(0x10, false, true);
+            Eq(true, k.Caps, "the arrow keys' made-up Shift does nothing");
+            k.Key(0x10, false, false);
+            Eq(false, k.Caps, "Shift turns it off");
+
+            var b = new Backoff();
+            Eq("500 1000 2000 4000 8000 -1 -1", string.Join(" ", Enumerable.Range(0, 7).Select(i => b.Next())), "longer every time, then gives up");
+            b.Reset();
+            Eq(500, b.Next(), "a new notification starts over");
+        }
+
+        sealed class FakeDevice : SoundDevice
+        {
+            public Action<float, bool, bool> Heard;
+            public bool Closed;
+            public override void Dispose() { Closed = true; }
+        }
+
+        sealed class FakeSound : ISound
+        {
+            public Action<int> Changed;
+            public readonly List<FakeDevice> Outputs = new List<FakeDevice>();
+            public bool Broken;
+            public float Level = 0.5f;
+            public int Tries;
+            public void Watch(Action<int> changed) { Changed = changed; }
+            public SoundDevice Open(int flow, Action<float, bool, bool> heard)
+            {
+                if (flow != 0) return null;
+                Tries++;
+                if (Broken) throw new InvalidOperationException();
+                var d = new FakeDevice { Id = "a", Name = "Speakers", Level = Level, Heard = heard };
+                Outputs.Add(d);
+                return d;
+            }
+            public void Dispose() { }
+        }
+
+        /// <summary>The watcher with a made-up sound system, and a queue for what goes to the UI thread.</summary>
+        static void StatusCallbacks()
+        {
+            var fake = new FakeSound();
+            var queue = new Queue<Action>();
+            var said = new List<string>();
+            var waits = new List<KeyValuePair<int, Action>>();
+            var w = new StatusWatch(queue.Enqueue, () => fake);
+            w.After = (ms, what) => { waits.Add(new KeyValuePair<int, Action>(ms, what)); return new System.IO.MemoryStream(); };
+            w.Changed += c => said.Add(c.Kind + " " + (int)Math.Round(c.Level * 100) + (c.Ours ? " ours" : ""));
+            Action run = () => { while (queue.Count > 0) queue.Dequeue()(); };
+            Action rest = () => System.Threading.Thread.Sleep(StatusDecider.Merge + 20);
+
+            w.Start(); run();
+            var first = fake.Outputs[0];
+            first.Heard(0.5f, false, false); run();
+            Eq("", string.Join(", ", said), "starting says nothing, and neither does the same value");
+            first.Heard(0.7f, false, true); fake.Level = 0.7f; run();
+            Eq("Volume 70 ours", string.Join(", ", said), "a callback gets through");
+
+            fake.Changed(0); run();
+            Eq("True 2", first.Closed + " " + fake.Outputs.Count, "the same device is opened again after a change");
+            said.Clear(); rest();
+            first.Heard(0.1f, false, false); run();
+            Eq("", string.Join(", ", said), "the old endpoint is not believed");
+            fake.Changed(-1); run();
+            Eq(3, fake.Outputs.Count, "a device state change opens again too");
+
+            fake.Broken = true; fake.Tries = 0;
+            fake.Changed(0); run();
+            for (int i = 0; i < waits.Count && i < 20; i++) waits[i].Value();
+            Eq("500 1000 2000 4000 8000", string.Join(" ", waits.Select(x => x.Key)), "tried again with growing delays");
+            Eq(6, fake.Tries, "and then no more");
+            waits.Clear(); fake.Broken = false;
+            fake.Changed(0); run();
+            Eq(true, w.HearsOutput, "the next notification tries again");
+
+            said.Clear(); rest();
+            var last = fake.Outputs[fake.Outputs.Count - 1];
+            last.Heard(0.9f, false, false);
+            fake.Changed(0);
+            w.Stop(); int count = fake.Outputs.Count;
+            run();
+            Eq("0 " + count, said.Count + " " + fake.Outputs.Count, "what arrives after Stop does nothing");
+            last.Heard(0.2f, false, false);
+            w.Start(); run();
+            Eq("", string.Join(", ", said), "nor after a new Start");
+            w.Stop();
+        }
+
+        /// <summary>Records what Volume passes to Windows.</summary>
+        sealed class FakeEndpoint : Volume.IAudioEndpointVolume
+        {
+            public readonly List<Guid> Contexts = new List<Guid>();
+            public void SetMasterVolumeLevelScalar(float level, ref Guid context) { Contexts.Add(context); }
+            public void SetMute(bool mute, ref Guid context) { Contexts.Add(context); }
+            public void RegisterControlChangeNotify(IntPtr notify) { }
+            public void UnregisterControlChangeNotify(IntPtr notify) { }
+            public void GetChannelCount(out int count) { count = 0; }
+            public void SetMasterVolumeLevel(float db, ref Guid context) { }
+            public void GetMasterVolumeLevel(out float db) { db = 0; }
+            public void GetMasterVolumeLevelScalar(out float level) { level = 0; }
+            public void SetChannelVolumeLevel(uint channel, float db, ref Guid context) { }
+            public void SetChannelVolumeLevelScalar(uint channel, float level, ref Guid context) { }
+            public void GetChannelVolumeLevel(uint channel, out float db) { db = 0; }
+            public void GetChannelVolumeLevelScalar(uint channel, out float level) { level = 0; }
+            public void GetMute(out bool mute) { mute = false; }
+        }
+
+        static void StatusOwnChanges()
+        {
+            var e = new FakeEndpoint();
+            Volume.SetOwn(e, 0.5f);
+            Volume.SetOwn(e, true);
+            Eq("True True", string.Join(" ", e.Contexts.Select(c => c == StatusWatch.OwnContext)), "our volume and mute changes carry our context");
+        }
+
         /// <summary>The bytes Windows hands to the volume callback.</summary>
         static void StatusNotification()
         {
@@ -152,8 +317,6 @@ namespace BetterNotifications
         {
             var waiting = new List<Action>();
             var w = new StatusWatch(a => { lock (waiting) waiting.Add(a); });
-            int said = 0;
-            w.Changed += c => said++;
             w.Keys = true;
             if (new CoreAudioOutput().DefaultId().Length == 0) Console.WriteLine("No sound device: sound watching is not covered");
             Action<int> run = n => { for (int i = 0; i < n; i++) { w.Start(); w.Stop(); } };
@@ -169,10 +332,6 @@ namespace BetterNotifications
             w.Keys = false; w.Keys = true;
             Eq(true, w.HearsKeys, "Windows takes the raw input registration");
             if (new CoreAudioOutput().DefaultId().Length > 0) Eq("True True", w.HearsDevices + " " + w.HearsOutput, "Windows takes both sound callbacks");
-            Action[] pending;
-            lock (waiting) { pending = waiting.ToArray(); waiting.Clear(); }
-            foreach (var a in pending) a();
-            Eq(0, said, "starting says nothing");
             w.Stop(); w.Stop(); w.Dispose();
         }
     }

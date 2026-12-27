@@ -47,13 +47,18 @@ namespace BetterNotifications
             bool same = !other && v == volume && mute == muted;
             outputSeen = true; outputId = id; volume = v; muted = mute;
             if (first || same) return;
+            Slot waiting;
+            slots.TryGetValue(StatusKind.Output, out waiting);
             if (other)
             {
                 // What was still waiting belonged to the old device
                 slots.Remove(StatusKind.Volume);
+                if (waiting != null) waiting.Held = null;
                 if (id.Length > 0) Offer(new StatusChange { Kind = StatusKind.Output, Level = v / 100f, On = !mute, Name = name ?? "" }, now);
                 return;
             }
+            // A new device still waiting to be named takes the newer values with it
+            if (waiting != null && waiting.Held != null) { waiting.Held.Level = v / 100f; waiting.Held.On = !mute; }
             Offer(new StatusChange { Kind = StatusKind.Volume, Level = v / 100f, On = !mute, Ours = ours }, now);
         }
 
@@ -62,6 +67,7 @@ namespace BetterNotifications
         {
             id = id ?? "";
             bool say = id.Length > 0 && id == micId && mute != micMuted;
+            if (id != micId) slots.Remove(StatusKind.Microphone);       // the old one's news is no longer true
             micId = id; micMuted = mute;
             if (say) Offer(new StatusChange { Kind = StatusKind.Microphone, On = !mute, Ours = ours }, now);
         }
@@ -142,6 +148,65 @@ namespace BetterNotifications
     }
 
     /// <summary>
+    /// Follows Caps Lock and Num Lock from the key presses themselves. Windows documents that GetKeyState only changes
+    /// as a thread reads key messages, which a thread in the background does not, so there is nothing to ask.
+    /// </summary>
+    sealed class LockTracker
+    {
+        public bool Caps { get; private set; }
+        public bool Num { get; private set; }
+        readonly bool shiftOff;             // the Windows setting "press SHIFT to turn off Caps Lock"
+        bool capsDown, numDown;
+
+        public LockTracker(bool shiftOff, bool caps, bool num) { this.shiftOff = shiftOff; Set(caps, num); }
+
+        /// <summary>A reading that can be trusted.</summary>
+        public void Set(bool caps, bool num) { Caps = caps; Num = num; }
+
+        /// <param name="extended">E0 keys: the keyboard sends a made-up Shift with that mark around the arrow keys</param>
+        public void Key(int key, bool up, bool extended)
+        {
+            if (key == 0x14)
+            {
+                if (!up && !capsDown) Caps = shiftOff || !Caps;         // held down, it repeats: that is one press
+                capsDown = !up;
+            }
+            else if (key == 0x90)
+            {
+                if (!up && !numDown) Num = !Num;
+                numDown = !up;
+            }
+            else if (key == 0x10 && shiftOff && !extended && !up) Caps = false;
+        }
+    }
+
+    /// <summary>How long to wait before trying a device again: longer every time, then not at all.</summary>
+    sealed class Backoff
+    {
+        int tries;
+        public int Next() { return tries < 5 ? 500 << tries++ : -1; }
+        public void Reset() { tries = 0; }
+    }
+
+    /// <summary>One default sound device as it was when it was opened.</summary>
+    class SoundDevice : IDisposable
+    {
+        public string Id = "", Name = "";
+        public float Level;
+        public bool Muted;
+        public virtual void Dispose() { }
+    }
+
+    /// <summary>The sound system as StatusWatch needs it; replaced by a fake in tests. Flow 0 is the output, 1 the microphone.</summary>
+    interface ISound : IDisposable
+    {
+        /// <summary>changed(flow) when that default changes, changed(-1) when a device changes state. On any thread.</summary>
+        void Watch(Action<int> changed);
+        /// <returns>null when there is no such device; throws when it cannot be opened</returns>
+        SoundDevice Open(int flow, Action<float, bool, bool> heard);
+    }
+
+    /// <summary>
     /// Watches sound, lock keys, power and screen brightness through Windows' own notifications: nothing is polled.
     /// Start, Stop and the event are on the UI thread.
     /// </summary>
@@ -183,12 +248,18 @@ namespace BetterNotifications
         // Called on Windows' audio threads: they only hand the values over and return
         sealed class DeviceEvents : IDeviceEvents
         {
-            public Action Default;
-            public int OnDeviceStateChanged(string id, int state) { return 0; }
+            public Action<int> Changed;
+            public int OnDeviceStateChanged(string id, int state) { Say(-1); return 0; }
             public int OnDeviceAdded(string id) { return 0; }
             public int OnDeviceRemoved(string id) { return 0; }
-            public int OnDefaultDeviceChanged(int flow, int role, string id) { try { Default(); } catch (Exception) { } return 0; }
+            public int OnDefaultDeviceChanged(int flow, int role, string id)
+            {
+                // Playback for multimedia, recording for communications
+                if ((flow == 0 && role == 1) || (flow == 1 && role == 2)) Say(flow);
+                return 0;
+            }
             public int OnPropertyValueChanged(string id, PropertyKey key) { return 0; }
+            void Say(int flow) { try { Changed(flow); } catch (Exception) { } }
         }
 
         internal sealed class VolumeEvents : IVolumeEvents
@@ -209,45 +280,18 @@ namespace BetterNotifications
             }
         }
 
-        /// <summary>The volume of one default device, with our callback on it.</summary>
-        sealed class Endpoint
-        {
-            public string Id;
-            public Volume.IAudioEndpointVolume Control;
-            VolumeEvents events;                // held here so it lives as long as Windows may call it
-            IntPtr callback;
-
-            public void Listen(VolumeEvents e)
-            {
-                events = e;
-                callback = Marshal.GetComInterfaceForObject(e, typeof(IVolumeEvents));
-                Control.RegisterControlChangeNotify(callback);
-            }
-
-            public void Close()
-            {
-                // An unplugged device may refuse; there is nothing left to undo then
-                if (callback != IntPtr.Zero)
-                {
-                    try { Control.UnregisterControlChangeNotify(callback); } catch (Exception) { }
-                    Marshal.Release(callback);
-                    callback = IntPtr.Zero;
-                }
-                try { Marshal.ReleaseComObject(Control); } catch (Exception) { }
-                events = null;
-            }
-        }
-
         [StructLayout(LayoutKind.Sequential)]
         struct RAWINPUTDEVICE { public ushort UsagePage, Usage; public uint Flags; public IntPtr Target; }
 
         [DllImport("user32.dll")] static extern bool RegisterRawInputDevices([In] RAWINPUTDEVICE[] devices, uint count, uint size);
         [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr input, uint command, IntPtr data, ref uint size, uint headerSize);
         [DllImport("user32.dll")] static extern short GetKeyState(int key);
+        [DllImport("user32.dll")] static extern int GetWindowThreadProcessId(IntPtr window, out int process);
+        [DllImport("kernel32.dll")] static extern int GetCurrentThreadId();
         [DllImport("user32.dll")] static extern IntPtr RegisterPowerSettingNotification(IntPtr recipient, ref Guid setting, int flags);
         [DllImport("user32.dll")] static extern bool UnregisterPowerSettingNotification(IntPtr handle);
 
-        const int VkCapital = 0x14, VkNumLock = 0x90;
+        const int VkShift = 0x10, VkCapital = 0x14, VkNumLock = 0x90;
 
         sealed class Sink : NativeWindow
         {
@@ -261,15 +305,94 @@ namespace BetterNotifications
                 base.WndProc(ref m);                                                            // also frees the raw input
             }
         }
+        /// <summary>The volume of one default device, with our callback on it.</summary>
+        sealed class Endpoint : SoundDevice
+        {
+            public Volume.IAudioEndpointVolume Control;
+            VolumeEvents events;                // held here so it lives as long as Windows may call it
+            IntPtr callback;
+
+            public void Listen(VolumeEvents e)
+            {
+                events = e;
+                callback = Marshal.GetComInterfaceForObject(e, typeof(IVolumeEvents));
+                Control.RegisterControlChangeNotify(callback);
+            }
+
+            public override void Dispose()
+            {
+                // An unplugged device may refuse; there is nothing left to undo then
+                if (callback != IntPtr.Zero)
+                {
+                    try { Control.UnregisterControlChangeNotify(callback); } catch (Exception) { }
+                    Marshal.Release(callback);
+                    callback = IntPtr.Zero;
+                }
+                try { Marshal.ReleaseComObject(Control); } catch (Exception) { }
+                events = null;
+            }
+        }
+
+        sealed class CoreSound : ISound
+        {
+            IDeviceEnumerator devices = (IDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
+            DeviceEvents events;                // held here so it lives as long as Windows may call it
+
+            public void Watch(Action<int> changed)
+            {
+                var e = new DeviceEvents { Changed = changed };
+                devices.RegisterEndpointNotificationCallback(e);
+                events = e;
+            }
+
+            public SoundDevice Open(int flow, Action<float, bool, bool> heard)
+            {
+                Volume.IMMDevice dev;
+                // Playback for multimedia, recording for communications
+                if (devices.GetDefaultAudioEndpoint(flow, flow == 0 ? 1 : 2, out dev) != 0 || dev == null) return null;
+                Endpoint e = null;
+                try
+                {
+                    string id;
+                    dev.GetId(out id);
+                    object o;
+                    var iid = typeof(Volume.IAudioEndpointVolume).GUID;
+                    dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+                    e = new Endpoint { Id = id, Control = (Volume.IAudioEndpointVolume)o };
+                    e.Listen(new VolumeEvents { Heard = heard });
+                    e.Control.GetMasterVolumeLevelScalar(out e.Level);
+                    e.Control.GetMute(out e.Muted);
+                    if (flow == 0) foreach (var d in new CoreAudioOutput().List()) if (d.Id == id) e.Name = d.Name;
+                    return e;
+                }
+                catch (Exception) { if (e != null) e.Dispose(); throw; }
+                finally { Marshal.ReleaseComObject(dev); }
+            }
+
+            public void Dispose()
+            {
+                if (devices == null) return;
+                try { if (events != null) devices.UnregisterEndpointNotificationCallback(events); } catch (Exception) { }
+                try { Marshal.ReleaseComObject(devices); } catch (Exception) { }
+                devices = null;
+                events = null;
+            }
+        }
         #endregion
 
         static readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
 
         readonly Action<Action> post;
         StatusDecider decider;
-        IDeviceEnumerator devices;
-        DeviceEvents deviceEvents;
-        Endpoint output, mic;
+        readonly Func<ISound> makeSound;
+        ISound sound;
+        bool watchingDevices;
+        // Output and microphone
+        readonly SoundDevice[] device = new SoundDevice[2];
+        readonly int[] opened = new int[2];             // counts up, so an old device's callback is not believed
+        readonly Backoff[] backoff = { new Backoff(), new Backoff() };
+        readonly IDisposable[] retry = new IDisposable[2];
+        LockTracker locks;
         Sink sink;
         IntPtr powerSource, powerPercent, raw;
         System.Windows.Forms.Timer later, keyRead;
@@ -279,7 +402,18 @@ namespace BetterNotifications
 
         public event Action<StatusChange> Changed;
 
-        public StatusWatch(Action<Action> post) { this.post = post; }
+        /// <summary>Runs something once after some ms on the UI thread; tests run it by hand.</summary>
+        internal Func<int, Action, IDisposable> After = delegate(int ms, Action what)
+        {
+            var t = new System.Windows.Forms.Timer { Interval = ms };
+            t.Tick += delegate { t.Stop(); what(); };
+            t.Start();
+            return t;
+        };
+
+        public StatusWatch(Action<Action> post) : this(post, () => new CoreSound()) { }
+
+        internal StatusWatch(Action<Action> post, Func<ISound> sound) { this.post = post; makeSound = sound; }
 
         /// <summary>
         /// Caps Lock and Num Lock, off unless asked for: without a hook, Windows can only tell us about them by
@@ -292,8 +426,8 @@ namespace BetterNotifications
         }
 
         // For tests: did Windows take our callbacks?
-        internal bool HearsOutput { get { return output != null; } }
-        internal bool HearsDevices { get { return deviceEvents != null; } }
+        internal bool HearsOutput { get { return device[0] != null; } }
+        internal bool HearsDevices { get { return watchingDevices; } }
         internal bool HearsKeys { get { return listening; } }
 
         public void Start()
@@ -324,15 +458,8 @@ namespace BetterNotifications
             if (!running) return;
             running = false;
             epoch++;
-            if (devices != null)
-            {
-                try { if (deviceEvents != null) devices.UnregisterEndpointNotificationCallback(deviceEvents); } catch (Exception) { }
-                try { Marshal.ReleaseComObject(devices); } catch (Exception) { }
-                devices = null;
-                deviceEvents = null;
-            }
-            Close(ref output);
-            Close(ref mic);
+            for (int flow = 0; flow < 2; flow++) { CancelRetry(flow); Close(flow); }
+            if (sound != null) { sound.Dispose(); sound = null; watchingDevices = false; }
             ListenKeys(false);
             if (powerSource != IntPtr.Zero) UnregisterPowerSettingNotification(powerSource);
             if (powerPercent != IntPtr.Zero) UnregisterPowerSettingNotification(powerPercent);
@@ -367,87 +494,59 @@ namespace BetterNotifications
         void StartSound()
         {
             int mine = epoch;
+            try { sound = makeSound(); }
+            catch (Exception ex) { Log.Write("Sound changes cannot be watched: " + ex.GetType().Name); return; }
+            try { sound.Watch(flow => Post(mine, delegate { Changes(flow); })); watchingDevices = true; }
+            catch (Exception ex) { Log.Write("Sound device changes cannot be watched: " + ex.GetType().Name); }
+            Changes(-1);
+        }
+
+        /// <summary>Opens again even when the id is the same: a replugged or recreated device leaves the old one dead.</summary>
+        void Changes(int flow)
+        {
+            for (int f = 0; f < 2; f++)
+                if (flow == -1 || flow == f) { backoff[f].Reset(); Follow(f); }
+        }
+
+        void Close(int flow)
+        {
+            opened[flow]++;
+            if (device[flow] != null) try { device[flow].Dispose(); } catch (Exception) { }
+            device[flow] = null;
+        }
+
+        void CancelRetry(int flow) { if (retry[flow] != null) retry[flow].Dispose(); retry[flow] = null; }
+
+        void Follow(int flow)
+        {
+            CancelRetry(flow);
+            Close(flow);
+            int mine = epoch, number = opened[flow];
+            SoundDevice d;
             try
             {
-                devices = (IDeviceEnumerator)Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")));
-                deviceEvents = new DeviceEvents { Default = delegate { Post(mine, delegate { FollowOutput(); FollowMic(); }); } };
-                devices.RegisterEndpointNotificationCallback(deviceEvents);
-            }
-            catch (Exception ex) { Log.Write("Sound changes cannot be watched: " + ex.GetType().Name); deviceEvents = null; }
-            FollowOutput();
-            FollowMic();
-        }
-
-        static void Close(ref Endpoint e) { if (e != null) e.Close(); e = null; }
-
-        /// <summary>The default device of a flow, or null when there is none.</summary>
-        Volume.IMMDevice DefaultDevice(int flow, int role, out string id)
-        {
-            id = "";
-            Volume.IMMDevice dev;
-            if (devices == null || devices.GetDefaultAudioEndpoint(flow, role, out dev) != 0 || dev == null) return null;
-            dev.GetId(out id);
-            return dev;
-        }
-
-        /// <summary>Puts our callback on a device; heard is only called while this endpoint is still the one followed.</summary>
-        Endpoint Open(Volume.IMMDevice dev, string id, Action<Endpoint, float, bool, bool> heard)
-        {
-            object o;
-            var iid = typeof(Volume.IAudioEndpointVolume).GUID;
-            dev.Activate(ref iid, 23, IntPtr.Zero, out o);
-            var e = new Endpoint { Id = id, Control = (Volume.IAudioEndpointVolume)o };
-            int mine = epoch;
-            try { e.Listen(new VolumeEvents { Heard = (level, mute, ours) => Post(mine, delegate { heard(e, level, mute, ours); }) }); }
-            catch (Exception) { e.Close(); throw; }
-            return e;
-        }
-
-        void FollowOutput()
-        {
-            Volume.IMMDevice dev = null;
-            try
-            {
-                string id;
-                dev = DefaultDevice(0, 1, out id);          // playback, multimedia
-                if (output != null && output.Id == id) return;
-                Close(ref output);
-                if (dev == null) { decider.Output("", "", 0, false, false, clock.ElapsedMilliseconds); return; }
-                output = Open(dev, id, delegate(Endpoint from, float level, bool mute, bool ours)
+                d = sound.Open(flow, (level, mute, ours) => Post(mine, delegate
                 {
-                    if (from == output) decider.Output(from.Id, "", level, mute, ours, clock.ElapsedMilliseconds);
-                });
-                float v; bool m;
-                output.Control.GetMasterVolumeLevelScalar(out v);
-                output.Control.GetMute(out m);
-                string name = "";
-                foreach (var d in new CoreAudioOutput().List()) if (d.Id == id) name = d.Name;
-                decider.Output(id, name, v, m, false, clock.ElapsedMilliseconds);
+                    if (number != opened[flow] || device[flow] == null) return;
+                    Reading(flow, device[flow].Id, "", level, mute, ours);
+                }));
             }
-            catch (Exception ex) { Close(ref output); Log.Write("Sound output cannot be watched: " + ex.GetType().Name); }
-            finally { if (dev != null) Marshal.ReleaseComObject(dev); }
+            catch (Exception ex)
+            {
+                int ms = backoff[flow].Next();
+                if (ms < 0) Log.Write((flow == 0 ? "Sound output" : "Microphone") + " cannot be watched: " + ex.GetType().Name);
+                else retry[flow] = After(ms, delegate { if (mine == epoch) { Follow(flow); Send(); } });
+                return;
+            }
+            device[flow] = d;
+            if (d == null) Reading(flow, "", "", 0, false, false);
+            else Reading(flow, d.Id, d.Name, d.Level, d.Muted, false);
         }
 
-        void FollowMic()
+        void Reading(int flow, string id, string name, float level, bool mute, bool ours)
         {
-            Volume.IMMDevice dev = null;
-            try
-            {
-                string id;
-                dev = DefaultDevice(1, 2, out id);          // recording, communications
-                if (mic != null && mic.Id == id) return;
-                Close(ref mic);
-                if (dev == null) { decider.Microphone("", false, false, clock.ElapsedMilliseconds); return; }
-                mic = Open(dev, id, delegate(Endpoint from, float level, bool mute, bool ours)
-                {
-                    if (from == mic) decider.Microphone(from.Id, mute, ours, clock.ElapsedMilliseconds);
-                });
-                bool m;
-                mic.Control.GetMute(out m);
-                decider.Microphone(id, m, false, clock.ElapsedMilliseconds);
-            }
-            catch (Exception ex) { Close(ref mic); Log.Write("Microphone cannot be watched: " + ex.GetType().Name); }
-            finally { if (dev != null) Marshal.ReleaseComObject(dev); }
+            if (flow == 0) decider.Output(id, name, level, mute, ours, clock.ElapsedMilliseconds);
+            else decider.Microphone(id, mute, ours, clock.ElapsedMilliseconds);
         }
 
         // ------------------------------------------------------------------ lock keys
@@ -463,9 +562,18 @@ namespace BetterNotifications
             {
                 raw = Marshal.AllocHGlobal(64);
                 keyRead = new System.Windows.Forms.Timer { Interval = 40 };
-                keyRead.Tick += delegate { keyRead.Stop(); ReadLocks(); Send(); };
+                keyRead.Tick += delegate
+                {
+                    keyRead.Stop();
+                    if (!Trusted()) return;
+                    locks.Set(Toggled(VkCapital), Toggled(VkNumLock));
+                    TellLocks();
+                    Send();
+                };
+                // The state at the start is the best there is until a key is pressed or our own window has the keyboard
+                locks = new LockTracker(ShiftTurnsCapsOff(), Toggled(VkCapital), Toggled(VkNumLock));
                 decider.ForgetLocks();
-                ReadLocks();
+                TellLocks();
             }
             else
             {
@@ -481,15 +589,39 @@ namespace BetterNotifications
             uint got = GetRawInputData(input, 0x10000003, raw, ref size, header);
             if (got == uint.MaxValue || got < header + 8 || Marshal.ReadInt32(raw) != 1) return;     // not a keyboard
             int key = (ushort)Marshal.ReadInt16(raw, (int)header + 6);
-            bool up = (Marshal.ReadInt16(raw, (int)header + 2) & 1) != 0;
-            // Read a moment after the key is let go, when Windows has switched the lock
-            if (up && (key == VkCapital || key == VkNumLock)) { keyRead.Stop(); keyRead.Start(); }
+            int flags = Marshal.ReadInt16(raw, (int)header + 2);
+            bool up = (flags & 1) != 0;
+            if (key != VkCapital && key != VkNumLock && key != VkShift) return;
+            locks.Key(key, up, (flags & 2) != 0);
+            TellLocks();
+            Send();
+            // With our own window in use, what Windows says a moment later puts right anything that was missed
+            if (up) { keyRead.Stop(); keyRead.Start(); }
         }
 
-        void ReadLocks()
+        void TellLocks()
         {
-            decider.Lock(StatusKind.CapsLock, (GetKeyState(VkCapital) & 1) != 0, clock.ElapsedMilliseconds);
-            decider.Lock(StatusKind.NumLock, (GetKeyState(VkNumLock) & 1) != 0, clock.ElapsedMilliseconds);
+            decider.Lock(StatusKind.CapsLock, locks.Caps, clock.ElapsedMilliseconds);
+            decider.Lock(StatusKind.NumLock, locks.Num, clock.ElapsedMilliseconds);
+        }
+
+        static bool Toggled(int key) { return (GetKeyState(key) & 1) != 0; }
+
+        /// <summary>GetKeyState is only current for the thread whose window has the keyboard.</summary>
+        static bool Trusted()
+        {
+            int process;
+            return GetWindowThreadProcessId(Native.GetForegroundWindow(), out process) == GetCurrentThreadId();
+        }
+
+        static bool ShiftTurnsCapsOff()
+        {
+            try
+            {
+                using (var k = Microsoft.Win32.Registry.CurrentUser.OpenSubKey("Keyboard Layout"))
+                    return k != null && (Convert.ToInt32(k.GetValue("Attributes", 0)) & 0x10000) != 0;      // KLF_SHIFTLOCK
+            }
+            catch (Exception) { return false; }
         }
 
         // ------------------------------------------------------------------ power and brightness
