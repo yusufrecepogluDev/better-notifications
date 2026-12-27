@@ -174,7 +174,7 @@ namespace BetterNotifications
                 l.Add(ClearId, 0, w - clear, 36, clear, 22);
             }
             string say = notice;
-            if (say == null && service != null && made == null) say = service.Broken ? Lang.T("island.clipboard.unsaved") : service.Blind ? Lang.T("island.clipboard.blind") : service.NotDeleted ? Lang.T("island.clipboard.notdeleted") : null;
+            if (say == null && service != null && made == null) say = service.Broken ? Lang.T("island.clipboard.unsaved") : service.Blind ? Lang.T("island.clipboard.blind") : service.NotDeleted ? Lang.T("island.clipboard.notdeleted") : service.Earlier ? Lang.T("island.clipboard.earlier.short") : null;
             if (say != null) l.Text(NoticeId, 0, 0, 36, w - clear - 6, 22).Tag = say;
 
             bool any = false;

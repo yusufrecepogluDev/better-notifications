@@ -190,7 +190,17 @@ namespace BetterNotifications.Ui
 
         TextBlock fileHelp;
         internal bool Editable { get { return column.IsEnabled; } }
-        internal bool Says(string text) { return column.Children.OfType<TextBlock>().Any(t => t.Text == text); }
+        internal string StoredIn = Settings.Dir;      // the tests look elsewhere
+        internal bool Says(string text) { return Under(column).OfType<TextBlock>().Any(t => t.Text == text); }
+        internal Button Offers(string text) { return Under(column).OfType<Button>().FirstOrDefault(b => text.Equals(b.Content)); }
+        static IEnumerable<DependencyObject> Under(DependencyObject o)
+        {
+            foreach (var c in LogicalTreeHelper.GetChildren(o).OfType<DependencyObject>())
+            {
+                yield return c;
+                foreach (var d in Under(c)) yield return d;
+            }
+        }
         void OnFileFailed() { Dispatcher.BeginInvoke(new Action(() => { if (fileHelp != null) fileHelp.Text = Lang.T("alert.file.failed"); })); }
 
         StackPanel CaptionButtons()
@@ -778,17 +788,10 @@ namespace BetterNotifications.Ui
             foreach (var info in IslandPanels.All)
             {
                 var p = info;
-                Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v));
-                if (p.Key == "clipboard")
-                {
-                    Switch("island.clipboard.keep", () => S.ClipboardKeep, v => S.ClipboardKeep = v);
-                    if (ClipService.StillStored(S, Settings.Dir) && !Settings.Load().Unread)
-                    {
-                        var still = Soft(Lang.T("island.clipboard.notdeleted"), 12.5);
-                        still.Margin = new Thickness(14, 10, 14, 10);
-                        AddRow(still, 14);
-                    }
-                }
+                if (p.Key != "clipboard") { Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v)); continue; }
+                Switch(p.NameKey, () => S.PageOn(p), v => { S.TurnClipboardPage(v); LookLater(); });
+                Switch("island.clipboard.keep", () => S.ClipboardKeep, v => { S.TurnClipboardKeep(v); LookLater(); });
+                StoredLine();
             }
 
             Group(Lang.T("island.setup"));
@@ -872,6 +875,30 @@ namespace BetterNotifications.Ui
                 Rebuild();
                 return null;
             });
+        }
+
+        /// <summary>Beside the clipboard switches: something is stored that they do not ask for.</summary>
+        void StoredLine()
+        {
+            var key = ClipService.Line(S, StoredIn);
+            if (key == null || Settings.Load(System.IO.Path.Combine(StoredIn, "settings.ini"), true).Unread) return;
+            var box = new StackPanel { Margin = new Thickness(14, 10, 14, 10) };
+            box.Children.Add(Soft(Lang.T(key), 12.5));
+            if (S.KeepStored)
+            {
+                var delete = new Button { Content = Lang.T("island.clipboard.delete"), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 8, 0, 0) };
+                delete.Click += delegate { S.KeepStored = false; Changed(); LookLater(); };
+                box.Children.Add(delete);
+            }
+            AddRow(box, 14);
+        }
+
+        /// <summary>The tray erases or reads in its own time: once it has had it, the line is looked at again.</summary>
+        void LookLater()
+        {
+            var t = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(700) };
+            t.Tick += delegate { t.Stop(); Rebuild(); };
+            t.Start();
         }
 
         void Rebuild() { Dispatcher.BeginInvoke(new Action(() => KeepFocus(Build))); }

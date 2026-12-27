@@ -15,7 +15,7 @@ namespace BetterNotifications
     {
         static void ClipReview()
         {
-            Step("unread settings", UnreadSettings); Step("damaged settings", DamagedSettings); Step("quiet rereads", QuietRereads); Step("locked window", LockedWindow); Step("long texts", LongTexts); Step("clear twice", ClearSlowly); Step("search cost", SearchCost); Step("still stored", StillStored);
+            Step("unread settings", UnreadSettings); Step("damaged settings", DamagedSettings); Step("quiet rereads", QuietRereads); Step("locked window", LockedWindow); Step("long texts", LongTexts); Step("keep off after damage", KeepOffAfterDamage); Step("half damaged", HalfDamaged); Step("earlier list", EarlierList); Step("stored table", StoredTable); Step("clear twice", ClearSlowly); Step("search cost", SearchCost); Step("still stored", StillStored);
             Step("drawn texts", DrawnTexts); Step("clear while searching", ClearSearching); Step("thumbs of the gone", ThumbsGone);
         }
 
@@ -44,7 +44,11 @@ namespace BetterNotifications
             return ini;
         }
 
-        static void ApplyAsTray(ClipService clips, Settings s) { clips.Apply(s.PageOn(ClipInfo), s.ClipboardKeep, s.Island != IslandMode.Off, !s.Unread && !s.KeepStored); }
+        static void ApplyAsTray(ClipService clips, Settings s)
+        {
+            clips.Apply(s.PageOn(ClipInfo), s.ClipboardKeep, s.Island != IslandMode.Off, !s.Unread && !s.KeepStored);
+            clips.Settle(s);
+        }
 
         static Settings Window(Settings mine, Settings tray)
         {
@@ -113,7 +117,7 @@ namespace BetterNotifications
                         var next = Settings.Load(ini);
                         Eq(true, next.KeepStored && File.Exists(stored), "saved normally, and the next start erases nothing either");
                         ApplyAsTray(clips, next);
-                        Eq(false, ClipService.StillStored(next, dir), "nothing to complain of");
+                        Eq("island.clipboard.earlier", ClipService.Line(next, dir), "and it is said");
                         var window = Window(null, next);
                         window.SetPage("clipboard", true);
                         var on = Settings.Take(next, window.ForWindow());
@@ -125,6 +129,188 @@ namespace BetterNotifications
                         Eq(true, !off.KeepStored && !File.Exists(stored), "switched off by hand: then it goes");
                     }
                 });
+        }
+
+        /// <summary>One change made in the settings window, sent to the tray and applied there.</summary>
+        static Settings Flip(ClipService clips, Settings tray, Action<Settings> change)
+        {
+            var window = Window(null, tray);
+            change(window);
+            var taken = Settings.Take(tray, window.ForWindow());
+            ApplyAsTray(clips, taken);
+            return taken;
+        }
+
+        static void KeepOffAfterDamage()
+        {
+            WithFolder(dir =>
+            {
+                GoodFiles(dir);
+                var s = new Settings { KeepStored = true, ClipboardKeep = true };
+                s.SetPage("clipboard", true);
+                using (var clips = Clipper(dir, new FakeClipboard()))
+                using (new FileStream(Path.Combine(dir, ClipStore.FileName), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    ApplyAsTray(clips, s);
+                    var window = Window(null, s);
+                    window.ClipboardKeep = false;
+                    var off = Settings.Take(s, window.ForWindow());
+                    Eq(false, off.KeepStored, "keeping switched off by hand: nothing may stay");
+                    ApplyAsTray(clips, off);
+                    Eq("island.clipboard.notdeleted", ClipService.Line(off, dir), "a held file is said");
+                }
+                using (var clips = Clipper(dir, new FakeClipboard()))
+                {
+                    var next = new Settings();
+                    next.SetPage("clipboard", true);
+                    ApplyAsTray(clips, next);
+                    Eq(true, ClipStore.Gone(dir), "and goes at the next start");
+                }
+            });
+        }
+
+        static void HalfDamaged()
+        {
+            foreach (int part in new[] { 4, 2 })
+                WithFolder(dir =>
+                {
+                    string ini = GoodFiles(dir);
+                    var full = Settings.Load(ini);
+                    full.Theme = "dark"; full.Internet = false;
+                    full.Save(ini);
+                    var bytes = File.ReadAllBytes(ini);
+                    for (int i = bytes.Length - bytes.Length / part; i < bytes.Length; i++) bytes[i] = 0;
+                    File.WriteAllBytes(ini, bytes);
+                    var s = Settings.Load(ini);
+                    Eq(true, s.KeepStored && !s.Unread && s.Theme == "dark", "zeros at the end: damaged, what could be read holds, 1/" + part);
+                    Eq(true, File.Exists(ini + ".bad"), "a copy is kept");
+                    using (var clips = Clipper(dir, new FakeClipboard()))
+                    {
+                        ApplyAsTray(clips, s);
+                        Eq(true, File.Exists(Path.Combine(dir, ClipStore.FileName)), "and nothing stored is erased");
+                    }
+                });
+        }
+
+        /// <summary>A list left from before the damage is said, can be deleted, or taken up again.</summary>
+        static void EarlierList()
+        {
+            WithFolder(dir =>
+            {
+                GoodFiles(dir);
+                var s = new Settings { KeepStored = true };
+                using (var clips = Clipper(dir, new FakeClipboard()))
+                {
+                    ApplyAsTray(clips, s);
+                    Eq("island.clipboard.earlier", ClipService.Line(s, dir), "said with the page off");
+                    s = Flip(clips, s, w => w.TurnClipboardPage(true));
+                    var page = new ClipPanel(clips) { Host = new Island1 { Settings = new Settings(), CaptureProtected = true } };
+                    page.Start(); page.IsOpen = true; page.Opened();
+                    var l = new PanelLayout(1f, false); page.Build(l);
+                    var line = l.Find(ClipPanel.NoticeId);
+                    Eq(Lang.T("island.clipboard.earlier.short"), line == null ? null : (string)line.Tag, "said on the page too");
+                    s = Flip(clips, s, w => w.TurnClipboardKeep(true));
+                    Eq("pinned", Texts(clips.History.Items), "kept again: the old list is back");
+                    Eq(true, !s.KeepStored && ClipService.Line(s, dir) == null, "and nothing left to say or to remember");
+                    page.Dispose();
+                }
+                var was = new Settings { KeepStored = true };
+                using (var clips = Clipper(dir, new FakeClipboard()))
+                {
+                    ApplyAsTray(clips, was);
+                    var reset = Settings.Take(was, Ui.SettingsProcess.Reset(Window(null, was)).ForWindow());
+                    ApplyAsTray(clips, reset);
+                    Eq(true, !reset.KeepStored && ClipStore.Gone(dir), "Reset erases it");
+                }
+                foreach (var code in Lang.Available.Select(x => x.Key))
+                {
+                    string lang = Lang.Code;
+                    Lang.Use(code);
+                    float clear = IslandCanvas.TextWidth(Lang.T("island.notifications.clear"), IslandCanvas.Small, false, 1f) + 20;
+                    Eq(true, IslandCanvas.TextWidth(Lang.T("island.clipboard.earlier.short"), IslandCanvas.Small, false, 1f) <= PanelLayout.Width - clear - 6, "the page's line fits: " + code);
+                    Lang.Use(lang);
+                }
+            });
+            WithFolder(dir => OnSta(() =>
+            {
+                GoodFiles(dir);
+                Lang.Use("en");
+                var app = new WindowApp { Settings = new Settings { KeepStored = true } };
+                var w = new Ui.SettingsWindow(app) { StoredIn = dir };
+                w.ShowPage("island");
+                var button = w.Offers(Lang.T("island.clipboard.delete"));
+                Eq(true, w.Says(Lang.T("island.clipboard.earlier")) && button != null, "the settings say it beside the switches, with a button");
+                if (button == null) return;
+                button.RaiseEvent(new System.Windows.RoutedEventArgs(System.Windows.Controls.Primitives.ButtonBase.ClickEvent));
+                Eq("1 False", app.Applied + " " + app.Settings.KeepStored, "the button sends the choice");
+            }));
+        }
+
+        static void OnSta(Action test)
+        {
+            Exception error = null;
+            var t = new Thread(() => { try { test(); } catch (Exception ex) { error = ex; } });
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+            t.Join();
+            Eq(null, error == null ? null : error.ToString(), "the window is made");
+        }
+
+        /// <summary>
+        /// Every state and every action on it: afterwards, and after the next start, what is stored is wanted, or gone, or said to be
+        /// there. Where it was taken off by hand it is gone, or said to be held.
+        /// </summary>
+        static void StoredTable()
+        {
+            var actions = new[] { "nothing", "page", "keep", "delete", "reset" };
+            for (int state = 0; state < 32; state++)
+                foreach (var action in actions)
+                {
+                    bool page = (state & 1) != 0, keep = (state & 2) != 0, kept = (state & 4) != 0, held = (state & 8) != 0, unread = (state & 16) != 0;
+                    string name = action + " with page " + page + ", keep " + keep + ", kept " + kept + ", held " + held + ", unread " + unread;
+                    if (action == "delete" && !(kept && !(page && keep))) continue;      // the button is not there
+                    WithFolder(dir =>
+                    {
+                        GoodFiles(dir);
+                        string file = Path.Combine(dir, ClipStore.FileName);
+                        var s = new Settings { ClipboardKeep = keep, KeepStored = kept, Unread = unread };
+                        s.SetPage("clipboard", page);
+                        var hold = held ? new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+                        bool byHand = !unread && (action == "page" && page || action == "keep" && keep || action == "delete" || action == "reset");
+                        using (var clips = Clipper(dir, new FakeClipboard()))
+                        {
+                            ApplyAsTray(clips, s);
+                            if (action != "nothing")
+                            {
+                                var window = Window(null, s);
+                                if (action == "page") window.TurnClipboardPage(!page);
+                                else if (action == "keep") window.TurnClipboardKeep(!keep);
+                                else if (action == "delete") window.KeepStored = false;
+                                else if (!window.Unread) window = Ui.SettingsProcess.Reset(window);
+                                var taken = Settings.Take(s, window.ForWindow());
+                                Eq(unread, taken == null, "refused while unread only: " + name);
+                                if (taken != null) { s = taken; ApplyAsTray(clips, s); }
+                            }
+                            clips.Flush();
+                            Told(dir, s, byHand, held, unread, name);
+                        }
+                        using (var clips = Clipper(dir, new FakeClipboard()))
+                        {
+                            ApplyAsTray(clips, s);
+                            Told(dir, s, byHand, held, unread, "next start after " + name);
+                        }
+                        if (hold != null) hold.Dispose();
+                    });
+                }
+        }
+
+        static void Told(string dir, Settings s, bool byHand, bool held, bool unread, string name)
+        {
+            bool there = !ClipStore.Gone(dir), wanted = s.PageOn(ClipInfo) && s.ClipboardKeep;
+            // Unread: nothing was chosen, so it must be there, and the window says why nothing can be done
+            if (unread) { Eq(true, there, "untouched: " + name); return; }
+            if (byHand && !wanted) Eq(held, there, "taken off by hand: gone unless held: " + name);
+            Eq(true, !there || wanted || ClipService.Line(s, dir) != null, "wanted, gone or said: " + name);
         }
 
         static void QuietRereads()
@@ -176,7 +362,8 @@ namespace BetterNotifications
             public bool Paused { get { return false; } }
             public WatcherState State { get { return WatcherState.Listening; } }
             public string StatusText() { return ""; }
-            public void Apply() { } public void Test() { } public void TestSound(string appId) { } public void TogglePause() { } public void ResetSettings() { }
+            public int Applied;
+            public void Apply() { Applied++; } public void Test() { } public void TestSound(string appId) { } public void TogglePause() { } public void ResetSettings() { }
             public event Action StatusChanged { add { } remove { } }
             public event Action AppsChanged { add { } remove { } }
             public event Action SettingsReplaced { add { } remove { } }
@@ -247,11 +434,11 @@ namespace BetterNotifications
             WithFolder(dir =>
             {
                 var s = new Settings();
-                Eq(false, ClipService.StillStored(s, dir), "nothing stored, nothing to say");
+                Eq(null, ClipService.Line(s, dir), "nothing stored, nothing to say");
                 File.WriteAllText(Path.Combine(dir, ClipStore.FileName), "x");
-                Eq(true, ClipService.StillStored(s, dir), "stored though it should not be");
+                Eq("island.clipboard.notdeleted", ClipService.Line(s, dir), "stored though it should not be");
                 s.ClipboardKeep = true; s.SetPage("clipboard", true);
-                Eq(false, ClipService.StillStored(s, dir), "stored as asked");
+                Eq(null, ClipService.Line(s, dir), "stored as asked");
                 using (var service = Clipper(dir, new FakeClipboard()))
                 using (new FileStream(Path.Combine(dir, ClipStore.FileName), FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
@@ -490,7 +677,7 @@ namespace BetterNotifications
                 var cfg = new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false, HideFromCapture = false };
                 var world = new FakeWorld();
                 var was = IslandPanel.DoubleClickTime;
-                IslandPanel.DoubleClickTime = () => 500;
+                IslandPanel.DoubleClickTime = () => 2000;      // a busy PC must not take longer than this to close
                 try
                 {
                     using (var f = new IslandForm(cfg, x => x(), Path.Combine(dir, "i.ini"), Path.Combine(dir, "d.dat"), world))
@@ -507,7 +694,7 @@ namespace BetterNotifications
                         var bar = new Item { Rect = new Rectangle(f.CurrentLayout.Size.Width / 2, 2, 1, 1) };
                         f.Press_(bar); f.Release_(bar);
                         Eq(false, f.Expanded, "the second click of a double click does not bring it back");
-                        Thread.Sleep(600);
+                        Thread.Sleep(2100);
                         f.Press_(bar); f.Release_(bar);
                         Eq(true, f.Expanded, "a later click does");
                     }

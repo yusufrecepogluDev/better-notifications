@@ -78,6 +78,8 @@ namespace BetterNotifications
                 watching = island;
                 Watcher.On = island;
             }
+            bool earlier = page && !keep && !sure && leftover && !ClipStore.Gone(folder);
+            if (earlier != Earlier) { Earlier = earlier; changed = true; }
             if (changed) Raise();
         }
 
@@ -108,12 +110,25 @@ namespace BetterNotifications
             });
         }
 
-        /// <summary>For the settings window: something is stored that the settings say is not to be.</summary>
-        public static bool StillStored(Settings s, string folder)
+        /// <summary>For the settings window: what to say about something stored that the switches do not ask for, or null.</summary>
+        public static string Line(Settings s, string folder)
         {
-            if (s.Unread || s.KeepStored || s.PageOn(IslandPanels.Find("clipboard")) && s.ClipboardKeep) return false;
-            try { return !ClipStore.Gone(folder); }
-            catch (Exception) { return false; }
+            if (s.Unread || s.PageOn(IslandPanels.Find("clipboard")) && s.ClipboardKeep) return null;
+            try { if (ClipStore.Gone(folder)) return null; }
+            catch (Exception) { return null; }
+            return s.KeepStored ? "island.clipboard.earlier" : "island.clipboard.notdeleted";
+        }
+
+        /// <summary>A list from before the settings file was damaged is still stored, and the page is on without keeping.</summary>
+        public bool Earlier { get; private set; }
+
+        /// <summary>Once the old list has been read it is an ordinary one again.</summary>
+        /// <returns>the settings changed</returns>
+        public bool Settle(Settings s)
+        {
+            if (!s.KeepStored || Store == null || Store.Loading) return false;
+            s.KeepStored = false;
+            return true;
         }
 
         public void Flush() { if (Store != null) Store.Flush(); }

@@ -170,6 +170,19 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ load / save
 
+        /// <summary>A choice made by hand. Switched off, nothing that was stored stays, what a damaged file left too.</summary>
+        public void TurnClipboardPage(bool on)
+        {
+            if (!on && PageOn(IslandPanels.Find("clipboard"))) KeepStored = false;
+            SetPage("clipboard", on);
+        }
+
+        public void TurnClipboardKeep(bool on)
+        {
+            if (!on && ClipboardKeep) KeepStored = false;
+            ClipboardKeep = on;
+        }
+
         const string StandIns = "# stand-ins\n";      // first line of a message about settings that were not read; never in the file
 
         /// <summary>What the tray and the settings window send each other.</summary>
@@ -181,7 +194,8 @@ namespace BetterNotifications
             if (current.Unread || fromWindow.StartsWith(StandIns, StringComparison.Ordinal)) return null;
             var s = Parse(fromWindow);
             var page = IslandPanels.Find("clipboard");
-            s.KeepStored = current.KeepStored && !(current.PageOn(page) && !s.PageOn(page));
+            s.KeepStored = current.KeepStored && s.KeepStored      // the window may drop it, never bring it back
+                && !(current.PageOn(page) && !s.PageOn(page)) && !(current.ClipboardKeep && !s.ClipboardKeep);
             return s;
         }
 
@@ -201,8 +215,13 @@ namespace BetterNotifications
                 if (File.Exists(file))
                 {
                     int known;
-                    var s = Parse(File.ReadAllText(file, Encoding.UTF8), out known);
-                    return known > 0 ? s : Damaged(file);      // zeros after a power cut, empty, rubbish
+                    var text = File.ReadAllText(file, Encoding.UTF8);
+                    bool zeros = text.IndexOf('\0') >= 0;       // a write cut off by a power cut, maybe only in part
+                    if (zeros) text = string.Join("\n", Array.FindAll(text.Split('\n'), l => l.IndexOf('\0') < 0));
+                    var s = Parse(text, out known);
+                    if (known == 0) return Damaged(file);      // zeros, empty, rubbish
+                    if (zeros) { Damaged(file); s.KeepStored = true; }      // what could be read holds
+                    return s;
                 }
                 return MigrateOld() ?? new Settings();
             }
@@ -214,10 +233,10 @@ namespace BetterNotifications
             }
         }
 
-        /// <summary>Defaults, saved like any others, with a copy of what was there.</summary>
+        /// <summary>Keeps a copy of what was there; returns defaults, saved like any others. No secret is ever in the file.</summary>
         static Settings Damaged(string file)
         {
-            Log.Write("The settings file is damaged; the defaults apply.");
+            Log.Write("The settings file is damaged; defaults apply to what could not be read.");
             try { if (!File.Exists(file + ".bad")) File.Copy(file, file + ".bad"); }
             catch (Exception ex) { Log.Write("No copy of it could be kept: " + ex.GetType().Name); }
             return new Settings { KeepStored = true };

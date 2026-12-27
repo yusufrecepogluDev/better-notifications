@@ -109,6 +109,7 @@ namespace BetterNotifications.Ui
         {
             bool changed = false;
             mine.Weather = seen.Weather;       // chosen on the island: the tray knows best
+            mine.KeepStored &= seen.KeepStored;      // the tray has taken up the old clipboard list
             foreach (var a in seen.Apps.Values)
             {
                 AppRule r;
