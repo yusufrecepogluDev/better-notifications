@@ -34,9 +34,9 @@ namespace BetterNotifications
         }
 
         /// <summary>Call before building a card, never in between: runs in use must keep their pictures.</summary>
-        public static void Trim()
+        public static void Trim(int keep = 24)
         {
-            if (cache.Count <= 24) return;
+            if (cache.Count <= keep) return;
             foreach (var o in cache.Values) if (o.img != null) o.img.Dispose();
             cache.Clear();
         }

@@ -17,7 +17,7 @@ namespace BetterNotifications
         public TimeSpan Position, Length, StartTime;
         public DateTime PositionAt;
         public double PlaybackRate = 1;
-        public Bitmap Cover;        // 96 px square; owned by the watcher, which may dispose it when the next one comes
+        public Bitmap Cover;        // 160 px square; owned by the watcher, which may dispose it when the next one comes
 
         public string Key { get { return AppId + "\u0001" + Title + "\u0001" + Artist; } }
         public bool HasTimeline { get { return Length >= TimeSpan.FromSeconds(1); } }
@@ -311,7 +311,7 @@ namespace BetterNotifications
 
         static Bitmap Picture(byte[] bytes)
         {
-            try { using (var stream = new MemoryStream(bytes)) using (var img = Image.FromStream(stream)) return Square(img, 96); }
+            try { using (var stream = new MemoryStream(bytes)) using (var img = Image.FromStream(stream)) return Square(img, 160); }
             catch (Exception) { return null; }
         }
 
