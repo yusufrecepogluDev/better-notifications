@@ -31,6 +31,7 @@ namespace BetterNotifications
         List<Entry> fake;
         int first, visible = Most;
         When offered;                   // what the line under the box says, and for which text
+        string offeredAt;               // its moment, in words
         string offeredFor;
         string order;                   // of the rows, and since when
         TimeSpan moved = TimeSpan.FromDays(-1);     // long ago
@@ -135,6 +136,12 @@ namespace BetterNotifications
         /// </summary>
         void Save() { TrySave(); }
 
+        /// <summary>"Press Enter" only while Enter would arrive here.</summary>
+        string Offer()
+        {
+            return Lang.T(Field.Focused ? offered.Guess ? "rem.guess" : "rem.set" : offered.Guess ? "rem.guessclick" : "rem.click", offeredAt);
+        }
+
         bool TrySave()
         {
             if (Engine == null) return false;
@@ -192,10 +199,11 @@ namespace BetterNotifications
             {
                 var found = Understood();
                 bool ok = found != null && found.Utc > now();
-                if (ok) { offered = found; offeredFor = Field.Text; PreviewText = Lang.T(found.Guess ? "rem.guess" : "rem.set", ReminderService.Moment(found.Utc, now(), zone())); }
+                if (ok) { offered = found; offeredFor = Field.Text; offeredAt = ReminderService.Moment(found.Utc, now(), zone()); PreviewText = Offer(); }
                 else PreviewText = Lang.T(found == null ? "rem.notime" : "rem.past");
                 var line = l.Add(Preview, 0, 0, y, w, 24);
                 line.Quiet = !ok;
+                line.KeepsTyping = ok;
                 y += 28;
             }
 
@@ -239,6 +247,7 @@ namespace BetterNotifications
                 {
                     case Box: c.Field(it); break;
                     case Preview:
+                        if (!it.Quiet && offered != null) PreviewText = Offer();      // the keyboard may have come or gone since
                         if (!it.Quiet) c.Plate(r, c.Lit(it) ? 44 : 22, 8);
                         c.Label(PreviewText, new Rectangle(r.X + c.S(10), r.Y, r.Width - c.S(20), r.Height), 12.5f, false, it.Quiet ? 140 : 240);
                         break;

@@ -37,6 +37,7 @@ namespace BetterNotifications
         int tab;                                // 0 to-dos, 1 notes
         public IslandTextField Field { get { return tab == 0 ? todo : note; } }
         public string PreviewText = "";
+        Func<string> preview;                   // makes it anew: it says "press Enter" only while the box has the keyboard
         public List<Row> Shown = new List<Row>();
         readonly int[] first = { int.MaxValue, int.MaxValue };      // too far means the end: the newest
         int lastFirst;                          // how far the list scrolls, as laid out last
@@ -299,16 +300,19 @@ namespace BetterNotifications
                 if (Dropped())
                 {
                     // the line stays where it is, so nothing moves under the mouse
-                    PreviewText = PreviewLine("", todo.Text.Trim(), w, l.K);
-                    l.Add(Preview, 0, 0, y, w, 24);
+                    string typed = todo.Text.Trim();
+                    preview = () => PreviewLine("", typed, w, l.K);
+                    l.Add(Preview, 0, 0, y, w, 24).KeepsTyping = true;
                 }
                 else
                 {
                     offered = found; offeredFor = todo.Text;
-                    PreviewText = PreviewLine(DayName(found.Local, laidDay) + " \u00B7 ", found.Text, w - Cross - 2, l.K);
-                    l.Add(Preview, 0, 0, y, w - Cross - 2, 24);
-                    l.Add(DropDay, 0, w - Cross, y, Cross, 24);
+                    string day = DayName(found.Local, laidDay) + " \u00B7 ";
+                    preview = () => PreviewLine(day, found.Text, w - Cross - 2, l.K);
+                    l.Add(Preview, 0, 0, y, w - Cross - 2, 24).KeepsTyping = true;
+                    l.Add(DropDay, 0, w - Cross, y, Cross, 24).KeepsTyping = true;
                 }
+                PreviewText = preview();
                 y += 28;
             }
             bool loading = fakeLoading || Store != null && Store.Loading;
@@ -340,11 +344,12 @@ namespace BetterNotifications
         }
 
         /// <summary>The line under the box. The day comes first and the hint stays: only the words are cut.</summary>
-        static string PreviewLine(string day, string text, float width, float k)
+        string PreviewLine(string day, string text, float width, float k)
         {
             using (var f = new Font("Segoe UI", 12.5f * k, FontStyle.Regular, GraphicsUnit.Pixel))
             {
-                Func<string, string> line = t => Lang.T("rem.set", day + t);
+                string key = todo.Focused ? "rem.set" : "rem.click";
+                Func<string, string> line = t => Lang.T(key, day + t);
                 float room = (width - 20) * k;
                 text = OneLine(text);
                 if (!Fits(line(text), f, room)) text = Shorten(text, t => Fits(line(t), f, room));
@@ -373,6 +378,7 @@ namespace BetterNotifications
                     case Box: c.Field(it); break;
                     case Preview:
                         c.Plate(r, c.Lit(it) ? 44 : 22, 8);
+                        PreviewText = preview();
                         c.Label(PreviewText, Pad(c, r, 10), 12.5f, false, 240);
                         break;
                     case DropDay: DrawCross(c, it); break;

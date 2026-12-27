@@ -64,7 +64,14 @@ namespace BetterNotifications
                 w.Notes.Switch(false); w.Lay();
                 Eq(true, w.Page.EmptyText != Lang.T("cal.empty") && w.Page.EmptyText.Contains(Lang.T("island.notes")), "says which page is off: " + w.Page.EmptyText);
                 w.Reminders.Switch(false); w.Lay();
-                Eq(true, w.Page.EmptyText.Contains(Lang.T("island.reminders")) && w.Page.EmptyText.Contains(Lang.T("island.notes")), "both: " + w.Page.EmptyText);
+                foreach (var code in Lang.Available.Select(x => x.Key))
+                {
+                    Lang.Use(code);
+                    w.Lay();
+                    Eq(Lang.T("cal.off2", Lang.T("island.reminders"), Lang.T("island.notes")), w.Page.EmptyText, "both, said of two, " + code);
+                    Eq(true, w.Page.EmptyText.Contains(Lang.T("island.reminders")) && w.Page.EmptyText.Contains(Lang.T("island.notes")), "and named, " + code);
+                }
+                Lang.Use("en");
             }
             using (var w = new Wall())
             {

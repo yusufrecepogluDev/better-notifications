@@ -63,6 +63,7 @@ namespace BetterNotifications
         public void SetDraft(int which, string text)
         {
             lock (gate) { if (drafts[which] == (text ?? "")) return; drafts[which] = text ?? ""; }
+            if (string.IsNullOrEmpty(text)) file.ForgetBackup();      // what was deleted must not live on there
             file.Changed();
         }
 
@@ -183,8 +184,6 @@ namespace BetterNotifications
                 bool whole = n != null && data.ContainsKey("todos");
                 // something typed while the file could not be read: keep both
                 if (merge && !string.IsNullOrEmpty(n) && note != n && !note.StartsWith(n + "\n")) { if (note.Length > 0) file.Changed(); note = note.Length == 0 ? n : n + "\n" + note; }
-                // what has been typed meanwhile is newer
-                for (int i = 0; merge && i < 2; i++) if (drafts[i].Length == 0) drafts[i] = Json.At(data, DraftKeys[i]) as string ?? "";
                 var read = new List<Todo>();
                 foreach (var o in Json.List(data, "todos"))
                 {
@@ -193,6 +192,17 @@ namespace BetterNotifications
                     DateTime day;
                     bool has = DateTime.TryParseExact(Json.Str(o, "day") ?? "", "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out day);
                     if (!todos.Any(t => t.Id == id) && !read.Any(t => t.Id == id)) read.Add(new Todo { Id = id, Text = text, Done = Json.Flag(o, false, "done"), Day = has ? day : (DateTime?)null });
+                }
+                // What has been typed while the file could not be read stays in the box; the saved draft then becomes a line
+                for (int i = 0; merge && i < 2; i++)
+                {
+                    var old = Json.At(data, DraftKeys[i]) as string;
+                    if (string.IsNullOrEmpty(old)) continue;
+                    if (drafts[i].Length == 0) { drafts[i] = old; continue; }
+                    if (drafts[i].StartsWith(old, StringComparison.Ordinal)) continue;
+                    if (i == 0) read.Add(new Todo { Id = Guid.NewGuid().ToString("N"), Text = old });
+                    else note = note.Length == 0 ? old : note + "\n" + old;
+                    file.Changed();
                 }
                 // the saved ones first, then what was added meanwhile
                 if (merge) todos.InsertRange(0, read);

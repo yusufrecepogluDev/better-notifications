@@ -17,7 +17,7 @@ namespace BetterNotifications
             IslandPanel.DoubleClickTime = () => 200;        // not this computer's
             try
             {
-                foreach (var test in new Action[] { NotesTyping, NotesShownIsSaved, NotesList, NotesShort, NotesWrongRow, NotesLoading, NotesSwitch, NotesMidnight, NotesInIsland, NotesLanguages, NotesClickSave, NotesTimeKept, NotesDayShown, NotesDayDropped, NotesOneStep, NotesCut, NotesVeryLong, NotesBlankLines, NotesDrafts, NotesDoubleClick, NotesLoadingQuiet })
+                foreach (var test in new Action[] { NotesTyping, NotesShownIsSaved, NotesList, NotesShort, NotesWrongRow, NotesLoading, NotesSwitch, NotesMidnight, NotesInIsland, NotesLanguages, NotesClickSave, NotesTimeKept, NotesDayShown, NotesDayDropped, NotesOneStep, NotesCut, NotesVeryLong, NotesBlankLines, NotesDrafts, NotesDoubleClick, NotesLoadingQuiet, NotesKeyboard, NotesOldDraft, NotesDraftGone })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -91,7 +91,7 @@ namespace BetterNotifications
                 d.Type(string.Join(" ", Enumerable.Repeat("long", 30)) + " tomorrow"); 
                 var line = d.Lay().Find(NotesPanel.Preview);
                 string p = d.Page.PreviewText;
-                Eq(true, p.StartsWith(Lang.T("rem.tomorrow") + " \u00B7 long") && p.Contains("\u2026") && p.EndsWith(Lang.T("rem.set", "")), "the day comes first and only the text is cut: " + p);
+                Eq(true, p.StartsWith(Lang.T("rem.tomorrow") + " \u00B7 long") && p.Contains("\u2026") && p.EndsWith(Lang.T("rem.click", "")), "the day comes first and only the text is cut: " + p);
                 using (var f = new Font("Segoe UI", 12.5f, FontStyle.Regular, GraphicsUnit.Pixel))
                     Eq(true, TextRun.Measure(p, f) <= line.Rect.Width - 20, "and it fits");
             }
@@ -107,7 +107,7 @@ namespace BetterNotifications
                 var before = l.Find(NotesPanel.Preview).Rect.Y;
                 d.Press(NotesPanel.DropDay);
                 l = d.Lay();
-                Eq(Lang.T("rem.set", "buy Friday night lights dvd"), d.Page.PreviewText, "then it is offered as typed");
+                Eq(Lang.T("rem.click", "buy Friday night lights dvd"), d.Page.PreviewText, "then it is offered as typed");
                 Eq(true, l.Find(NotesPanel.DropDay) == null && l.Find(NotesPanel.Preview).Rect.Y == before, "the line stays where it was");
                 d.Press(NotesPanel.Preview);
                 Eq(0, d.Service.Store.Todos.Count, "a double click on the cross saves nothing");
@@ -243,13 +243,93 @@ namespace BetterNotifications
             }
         }
 
+        static void NotesKeyboard()
+        {
+            using (var d = new Pad())
+            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
+            {
+                f.Registry = new[] { new PanelInfo("notes", true, () => d.Page) };
+                f.RunHeadless(false);
+                f.Open_();
+                Action<int> click = id => { var it = f.CurrentLayout.Panel.Find(id); f.Press_(it); f.Release_(it); };
+                Func<string> line = () => { using (var b = f.Snapshot()) return d.Page.PreviewText; };
+                string day = Lang.T("rem.tomorrow") + " \u00B7 milk";
+
+                d.Page.Field.Insert("milk tomorrow");
+                Eq(Lang.T("rem.click", day), line(), "without the keyboard it does not say Enter");
+                click(NotesPanel.DropDay);
+                Eq(false, d.Page.Field.Focused, "and a click on the cross takes no keyboard");
+                d.Pass(1); click(NotesPanel.Preview);
+                Eq(1, d.Service.Store.Todos.Count, "a click saves");
+
+                f.Type_(f.CurrentLayout.Panel.Find(NotesPanel.Box));
+                d.Page.Field.Insert("milk tomorrow");
+                Eq(Lang.T("rem.set", day), line(), "in the box: press Enter");
+                click(NotesPanel.DropDay);
+                Eq(true, d.Page.Field.Focused, "the cross leaves the keyboard in the box");
+                Eq(Lang.T("rem.set", "milk tomorrow"), line(), "so Enter still arrives");
+                d.Pass(1); click(NotesPanel.Preview);
+                Eq(true, d.Page.Field.Focused && d.Service.Store.Todos.Count == 2, "and so does the line itself");
+                d.Page.Field.Insert("x tomorrow");
+                d.Page.Field.Key(Keys.Escape, false, false);
+                Eq(Lang.T("rem.click", Lang.T("rem.tomorrow") + " \u00B7 x"), line(), "after Esc: click");
+                f.Type_(f.CurrentLayout.Panel.Find(NotesPanel.Box));
+                d.Pass(1); click(NotesPanel.Tab);
+                Eq(false, d.Page.Field.Focused, "any other button ends the typing as before");
+            }
+        }
+
+        static void NotesOldDraft()
+        {
+            using (var d = new Pad())
+            {
+                d.Page.Field.Insert("old to-do");
+                d.Tab(1); d.Page.Field.Insert("old note");
+                d.Page.Dispose(); d.Service.Dispose();
+                using (new FileStream(Path.Combine(d.Dir, "notes.json"), FileMode.Open, FileAccess.Read, FileShare.None))
+                {
+                    d.Service = new NoteService(d.Dir, a => a());
+                    d.Service.Switch(true);
+                    d.Page = new NotesPanel(d.Service, () => d.Zone, () => d.Now, () => d.Uptime);
+                    d.Lay(); d.Page.Field.Insert("new to-do");
+                    d.Tab(1); d.Page.Field.Insert("new note");
+                }
+                d.Service.Flush(); d.Lay();
+                Eq("new note|old note", d.Page.Field.Text + "|" + d.Service.Store.Note, "a saved draft is kept beside what was typed while it could not be read");
+                Eq("old to-do", string.Join(",", d.Service.Store.Todos.Select(t => t.Text)), "also the to-do one");
+                d.Restart(); d.Lay();
+                Eq("new to-do 1 old note", d.Page.Field.Text + " " + d.Service.Store.Todos.Count + " " + d.Service.Store.Note, "once");
+            }
+        }
+
+        static void NotesDraftGone()
+        {
+            using (var d = new Pad())
+            {
+                Func<string, bool> has = what => Directory.GetFiles(d.Dir).Any(f => File.ReadAllText(f).Contains(what));
+                d.Add("kept");
+                d.Page.Field.Insert("secret"); d.Service.Flush();
+                d.Page.Field.Insert(" more"); d.Service.Flush();
+                for (int i = d.Page.Field.Text.Length; i > 0; i--) d.Page.Field.Key(Keys.Back, false, false);
+                d.Service.Flush();
+                Eq(false, has("secret"), "a deleted draft is in no file, the .bak neither");
+                Eq(true, File.ReadAllText(Path.Combine(d.Dir, "notes.json.bak")).Contains("kept"), "which is still a copy of the rest");
+                d.Tab(1);
+                d.Page.Field.Insert("private tomorrow"); d.Service.Flush();
+                d.Enter(); d.Service.Flush();
+                Eq(false, File.ReadAllText(Path.Combine(d.Dir, "notes.json.bak")).Contains("\"noteDraft\":\"private"), "nor after it was submitted");
+                Lang.Use("en");
+                Eq(true, Lang.T("island.notes.help").Contains("not yet added"), "the help says that unfinished text is kept");
+            }
+        }
+
         static void NotesTyping()
         {
             using (var d = new Pad())
             {
                 Eq(true, d.Lay().Find(NotesPanel.Empty) != null && d.Lay().Find(NotesPanel.Box) != null, "an empty page: a box and a line that says so");
                 d.Type("buy milk tomorrow"); d.Lay();
-                Eq(Lang.T("rem.set", Lang.T("rem.tomorrow") + " \u00B7 buy milk"), d.Page.PreviewText, "the day is shown before saving");
+                Eq(Lang.T("rem.click", Lang.T("rem.tomorrow") + " \u00B7 buy milk"), d.Page.PreviewText, "the day is shown before saving");
                 d.Enter(); d.Lay();
                 var t = d.Service.Store.Todos.Single();
                 Eq("buy milk 2026-12-28 ", t.Text + " " + t.Day.Value.ToString("yyyy-MM-dd") + " " + d.Page.Field.Text, "saved as shown, box empty");

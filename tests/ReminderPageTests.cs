@@ -17,7 +17,7 @@ namespace BetterNotifications
             IslandPanel.DoubleClickTime = () => 200;        // not this computer's
             try
             {
-                foreach (var test in new Action[] { PageTyping, PageLists, PageSwitch, PageDelivery, PageCard, PageInIsland, PageLanguages, PageShownIsSaved, PageLocked, PageNothingLost, PageZone, PageWrongRow, PageReplaced, PageLengthFirst, PageCardLate, PageWords, PageNoWaiting, PageOldRings, PageUnitWords, PagePresetThenPause, PageClickSave, PageDoubleClick })
+                foreach (var test in new Action[] { PageTyping, PageLists, PageSwitch, PageDelivery, PageCard, PageInIsland, PageLanguages, PageShownIsSaved, PageLocked, PageNothingLost, PageZone, PageWrongRow, PageReplaced, PageLengthFirst, PageCardLate, PageWords, PageNoWaiting, PageOldRings, PageUnitWords, PagePresetThenPause, PageClickSave, PageDoubleClick, PageKeyboard })
                 {
                     Lang.Use("en");
                     try { test(); }
@@ -372,6 +372,31 @@ namespace BetterNotifications
                     Eq("b,c", d.Titles(), "Windows' double click time counts when it is longer");
                 }
                 finally { IslandPanel.DoubleClickTime = () => 200; }
+            }
+        }
+
+        static void PageKeyboard()
+        {
+            using (var d = new Desk())
+            using (var f = new IslandForm(new Settings { Island = IslandMode.Compact, IslandMedia = false, IslandDiscord = false, IslandHub = false }, x => x(), Path.Combine(d.Dir, "i.ini"), Path.Combine(d.Dir, "d.dat"), new FakeWorld()))
+            {
+                var page = new ReminderPanel(d.Service, () => TimeZoneInfo.Utc);
+                f.Registry = new[] { new PanelInfo("reminders", true, () => page) };
+                f.RunHeadless(false);
+                f.Open_();
+                Func<string> line = () => { using (var b = f.Snapshot()) return page.PreviewText; };
+                string at = ReminderService.Moment(Sunday.AddMinutes(20), Sunday, TimeZoneInfo.Utc);
+                page.Field.Insert("tea in 20 min");
+                Eq(Lang.T("rem.click", at), line(), "without the keyboard it does not say Enter");
+                f.Type_(f.CurrentLayout.Panel.Find(ReminderPanel.Box));
+                Eq(Lang.T("rem.set", at), line(), "in the box it does");
+                var it = f.CurrentLayout.Panel.Find(ReminderPanel.Preview);
+                f.Press_(it); f.Release_(it);
+                Eq(true, page.Field.Focused && d.Service.Engine.All.Count == 1, "a click on the line saves and the keyboard stays");
+                page.Field.Insert("dinner tomorrow evening");
+                Eq(true, line().Contains("Enter"), "a guess, in the box: " + line());
+                page.Field.Key(Keys.Escape, false, false);
+                Eq(true, !line().Contains("Enter") && line().Contains("?"), "and outside it: " + line());
             }
         }
 

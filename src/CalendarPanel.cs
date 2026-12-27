@@ -127,7 +127,7 @@ namespace BetterNotifications
             var off = new List<string>();
             if (engine == null) off.Add(Lang.T("island.reminders"));
             if (store == null) off.Add(Lang.T("island.notes"));
-            string text = off.Count == 0 ? "" : Lang.T("cal.off", string.Join(", ", off));
+            string text = off.Count == 0 ? "" : off.Count == 1 ? Lang.T("cal.off", off[0]) : Lang.T("cal.off2", off[0], off[1]);
             if (engine != null && engine.Loading || store != null && store.Loading) text += (text.Length > 0 ? " \u00B7 " : "") + Lang.T("cal.loading");
             return text;
         }
