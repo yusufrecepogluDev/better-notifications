@@ -1134,6 +1134,7 @@ namespace BetterNotifications
         void Rebuild(IslandPanel p)
         {
             if (IsDisposed || !shown || !expanded || p != panel || !p.IsOpen || settling) return;
+            Pace(p);
             if (inPanel) changed = true; else Rebuild();
         }
 
@@ -1382,9 +1383,16 @@ namespace BetterNotifications
             var p = panel;
             p.IsOpen = true;
             settling = true;        // the page is laid out right after this anyway
+            try { Ask(p, "Opened", p.Opened); Pace(p); } finally { settling = false; }
+        }
+
+        /// <summary>Ticks as often as the page asks now.</summary>
+        void Pace(IslandPanel p)
+        {
             int every = 0;
-            try { Ask(p, "Opened", p.Opened); Ask(p, "TickMs", () => every = p.TickMs); } finally { settling = false; }
-            if (every > 0 && p.IsOpen) { tickTimer.Interval = every; tickTimer.Start(); }
+            Ask(p, "TickMs", () => every = p.TickMs);
+            if (every <= 0 || !p.IsOpen) tickTimer.Stop();
+            else if (!tickTimer.Enabled || tickTimer.Interval != every) { tickTimer.Interval = every; tickTimer.Start(); }
         }
 
         void ClosePanel()

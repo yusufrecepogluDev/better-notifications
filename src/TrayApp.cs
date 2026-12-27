@@ -8,7 +8,7 @@ using System.Windows.Forms;
 namespace BetterNotifications
 {
     /// <summary>Connects everything: watcher, card, edge effect, sound, tray icon and the settings window.</summary>
-    class TrayApp : ApplicationContext
+    partial class TrayApp : ApplicationContext
     {
         public Settings Settings { get; private set; }      // owned by the UI thread
         public const string Url = "https://github.com/yusufrecepogluDev/better-notifications";
@@ -98,6 +98,7 @@ namespace BetterNotifications
             Microsoft.Win32.SystemEvents.SessionEnding += OnSessionEnding;
             watcher.Start();
             calls.Start();
+            StartReminders();
             island.Update(Settings.Clone());
             tray.Visible = true;
             Status();
@@ -200,7 +201,7 @@ namespace BetterNotifications
             overlay.SetPending(allowed ? pending : 0);
         }
 
-        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); }
+        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); }
 
         void Alert(Toast t, Settings test)
         {
@@ -248,6 +249,7 @@ namespace BetterNotifications
             overlay.Update(c);
             calls.HideRing = c.HideCallWindow;
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
+            ApplyReminders();
             island.Update(c);
             UpdateBadge();
             watcher.Update(c);
@@ -436,6 +438,7 @@ namespace BetterNotifications
             tray.Visible = false;
             tray.Dispose();
             island.Dispose();
+            reminders.Dispose();
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();

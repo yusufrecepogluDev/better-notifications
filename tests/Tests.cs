@@ -48,6 +48,7 @@ namespace BetterNotifications
             if (part == "" || part == "island") Island();
             if (part == "" || part == "clip") Clips();
             if (part == "" || part == "reminders") ReminderTests();
+            if (part == "" || part == "reminderpage") ReminderPageTests();
             if (part == "" || part == "status") Status();
             int link;
             if (part == "") IslandLink(-1);

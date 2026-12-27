@@ -31,6 +31,7 @@ namespace BetterNotifications
         public int Count = 1;           // unread from the same source
         public AlertLevel Alert = AlertLevel.Full;
         public bool Important;          // from someone on the list of important people
+        public string Own;              // a card of the app itself (a reminder): its second line
 
         /// <summary>The name shown to the user as the source: "WhatsApp", "youtube.com".</summary>
         public string Source

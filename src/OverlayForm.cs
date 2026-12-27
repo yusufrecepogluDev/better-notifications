@@ -395,6 +395,12 @@ namespace BetterNotifications
         public static void CardText(Toast t, CardContent content, bool nameAllowed, out string head, out string line)
         {
             bool call = t.Kind == ToastKind.Call;
+            if (t.Own != null)
+            {
+                head = nameAllowed && content != CardContent.AppOnly && t.Title.Length > 0 ? t.Title : t.Source;
+                line = t.Own;
+                return;
+            }
             if (!nameAllowed || content == CardContent.AppOnly || t.Title.Length == 0)
             {
                 head = t.Source;
