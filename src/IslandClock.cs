@@ -10,7 +10,9 @@ namespace BetterNotifications
         public static string Time(DateTime now, CultureInfo windows) { return now.ToString("t", windows); }
 
         /// <summary>In the language of the app, in the order of that language ("island.clock.pattern").</summary>
-        public static string Date(DateTime now)
+        public static string Date(DateTime now) { return Date(now, "island.clock.pattern"); }
+
+        public static string Date(DateTime now, string pattern)
         {
             CultureInfo c;
             try { c = (CultureInfo)CultureInfo.GetCultureInfo(Lang.Code).Clone(); } catch (CultureNotFoundException) { c = (CultureInfo)CultureInfo.InvariantCulture.Clone(); }
@@ -20,7 +22,7 @@ namespace BetterNotifications
                     var g = cal as GregorianCalendar;
                     if (g != null && g.CalendarType == GregorianCalendarTypes.Localized) { c.DateTimeFormat.Calendar = cal; break; }       // the others have English names
                 }
-            return now.ToString(Lang.T("island.clock.pattern"), c);
+            return now.ToString(Lang.T(pattern), c);
         }
 
         /// <summary>Until just after the next full minute.</summary>

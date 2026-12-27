@@ -57,6 +57,9 @@ namespace BetterNotifications
         /// <summary>The newest card, shown or not.</summary>
         public Toast Current { get { return toast; } }
 
+        /// <summary>A card is on the screen.</summary>
+        public bool Up { get { return mode != Mode.Hidden; } }
+
         /// <summary>A call is ringing and its card is up.</summary>
         public bool Ringing { get { return toast.Ringing && (mode == Mode.In || mode == Mode.Hold); } }
 
@@ -397,8 +400,9 @@ namespace BetterNotifications
             bool call = t.Kind == ToastKind.Call;
             if (t.Own != null)
             {
-                head = nameAllowed && content != CardContent.AppOnly && t.Title.Length > 0 ? t.Title : t.Source;
-                line = t.Own;
+                bool named = nameAllowed && content != CardContent.AppOnly && t.Title.Length > 0;
+                head = named ? t.Title : t.Source;
+                line = named ? t.Own : t.OwnAlone;
                 return;
             }
             if (!nameAllowed || content == CardContent.AppOnly || t.Title.Length == 0)

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Linq;
+using System.Text.RegularExpressions;
 
 namespace BetterNotifications
 {
@@ -20,7 +21,7 @@ namespace BetterNotifications
         }
 
         ReminderService source;
-        TimeZoneInfo zone = TimeZoneInfo.Local;
+        Func<TimeZoneInfo> zone;        // asked every time: it changes when the user travels
         Func<DateTime> now;
         public readonly IslandTextField Field = new IslandTextField { MaxLength = 200 };
         /// <summary>The line under the box, as it was laid out last.</summary>
@@ -29,10 +30,15 @@ namespace BetterNotifications
         public List<Entry> Shown = new List<Entry>();
         List<Entry> fake;
         int first, visible = Most;
+        When offered;                   // what the line under the box says, and for which text
+        string offeredFor;
+        string order;                   // of the rows, and since when
+        TimeSpan moved = TimeSpan.FromDays(-1);     // long ago
+        static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(400);
 
-        public ReminderPanel() : this(null, TimeZoneInfo.Local) { }
+        public ReminderPanel() : this(null, () => TimeZoneInfo.Local) { }
 
-        public ReminderPanel(ReminderService source, TimeZoneInfo zone)
+        public ReminderPanel(ReminderService source, Func<TimeZoneInfo> zone)
         {
             this.zone = zone;
             now = () => this.source == null ? DateTime.UtcNow : this.source.Now;
@@ -57,6 +63,7 @@ namespace BetterNotifications
         public override void Closed()
         {
             first = 0;
+            order = null;
             if (Engine != null && Engine.All.Any(r => r.Done)) Engine.ClearDone();       // ticked off: kept only while it can still be undone
         }
 
@@ -64,38 +71,69 @@ namespace BetterNotifications
 
         /// <summary>Only a running timer changes by the second.</summary>
         public override int TickMs { get { return Engine != null && Engine.Timers.Any(t => !t.Paused) ? 500 : 0; } }
+        public override void Tick() { OnChanged(); }       // the time left is worked out when the page is laid out
+
+        /// <summary>A clock, with a red dot while something is due and not dealt with: a card may have been missed.</summary>
+        public override void DrawIcon(Graphics g, RectangleF r, Color c)
+        {
+            DrawClock(g, r, c, Math.Max(1.4f, r.Width * .09f));
+            if (Engine == null || !Engine.AnyDue) return;
+            float d = r.Width * .42f;
+            using (var br = new SolidBrush(IslandIcons.Alert)) g.FillEllipse(br, r.Right - d * .8f, r.Y - d * .2f, d, d);
+        }
+
+        static void DrawClock(Graphics g, RectangleF r, Color c, float width)
+        {
+            using (var pen = new Pen(c, width) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+            {
+                float mx = r.X + r.Width / 2, my = r.Y + r.Height / 2;
+                g.DrawEllipse(pen, r.X + r.Width * .06f, r.Y + r.Height * .06f, r.Width * .88f, r.Height * .88f);
+                g.DrawLine(pen, mx, my, mx, my - r.Height * .26f);
+                g.DrawLine(pen, mx, my, mx + r.Width * .2f, my);
+            }
+        }
 
         // ------------------------------------------------------------------ what is typed
 
         When Understood()
         {
             if (Field.Text.Trim().Length == 0) return null;
-            return WhenText.Parse(Field.Text, now(), Lang.Code, zone) ?? LengthFirst();
+            return WhenText.Parse(Field.Text, now(), Lang.Code, zone()) ?? LengthFirst();
         }
+
+        // what comes again and again, or before something, is not "in so many minutes"
+        static readonly Regex NotAhead = new Regex(@"(?<![\p{L}\p{M}])(?:her|hergün|hergun|önce|once|evvel|ago|before|every|each|daily|weekly|hourly|vorher|avant|antes|prima|назад|قبل)(?![\p{L}\p{M}])|前|전",
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         /// <summary>"20 dk \u00E7ay": to the engine a length without "later" may be how long something takes, so here it is only offered.</summary>
         When LengthFirst()
         {
+            if (NotAhead.IsMatch(Field.Text)) return null;
             var words = Field.Text.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
             if (words.Length < 2 || !char.IsDigit(words[0][0])) return null;
             for (int n = Math.Min(4, words.Length - 1); n > 0; n--)
             {
-                var w = WhenText.Parse(string.Join(" ", words, 0, n), now(), Lang.Code, zone);
+                var w = WhenText.Parse(string.Join(" ", words, 0, n), now(), Lang.Code, zone());
                 if (w == null || w.Text.Length > 0) continue;
                 w.Text = string.Join(" ", words, n, words.Length - n);
+                if (WhenText.ParseDay(w.Text, now(), Lang.Code, zone()) != null) return null;      // "20 min tomorrow": which of the two?
                 w.Guess = true;
                 return w;
             }
             return null;
         }
 
-        /// <summary>Enter, or a click on the line under the box, which by then shows what will be saved.</summary>
+        /// <summary>
+        /// Enter, or a click on the line under the box: saves what that line says. If it says something about another text, or its
+        /// time has passed, the line is made again and the next Enter counts.
+        /// </summary>
         void Save()
         {
-            var w = Understood();
-            if (w == null || w.Utc <= now() || Engine == null) return;
-            Engine.Add(w.Text, w.Utc);
+            if (Engine == null) return;
+            if (offered == null || offeredFor != Field.Text || offered.Utc <= now()) { OnChanged(); return; }
+            Engine.Add(offered.Text, offered.Utc);
             Field.Text = "";
+            offered = null;
             first = 0;
             OnChanged();
         }
@@ -122,11 +160,11 @@ namespace BetterNotifications
             foreach (var r in source.Rung)
                 list.Add(new Entry { Id = r.Id, Timer = true, Due = true, Title = r.Text.Length > 0 ? r.Text : Lang.T("rem.timeronly"), Sub = Lang.T("rem.timeup") });
             foreach (var r in all.Where(x => !x.Done && x.Due <= at))
-                list.Add(new Entry { Id = r.Id, Due = true, Title = Name(r.Text), Sub = Lang.T("rem.due", ReminderService.Moment(r.Due, at, zone)) });
+                list.Add(new Entry { Id = r.Id, Due = true, Title = Name(r.Text), Sub = Lang.T("rem.due", ReminderService.Moment(r.Due, at, zone())) });
             foreach (var t in Engine.Timers)
                 list.Add(new Entry { Id = t.Id, Timer = true, Paused = t.Paused, Title = Name(t.Text, t.Length), Sub = Left(Engine.Left(t)) + (t.Paused ? "  ·  " + Lang.T("rem.paused") : "") });
             foreach (var r in all.Where(x => !x.Done && x.Due > at).Concat(all.Where(x => x.Done)))
-                list.Add(new Entry { Id = r.Id, Done = r.Done, Title = Name(r.Text), Sub = ReminderService.Moment(r.Due, at, zone) });
+                list.Add(new Entry { Id = r.Id, Done = r.Done, Title = Name(r.Text), Sub = ReminderService.Moment(r.Due, at, zone()) });
             return list;
         }
 
@@ -139,15 +177,15 @@ namespace BetterNotifications
             y += 36;
 
             PreviewText = "";
+            offered = null;
             if (Field.Text.Trim().Length > 0)
             {
                 var found = Understood();
                 bool ok = found != null && found.Utc > now();
-                if (ok) PreviewText = Lang.T(found.Guess ? "rem.guess" : "rem.set", ReminderService.Moment(found.Utc, now(), zone));
+                if (ok) { offered = found; offeredFor = Field.Text; PreviewText = Lang.T(found.Guess ? "rem.guess" : "rem.set", ReminderService.Moment(found.Utc, now(), zone())); }
                 else PreviewText = Lang.T(found == null ? "rem.notime" : "rem.past");
                 var line = l.Add(Preview, 0, 0, y, w, 24);
                 line.Quiet = !ok;
-                line.Tag = found;
                 y += 28;
             }
 
@@ -159,6 +197,9 @@ namespace BetterNotifications
             y += 32;
 
             Shown = Entries();
+            string ids = string.Join(" ", Shown.Select(e => e.Id));
+            if (order != null && order != ids) moved = source.Uptime;
+            order = fake == null ? ids : null;
             if (Shown.Count == 0) { l.Text(Empty, 0, 0, y, w, PanelLayout.Row); return y + PanelLayout.Row; }
             visible = Math.Max(1, Math.Min(Most, (int)((l.MostHeight - y) / RowHeight)));
             first = Math.Max(0, Math.Min(first, Shown.Count - visible));
@@ -172,6 +213,7 @@ namespace BetterNotifications
                 if (e.Timer && !e.Due) l.Add(Pause, i, x -= 30, top, 28, 28);
                 else l.Add(Done, i, x -= 30, top, 28, 28);
                 if (e.Due) l.Add(Snooze, i, x -= 36, top, 34, 28);
+                foreach (var b in l.Items) if (b.Index == i && b.Id >= Pause && b.Id <= Remove) b.Tag = e.Id;
             }
             return y;
         }
@@ -218,14 +260,7 @@ namespace BetterNotifications
             int left = c.Rtl ? buttons.Max(b => b.Rect.Right) + c.S(6) : r.X + c.S(30), right = c.Rtl ? r.Right - c.S(30) : buttons.Min(b => b.Rect.X) - c.S(6);
             var mark = c.Middle(new Rectangle(c.Rtl ? r.Right - c.S(28) : r.X + c.S(4), r.Y, c.S(22), r.Height), 14);
             var ink = e.Due ? IslandIcons.Alert : IslandCanvas.White(e.Done || e.Paused ? 90 : 170);
-            if (e.Timer)
-                using (var pen = new Pen(ink, Math.Max(1.2f, 1.3f * c.K)) { StartCap = LineCap.Round, EndCap = LineCap.Round })
-                {
-                    c.G.DrawEllipse(pen, mark);
-                    float mx = mark.X + mark.Width / 2, my = mark.Y + mark.Height / 2;
-                    c.G.DrawLine(pen, mx, my, mx, my - mark.Height * .28f);
-                    c.G.DrawLine(pen, mx, my, mx + mark.Width * .22f, my);
-                }
+            if (e.Timer) DrawClock(c.G, mark, ink, Math.Max(1.2f, 1.3f * c.K));
             else IslandIcons.Draw(c.G, Glyph.Bell, mark, ink, false, e.Due);
             c.Label(e.Title, new Rectangle(left, r.Y + c.S(2), right - left, c.S(18)), IslandCanvas.Body, false, e.Done ? 110 : 240);
             c.Label(e.Sub, new Rectangle(left, r.Y + c.S(19), right - left, c.S(16)), IslandCanvas.Small, false, e.Done ? 80 : e.Due ? 220 : 150);
@@ -258,8 +293,10 @@ namespace BetterNotifications
             }
             else
             {
-                if (it.Id < Pause || it.Index >= Shown.Count) return;
-                var e = Shown[it.Index];
+                // by what it was made for, not by its place; and not while rows have just jumped under the mouse
+                string id = it.Tag as string;
+                var e = Shown.Find(x => x.Id == id);
+                if (e == null || it.Id < Pause || source.Uptime - moved < Settle) return;
                 switch (it.Id)
                 {
                     case Pause: if (e.Paused) Engine.Resume(e.Id); else Engine.Pause(e.Id); break;
@@ -282,7 +319,7 @@ namespace BetterNotifications
         {
             var at = new DateTime(2030, 3, 14, 21, 7, 0, DateTimeKind.Utc);
             now = () => at;
-            zone = TimeZoneInfo.Utc;
+            zone = () => TimeZoneInfo.Utc;
             Field.Hint = Lang.T("rem.hint");
             bool tr = Lang.Code == "tr", ar = Lang.Code == "ar";
             Field.Text = scene == "typing" ? tr ? "yarın 9'da dişçi" : ar ? "بعد 20 دقيقة شاي" : "tea in 20 min"
@@ -295,12 +332,12 @@ namespace BetterNotifications
             if (scene == "due")
             {
                 fake.Add(new Entry { Id = "1", Timer = true, Due = true, Title = tea, Sub = Lang.T("rem.timeup") });
-                fake.Add(new Entry { Id = "2", Due = true, Title = wash, Sub = Lang.T("rem.due", ReminderService.Moment(at.AddMinutes(-7), at, zone)) });
+                fake.Add(new Entry { Id = "2", Due = true, Title = wash, Sub = Lang.T("rem.due", ReminderService.Moment(at.AddMinutes(-7), at, zone())) });
             }
             fake.Add(new Entry { Id = "3", Timer = true, Title = tea, Sub = "4:12" });
             fake.Add(new Entry { Id = "4", Timer = true, Paused = true, Title = Lang.T("rem.timer", 15), Sub = "11:40  ·  " + Lang.T("rem.paused") });
-            fake.Add(new Entry { Id = "5", Title = dentist, Sub = ReminderService.Moment(at.AddHours(12), at, zone) });
-            fake.Add(new Entry { Id = "6", Done = true, Title = wash, Sub = ReminderService.Moment(at.AddDays(8), at, zone) });
+            fake.Add(new Entry { Id = "5", Title = dentist, Sub = ReminderService.Moment(at.AddHours(12), at, zone()) });
+            fake.Add(new Entry { Id = "6", Done = true, Title = wash, Sub = ReminderService.Moment(at.AddDays(8), at, zone()) });
         }
     }
 }

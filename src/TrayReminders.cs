@@ -12,15 +12,18 @@ namespace BetterNotifications
         void StartReminders()
         {
             reminders = ReminderService.Current = new ReminderService(Settings.Dir, () => new SystemAlarm(), OnUi);
-            reminders.Due += rings =>
-            {
-                // "Only in fullscreen" keeps the card off the desktop; the closed island can still say it, silently
-                if (Settings.OnlyInGame && !paused && !Settings.IsQuiet(DateTime.Now))
-                    island.Flash(new FlashInfo { Kind = "reminder", Glyph = Glyph.Bell, On = true, Ms = 5000, Text = rings[0].Text.Length > 0 ? rings[0].Text : Lang.T("rem.timeup") });
-                DeliverReminders();
-            };
+            reminders.Due += rings => DeliverReminders();
             badgeTimer.Tick += delegate { DeliverReminders(); };      // held back ones; this timer runs anyway
+            Microsoft.Win32.SystemEvents.SessionSwitch += OnLock;
             ApplyReminders();
+        }
+
+        void OnLock(object sender, Microsoft.Win32.SessionSwitchEventArgs e) { OnUi(() => reminders.Session(e.Reason)); }
+
+        void StopReminders()
+        {
+            Microsoft.Win32.SystemEvents.SessionSwitch -= OnLock;
+            reminders.Dispose();
         }
 
         void ApplyReminders() { reminders.Switch(Settings.PageOn(IslandPanels.Find("reminders"))); }
@@ -28,11 +31,14 @@ namespace BetterNotifications
         void DeliverReminders()
         {
             if (!reminders.Waiting) return;
-            var gate = ReminderService.Gate(paused, Settings.IsQuiet(DateTime.Now), Settings.OnlyInGame,
-                Settings.OnlyInGame && Native.IsFullscreenForeground(), Native.IsExclusiveFullscreen(), overlay.Ringing);
-            reminders.Deliver(gate,
-                rings => Alert(ReminderService.Card(rings, reminders.Now, TimeZoneInfo.Local), null),
-                () => Chime.Play(Settings, Settings.Sound, true));
+            var gate = ReminderService.Gate(paused, Settings.IsQuiet(DateTime.Now), reminders.Locked, Native.IsExclusiveFullscreen(), overlay.Ringing);
+            reminders.Deliver(gate, rings =>
+            {
+                var t = ReminderService.Card(rings, reminders.Now, TimeZoneInfo.Local);
+                Alert(t, null);
+                return overlay.Up && overlay.Current == t;       // a card that could not be drawn is not "shown"
+            },
+            () => Chime.Play(Settings, Settings.Sound, true));
         }
     }
 }

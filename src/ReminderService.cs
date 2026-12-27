@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Drawing;
 using System.Linq;
 
 namespace BetterNotifications
@@ -21,38 +22,57 @@ namespace BetterNotifications
         readonly Func<IAlarm> clock;
         readonly Action<Action> post;
         IAlarm alarm;
-        // The engine forgets a timer that rang (but for snoozing it); it stays here until dealt with, for this run
-        readonly List<Ring> rung = new List<Ring>();
+        Reminders engine;            // kept while switched off, so that nothing has to be written there and then
+        bool on;
+        int switches;                // a ring from before the last switch is not for now
         readonly List<Ring> waiting = new List<Ring>();      // rang, no card yet
-        readonly HashSet<Ring> sounded = new HashSet<Ring>();
+        readonly HashSet<Ring> sounded = new HashSet<Ring>(), repeats = new HashSet<Ring>();
+        // shown but perhaps not seen: once more after a while, if it is still not dealt with
+        readonly List<KeyValuePair<TimeSpan, Ring>> again = new List<KeyValuePair<TimeSpan, Ring>>();
+        public static readonly TimeSpan Again = TimeSpan.FromMinutes(5);
 
-        public Reminders Engine { get; private set; }        // null while switched off
+        public Reminders Engine { get { return on ? engine : null; } }        // null while switched off
         public event Action Changed;
         /// <summary>Something has just come due.</summary>
         public event Action<IList<Ring>> Due;
+        /// <summary>Nobody can see a card now.</summary>
+        public bool Locked { get; private set; }
 
         public ReminderService(string folder, Func<IAlarm> clock, Action<Action> post) { this.folder = folder; this.clock = clock; this.post = post; }
 
         public DateTime Now { get { return alarm == null ? DateTime.UtcNow : alarm.UtcNow; } }
-        public IList<Ring> Rung { get { return rung.ToList(); } }
-        public bool Waiting { get { return waiting.Count > 0; } }
+        public TimeSpan Uptime { get { return alarm == null ? TimeSpan.Zero : alarm.Uptime; } }
+        public IList<Ring> Rung { get { return Engine == null ? new List<Ring>() : Engine.Rung; } }
+        public bool Waiting { get { return waiting.Count > 0 || again.Any(a => a.Key <= Uptime); } }
+
+        public void Session(Microsoft.Win32.SessionSwitchReason r)
+        {
+            if (r == Microsoft.Win32.SessionSwitchReason.SessionLock) Locked = true;
+            else if (r == Microsoft.Win32.SessionSwitchReason.SessionUnlock) Locked = false;
+        }
 
         /// <summary>Off: nothing rings. What was saved stays in its file, and what fell due meanwhile is told as missed.</summary>
-        public void Switch(bool on)
+        public void Switch(bool to)
         {
-            if (on == (Engine != null)) return;
-            if (!on) { Stop(); Tell(); return; }
-            alarm = clock();
-            var engine = Engine = new Reminders(folder, alarm);
-            engine.Due += rings => post(() => { if (engine == Engine) Rang(rings); });
-            engine.Changed += () => post(() => { if (engine == Engine) Tell(); });
+            if (to == on) return;
+            on = to;
+            switches++;
+            waiting.Clear(); sounded.Clear(); repeats.Clear(); again.Clear();
+            if (!to) { engine.Stop(); Tell(); return; }
+            if (engine == null)
+            {
+                alarm = clock();
+                engine = new Reminders(folder, alarm);
+                engine.Due += rings => { int at = switches; post(() => { if (at == switches && on) Rang(rings); }); };
+                engine.Changed += () => post(() => { if (on) Tell(); });
+            }
             engine.Start();
             Tell();
         }
 
         void Rang(IList<Ring> rings)
         {
-            rung.AddRange(rings.Where(r => r.IsTimer));
+            foreach (var r in rings) Forget(r.Id);
             waiting.AddRange(rings);
             if (Due != null) Due(rings);
             Tell();
@@ -72,31 +92,33 @@ namespace BetterNotifications
         {
             if (Engine == null) return;
             Forget(id);
-            if (timer) Tell(); else Engine.SetDone(id, true);
+            if (timer) Engine.Dismiss(id); else Engine.SetDone(id, true);
+            Tell();
         }
 
         public void Forget(string id)
         {
-            rung.RemoveAll(r => r.Id == id);
             waiting.RemoveAll(r => r.Id == id);
+            again.RemoveAll(a => a.Value.Id == id);
         }
 
-        /// <summary>A card over games is what the app is for, so only its own rules hold one back.</summary>
-        public static CardGate Gate(bool paused, bool quiet, bool onlyInGame, bool fullscreen, bool exclusive, bool callRinging)
+        /// <summary>A card over games is what the app is for, and the user asked for this one: "only in fullscreen" does not count.</summary>
+        public static CardGate Gate(bool paused, bool quiet, bool locked, bool exclusive, bool callRinging)
         {
-            if (paused || quiet || onlyInGame && !fullscreen || callRinging) return CardGate.Wait;
-            return exclusive ? CardGate.SoundOnly : CardGate.Show;
+            if (paused || quiet || callRinging) return CardGate.Wait;
+            return locked || exclusive ? CardGate.SoundOnly : CardGate.Show;
         }
 
         /// <summary>Call for as long as something is Waiting. One card for all of them.</summary>
-        public void Deliver(CardGate gate, Action<IList<Ring>> card, Action sound)
+        /// <param name="card">false if it could not be shown; it then counts as never shown</param>
+        public void Deliver(CardGate gate, Func<IList<Ring>, bool> card, Action sound)
         {
-            if (Engine != null)
-            {
-                // removed or snoozed meanwhile: not due any more
-                var open = Engine.All.Where(r => !r.Done && r.Due <= Now).Select(r => r.Id).ToList();
-                waiting.RemoveAll(w => !w.IsTimer && !open.Contains(w.Id));
-            }
+            if (Engine == null) return;
+            // removed or snoozed meanwhile: not due any more
+            var open = new HashSet<string>(Engine.All.Where(r => !r.Done && r.Due <= Now).Select(r => r.Id).Concat(Engine.Rung.Select(r => r.Id)));
+            waiting.RemoveAll(w => !open.Contains(w.Id));
+            again.RemoveAll(a => !open.Contains(a.Value.Id));
+            foreach (var a in again.Where(a => a.Key <= Uptime).ToList()) { again.Remove(a); waiting.Add(a.Value); repeats.Add(a.Value); }
             if (waiting.Count == 0 || gate == CardGate.Wait) return;
             if (gate == CardGate.SoundOnly)
             {
@@ -108,40 +130,56 @@ namespace BetterNotifications
             var all = waiting.ToList();
             waiting.Clear();
             sounded.Clear();
-            card(all);
+            if (card(all)) Engine.MarkShown(all.Select(r => r.Id));
+            again.AddRange(all.Where(r => !repeats.Remove(r)).Select(r => new KeyValuePair<TimeSpan, Ring>(Uptime + Again, r)));
         }
 
         /// <summary>The card in the app's usual style. No app behind it, so a click on it does nothing.</summary>
         public static Toast Card(IList<Ring> rings, DateTime nowUtc, TimeZoneInfo zone)
         {
             var r = rings[0];
-            string line = r.IsTimer && !r.Missed ? Lang.T("rem.timeup") : Lang.T("rem.due", Moment(r.Due, nowUtc, zone));
-            if (rings.Count > 1) line += "  +" + (rings.Count - 1);
-            return new Toast { AppName = Lang.T("island.reminders"), Title = r.Text, Own = line };
+            bool late = r.Missed || nowUtc - r.Due > TimeSpan.FromMinutes(1);
+            string line = r.IsTimer && !late ? Lang.T("rem.timeup") : Lang.T("rem.due", Moment(r.Due, nowUtc, zone));
+            string title = r.Text;
+            int named = 1;
+            if (rings.Count > 1)
+            {
+                title = NameOf(r);
+                // as many names as the card has room for, measured as it draws its first line
+                using (var f = new Font("Segoe UI Semibold", 18f, FontStyle.Regular, GraphicsUnit.Pixel))
+                    while (named < rings.Count && TextRun.Measure(title + ", " + NameOf(rings[named]), f) <= NameRoom) title += ", " + NameOf(rings[named++]);
+            }
+            return new Toast
+            {
+                AppName = Lang.T("island.reminders"), Title = title,
+                Own = named < rings.Count ? line + "  +" + (rings.Count - named) : line,
+                OwnAlone = rings.Count > 1 ? line + "  +" + (rings.Count - 1) : line
+            };
         }
+
+        const int NameRoom = 250;       // the card's text is 350 wide, less the name of the page beside it
+        static string NameOf(Ring r) { return r.Text.Length > 0 ? r.Text : Lang.T(r.IsTimer ? "rem.timeronly" : "rem.reminder"); }
 
         /// <summary>Day and clock time: "Today 14:05", "Tomorrow 09:00", else the date as on the island's clock.</summary>
         public static string Moment(DateTime utc, DateTime nowUtc, TimeZoneInfo zone)
         {
             DateTime at = TimeZoneInfo.ConvertTimeFromUtc(utc, zone), now = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone);
             string day = at.Date == now.Date ? Lang.T("rem.today") : at.Date == now.Date.AddDays(1) ? Lang.T("rem.tomorrow")
-                : IslandTime.Date(at) + (at.Year == now.Year ? "" : " " + at.Year);
+                : IslandTime.Date(at, at.Year == now.Year ? "island.clock.pattern" : "rem.dateyear");
             return day + " " + IslandTime.Time(at, System.Globalization.CultureInfo.CurrentCulture);
         }
 
         /// <summary>For the end of the Windows session.</summary>
-        public void Flush() { if (Engine != null) Engine.Flush(); }
+        public void Flush() { if (engine != null) engine.Flush(); }
 
-        void Stop()
+        public void Dispose()
         {
-            var e = Engine;
-            Engine = null;
-            if (e != null) e.Dispose();
+            on = false;
+            switches++;
+            if (engine != null) engine.Dispose();
             if (alarm != null) alarm.Dispose();
-            alarm = null;
-            rung.Clear(); waiting.Clear(); sounded.Clear();
+            engine = null; alarm = null;
+            waiting.Clear(); again.Clear();
         }
-
-        public void Dispose() { Stop(); }
     }
 }
