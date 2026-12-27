@@ -439,7 +439,8 @@ namespace BetterNotifications
     static class Log
     {
         static readonly object Gate = new object();
-        public static string FilePath { get { return Path.Combine(Settings.Dir, "log.txt"); } }
+        internal static string Folder = null;      // the tests point this elsewhere
+        public static string FilePath { get { return Path.Combine(Folder ?? Settings.Dir, "log.txt"); } }
 
         /// <summary>An exception without its message, which may hold a text or a name: the kinds of it and the methods it went through.</summary>
         public static string Describe(Exception e)
@@ -469,7 +470,7 @@ namespace BetterNotifications
                 msg = msg.Replace(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "~");
                 lock (Gate)
                 {
-                    Directory.CreateDirectory(Settings.Dir);
+                    Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
                     var fi = new FileInfo(FilePath);
                     if (fi.Exists && fi.Length > 512 * 1024) fi.Delete();
                     File.AppendAllText(FilePath, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + "  " + msg + Environment.NewLine, Encoding.UTF8);
