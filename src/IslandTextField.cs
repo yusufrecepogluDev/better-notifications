@@ -29,6 +29,8 @@ namespace BetterNotifications
         public event Action Changed;
         /// <summary>Enter. The keyboard stays here, so the next line can follow; IslandPanel.EndTyping gives it back.</summary>
         public event Action Submitted;
+        /// <summary>Up (-1) and down (1), for a list that belongs to the box; true if it took them. Else they go to the ends of the text.</summary>
+        internal Func<int, bool> Lines;
         /// <summary>Esc. The keyboard goes back to the window before by itself.</summary>
         public event Action Cancelled;
         /// <summary>The island ends writing on Esc, also when the page fails in Cancelled.</summary>
@@ -75,6 +77,7 @@ namespace BetterNotifications
                 else Move(ctrl ? Word(caret, ahead) : Step(caret, ahead), shift);
                 return true;
             }
+            if ((key == Keys.Up || key == Keys.Down) && !ctrl && !shift && Lines != null && Lines(key == Keys.Up ? -1 : 1)) return true;
             switch (key)
             {
                 case Keys.Home: case Keys.Up: Move(0, shift); return true;

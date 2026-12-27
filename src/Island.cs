@@ -1190,7 +1190,9 @@ namespace BetterNotifications
             layout = IslandLayout.Expanded(View(), k);
             contentOld = true;
             hot = Again(hot); dragItem = Again(dragItem) ?? dragItem;
-            if (typing != null && !layout.Items.Exists(i => i.Field == typing)) StopTyping();      // its text box is gone
+            // Its text box is gone. What the page shows instead is the answer to the last key: with the mouse elsewhere the island
+            // stays for it as after a click
+            if (typing != null && !layout.Items.Exists(i => i.Field == typing)) { LeaveField(); focus.End(); Stay(); CloseSoon(); }
             if (menu == IslandMenu.Channels)
                 foreach (var it in layout.Items)
                     if ((it.Kind == Kind.ChannelRow || it.Kind == Kind.ChannelStar) && it.Index < rows.Count && rows[it.Index].Kind == 'I')
