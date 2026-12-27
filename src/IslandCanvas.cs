@@ -32,12 +32,15 @@ namespace BetterNotifications
         /// <summary>The same at the far side.</summary>
         public void LabelEnd(string s, Rectangle r, float size, bool strong, int alpha) { Line(s, r, size, strong, alpha, 2); }
 
+        internal Action<string> Cut;     // tests: told of a text that did not fit
+
         void Line(string s, Rectangle r, float size, bool strong, int alpha, int place)
         {
             if (string.IsNullOrEmpty(s) || r.Width <= 0) return;
             using (var f = Face(size * K, strong))
             {
                 var run = TextRun.Make(s, f, strong ? 600 : 400, White(alpha), r.Width, 0);
+                if (Cut != null && TextRun.Make(s, f, strong ? 600 : 400, White(alpha), 4000, 0).Width > r.Width) Cut(s);
                 float x = place == 1 ? r.X + (r.Width - run.Width) / 2 : (place == 2) != Rtl ? r.Right - run.Width : r.X;
                 run.Draw(G, x, r.Y + (r.Height - size * K * 1.34f) / 2);
             }
