@@ -117,6 +117,20 @@ namespace BetterNotifications
             return found.ToArray();
         }
 
+        /// <summary>The place a typed name surely stands for: the only one found, or the only one with just that name. Case and accents do not count, nor which i it is.</summary>
+        public static WeatherPlace Meant(WeatherPlace[] found, string typed)
+        {
+            if (found == null || found.Length == 0) return null;
+            var same = found.Length == 1 ? found : found.Where(p => SameName(p.Name, typed)).Take(2).ToArray();
+            return same.Length == 1 ? same[0] : null;
+        }
+
+        static bool SameName(string a, string b)
+        {
+            Func<string, string> plain = s => (s ?? "").Trim().Replace('\u0131', 'i').Replace('\u0130', 'i').Replace('I', 'i');
+            return string.Compare(plain(a), plain(b), CultureInfo.InvariantCulture, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreWidth) == 0;
+        }
+
         /// <returns>null unless everything that is shown is there, in the units asked for and within what weather can be</returns>
         public static Forecast ParseForecast(byte[] bytes, bool fahrenheit, bool mph)
         {
@@ -155,6 +169,8 @@ namespace BetterNotifications
         /// <summary>The one the island's page shows.</summary>
         public static WeatherService Current;
         public const int TimeoutMs = 10000, MaxBytes = 256 * 1024;
+        /// <summary>After this an answer is not waited for any more. The request has ended long before; its end did not get here.</summary>
+        public static readonly TimeSpan Late = TimeSpan.FromMilliseconds(TimeoutMs + 2000);
         public static readonly TimeSpan Fresh = TimeSpan.FromMinutes(30), FirstWait = TimeSpan.FromMinutes(1), LongestWait = TimeSpan.FromMinutes(60);
         /// <summary>Between two tries the user asks for; longer when they say there are too many.</summary>
         public static readonly TimeSpan AgainWait = TimeSpan.FromSeconds(5), TooManyWait = TimeSpan.FromSeconds(60);
@@ -166,6 +182,7 @@ namespace BetterNotifications
         CancellationTokenSource fetching, searching;
         Forecast forecast;
         TimeSpan at, retryAt, againAt;  // againAt: before this, "try again" does nothing
+        TimeSpan fetchedFrom, searchedFrom;
         int failures;                   // of answers in a row, not of a missing connection
         bool failed, off;
 
@@ -271,13 +288,15 @@ namespace BetterNotifications
         /// <summary>Fetches the forecast if there is a place, the internet may be used, and the last answer is old.</summary>
         public void Refresh()
         {
+            GiveUp();
             if (Place == null || !Net.Enabled || fetching != null) return;
             string where = region();
             bool f = WeatherData.Fahrenheit(where), mph = WeatherData.Mph(where);
             if (forecast != null && forecast.Fahrenheit == f && forecast.Mph == mph && Age < Fresh) return;
             if (uptime() < retryAt) return;
             var mine = fetching = new CancellationTokenSource();
-            againAt = uptime() + AgainWait;
+            fetchedFrom = uptime();
+            againAt = fetchedFrom + AgainWait;
             Raise();
             Send(WeatherData.ForecastUrl(Place, f, mph), mine, (body, status) =>
             {
@@ -285,19 +304,49 @@ namespace BetterNotifications
                 fetching = null;
                 if (body != null)
                 {
-                    var answer = WeatherData.ParseForecast(body, f, mph);
+                    var answer = Try(() => WeatherData.ParseForecast(body, f, mph));
                     if (answer != null) { forecast = answer; at = uptime(); Retryable(); }
-                    else
-                    {
-                        // Without a connection nothing reaches them, so there is no reason to wait longer each time
-                        failed = true;
-                        if (status == 429) againAt = uptime() + TooManyWait;
-                        var wait = status == 0 ? FirstWait : TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures++, 6));
-                        retryAt = uptime() + (wait < LongestWait ? wait : LongestWait);
-                    }
+                    else NoForecast(status);
                 }
                 Raise();
             });
+        }
+
+        void NoForecast(int status)
+        {
+            // Without a connection nothing reaches them, so there is no reason to wait longer each time
+            failed = true;
+            if (status == 429) againAt = uptime() + TooManyWait;
+            var wait = status == 0 ? FirstWait : TimeSpan.FromTicks(FirstWait.Ticks << Math.Min(failures++, 6));
+            retryAt = uptime() + (wait < LongestWait ? wait : LongestWait);
+        }
+
+        /// <summary>An answer that cannot even be read is none: nobody waits for ever because of it.</summary>
+        static T Try<T>(Func<T> read) where T : class
+        {
+            try { return read(); }
+            catch (Exception ex) { Log.Write("Weather could not be read: " + ex.GetType().Name); return null; }
+        }
+
+        /// <summary>How long until what is being asked counts as failed; null: nothing is asked.</summary>
+        public TimeSpan? LateIn
+        {
+            get
+            {
+                if (searching == null && fetching == null) return null;
+                var from = searching == null ? fetchedFrom : fetching == null || searchedFrom < fetchedFrom ? searchedFrom : fetchedFrom;
+                var left = from + Late - uptime();
+                return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+            }
+        }
+
+        /// <summary>Ends what has been waited for too long. The page calls it when LateIn is over.</summary>
+        public void GiveUp()
+        {
+            bool search = searching != null && uptime() >= searchedFrom + Late, fetch = fetching != null && uptime() >= fetchedFrom + Late;
+            if (search) { Stop(ref searching); SearchFailed = true; }
+            if (fetch) { Stop(ref fetching); NoForecast(0); }
+            if (search || fetch) { Log.Write("Weather: an answer never arrived"); Raise(); }
         }
 
         /// <summary>The user asks again, without waiting.</summary>
@@ -318,6 +367,7 @@ namespace BetterNotifications
             DropSearch();
             if (name.Length == 0 || !Net.Enabled) { Raise(); return; }
             var mine = searching = new CancellationTokenSource();
+            searchedFrom = uptime();
             Raise();
             Send(WeatherData.SearchUrl(name, Lang.Code), mine, (body, status) =>
             {
@@ -325,7 +375,7 @@ namespace BetterNotifications
                 searching = null;
                 if (body != null)
                 {
-                    Found = WeatherData.ParseSearch(body);
+                    Found = Try(() => WeatherData.ParseSearch(body));
                     SearchFailed = Found == null;
                 }
                 Raise();

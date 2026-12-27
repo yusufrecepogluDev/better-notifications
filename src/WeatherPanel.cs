@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
@@ -6,23 +7,29 @@ using System.Globalization;
 namespace BetterNotifications
 {
     /// <summary>
-    /// The page "weather": a box to type a city into until one is chosen, then now and the next days. Its height never
-    /// changes, so an answer that comes late moves nothing under the mouse.
+    /// The page "weather": a box to type a city into until one is chosen, then now and the next days. It is only as tall as
+    /// what it shows. The buttons of a place stay where they are; whatever else moves takes no click for a moment (since).
     /// </summary>
     sealed class WeatherPanel : IslandPanel
     {
-        public const int Box = 1, Result = 2, Status = 3, Change = 4, Forget = 5, Back = 6, Title = 7, Current = 8, Day = 9, Credit = 10, Age = 11, Setup = 12, Again = 13;
-        public const float Height = 212;
-        const float Top = 36, Row = 30, Foot = 192;
+        public const int Box = 1, Result = 2, Status = 3, Change = 4, Forget = 5, Back = 6, Title = 7, Current = 8, Day = 9, Credit = 10, Age = 11, Setup = 12, Again = 13, Air = 14;
+        /// <summary>Heights of the whole page: with the weather, and with only the box.</summary>
+        public const float Height = 126, BoxHeight = 54;
+        internal const float Side = 64, Named = 42, NamedGap = 10, TempSize = 24;      // of the first line: the buttons, where the temperature starts, and up to the name
+        const float Top = 36, Row = 25, Line = 18, CreditWidth = 88;
         public const string CreditUrl = "https://open-meteo.com/";
 
         WeatherService source;
         readonly Action<string> open;
         public readonly IslandTextField Field = new IslandTextField { MaxLength = 80 };
         bool changing;                  // the box is shown although there is a place
-        string shown;                   // what can be clicked as it was laid out last, and since when
-        TimeSpan moved;
         TimeSpan? held;                 // the box has just taken the place of the pencil or Forget: since when
+        WeatherPlace[] seen;            // the last answer that was looked at
+        int marked;                     // the row of it that Enter chooses
+        float listHeight, keep;         // keep: a row far down was clicked; a page that shrank at once would leave the mouse outside, and the island would close
+        /// <summary>What can be clicked, where, and since when it is there: what has only just come takes no click.</summary>
+        Dictionary<int, Spot> since;
+        sealed class Spot { public Rectangle Rect; public object Tag; public TimeSpan From; }
         // what the pictures show
         WeatherPlace fakePlace;
         Forecast fakeForecast;
@@ -36,16 +43,17 @@ namespace BetterNotifications
         {
             this.open = open;
             Field.Hint = Lang.T("wx.city");
-            Field.Changed += () => { if (source != null) source.DropSearch(); OnChanged(); };
-            Field.Submitted += () => { if (source != null) source.Search(Field.Text); OnChanged(); };
+            Field.Changed += () => { if (this.source != null) this.source.DropSearch(); OnChanged(); };
+            Field.Submitted += Enter;
+            Field.Lines = Mark;
             Use(source);
         }
 
         void Use(WeatherService s)
         {
-            if (source != null) source.Changed -= OnChanged;
+            if (source != null) source.Changed -= News;
             source = s;
-            if (source != null) source.Changed += OnChanged;
+            if (source != null) source.Changed += News;
         }
 
         public override Glyph Glyph { get { return Glyph.Sun; } }
@@ -65,27 +73,30 @@ namespace BetterNotifications
         public override void Closed()
         {
             changing = false;
-            shown = null;
+            since = null;
             held = null;
+            keep = 0;
             Field.Text = "";
             if (source != null) source.Leave();
         }
 
-        /// <summary>A forecast on screen says how old it is.</summary>
+        public override void MouseOver(bool over) { if (!over && keep > 0) { keep = 0; OnChanged(); } }
+
+        /// <summary>A forecast on screen says how old it is; and once more when the box or "try again" takes clicks again, or an answer is overdue.</summary>
         public override int TickMs
         {
             get
             {
-                int age = source != null && source.Forecast != null ? 30000 : 0;
-                // and once more when the box or "try again" takes clicks again
-                var wait = Held;
-                if (wait == TimeSpan.Zero && !Searcher && Online && Failed && !Loading && source != null) wait = source.RetryIn;
-                if (wait == TimeSpan.Zero) return age;
-                int ms = (int)Math.Ceiling(wait.TotalMilliseconds);
-                return age > 0 ? Math.Min(age, ms) : ms;
+                if (source == null) return 0;
+                double ms = source.Forecast != null ? 30000 : 0;
+                Action<TimeSpan> sooner = t => { double x = Math.Max(1, Math.Ceiling(t.TotalMilliseconds)); if (ms == 0 || x < ms) ms = x; };
+                if (Held > TimeSpan.Zero) sooner(Held);
+                if (!Searcher && Online && Failed && !Loading && source.RetryIn > TimeSpan.Zero) sooner(source.RetryIn);
+                if (source.LateIn != null) sooner(source.LateIn.Value);
+                return (int)ms;
             }
         }
-        public override void Tick() { OnChanged(); }
+        public override void Tick() { if (source != null) source.GiveUp(); OnChanged(); }
 
         /// <summary>How much longer the box takes no click.</summary>
         TimeSpan Held { get { var left = held == null || source == null ? TimeSpan.Zero : held.Value + SettleTime - source.Uptime; return left > TimeSpan.Zero ? left : TimeSpan.Zero; } }
@@ -93,7 +104,7 @@ namespace BetterNotifications
         WeatherPlace Place { get { return fake != null ? fakePlace : source == null ? null : source.Place; } }
         Forecast Answer { get { return fake != null ? fakeForecast : source == null ? null : source.Forecast; } }
         WeatherPlace[] Found { get { return fake != null ? fakeFound : source == null ? null : source.Found; } }
-        bool Online { get { return fake != null ? fake != "off" && fake != "offold" : Net.Enabled; } }
+        bool Online { get { return fake != null ? !fake.StartsWith("off") : Net.Enabled; } }
         bool Searching { get { return fake != null ? fake == "searching" : source != null && source.Searching; } }
         bool SearchFailed { get { return fake != null ? fake == "searchfailed" : source != null && source.SearchFailed; } }
         bool Loading { get { return fake != null ? fake == "loading" : source != null && source.Loading; } }
@@ -105,55 +116,81 @@ namespace BetterNotifications
 
         public override float Build(PanelLayout l)
         {
-            float w = PanelLayout.Width;
-            var place = Place;
-            var found = Found;
-            string now = (Searcher ? "search " : "place ") + Online + (found == null || !Searcher ? 0 : found.GetHashCode()) + (place == null ? "" : place.Name + place.Lat + " " + place.Lon);
-            if (shown != null && shown != now && source != null) moved = source.Uptime;
-            shown = now;
-
-            l.Add(Credit, 0, w - 104, Foot, 104, 20);
-            if (Searcher)
+            float h = Searcher ? BuildSearch(l) : BuildPlace(l);
+            if (source != null)
             {
-                if (place != null) l.Add(Back, 0, w - 30, 2, 28, 28);
-                if (!Online) Offline(l);
-                else
+                var next = new Dictionary<int, Spot>();
+                foreach (var it in l.Items)
                 {
-                    // the second press of a double click must not take the keyboard
-                    l.Field(Box, Field, 0, 0, place != null ? w - 36 : w, 32).Enabled = Held == TimeSpan.Zero;
-                    if (found != null && found.Length > 0)
-                        for (int i = 0; i < found.Length && i < WeatherData.Results; i++) l.Add(Result, i, 0, Top + i * Row, w, Row).Tag = found[i];
-                    else l.Text(Status, 0, 0, Top, w, 120);
+                    if (it.Quiet) continue;
+                    int key = it.Id * 100 + it.Index;
+                    Spot was = null;
+                    if (since != null && since.TryGetValue(key, out was) && (was.Rect != it.Rect || !Equals(was.Tag, it.Tag))) was = null;
+                    next[key] = was ?? new Spot { Rect = it.Rect, Tag = it.Tag, From = since == null ? source.Uptime - SettleTime : source.Uptime };
                 }
-                return Height;
+                since = next;
             }
-            l.Text(Title, 0, 0, 0, w - 64, 32);
-            l.Add(Forget, 0, w - 58, 2, 28, 28);         // not where Back is on the other view
-            l.Add(Change, 0, w - 28, 2, 28, 28);
+            return Math.Max(h, keep);
+        }
+
+        float BuildSearch(PanelLayout l)
+        {
+            float w = PanelLayout.Width;
+            bool back = Place != null;
+            if (back) l.Add(Back, 0, w - 30, 1, 28, 28);
+            if (!Online)
+            {
+                l.Text(Status, 0, 0, 0, back ? w - 36 : w, 28);
+                return Foot(l, 32, Setup);
+            }
+            // the second press of a double click must not take the keyboard
+            l.Field(Box, Field, 0, 0, back ? w - 36 : w, 30).Enabled = Held == TimeSpan.Zero;
+            var found = Found;
+            if (found == null || found.Length == 0)
+            {
+                l.Text(Status, 0, 0, Top, w - CreditWidth - 4, Line);
+                l.Add(Credit, 0, w - CreditWidth, Top, CreditWidth, Line);
+                return BoxHeight;
+            }
+            int n = Math.Min(found.Length, WeatherData.Results);
+            for (int i = 0; i < n; i++) l.Add(Result, i, 0, Top - 2 + i * Row, w, Row).Tag = found[i];
+            l.Add(Credit, 0, w - CreditWidth, Top + n * Row, CreditWidth, Line);
+            return listHeight = Top + n * Row + Line;
+        }
+
+        float BuildPlace(PanelLayout l)
+        {
+            float w = PanelLayout.Width;
             var f = Answer;
+            l.Text(Title, 0, 0, 0, w - Side, 40);
+            l.Add(Forget, 0, w - 58, 6, 28, 28);         // not where Back is on the other view
+            l.Add(Change, 0, w - 28, 6, 28, 28);
             if (f == null)
             {
-                if (!Online) Offline(l);
-                else
-                {
-                    l.Text(Status, 0, 0, Top, w, 120);
-                    if (Failed && !Loading) l.Add(Again, 0, (w - 180) / 2, Top + 80, 180, 32).Enabled = CanRetry;
-                }
+                l.Text(Status, 0, 0, 21, w - Side, 17);
+                if (!Online) return Foot(l, 46, Setup);
+                if (Failed && !Loading) return Foot(l, 46, Again);
+                for (int i = 0; i < WeatherData.Days; i++) l.Text(Day, i, i * w / WeatherData.Days, 62, w / WeatherData.Days, 42);     // where the days will be, so that nothing jumps when they come
+                l.Add(Credit, 0, w - CreditWidth, Height - Line, CreditWidth, Line);
                 return Height;
             }
-            l.Text(Current, 0, 0, Top, w, 64);
-            for (int i = 0; i < f.Days.Length; i++) l.Text(Day, i, i * w / f.Days.Length, 104, w / f.Days.Length, 82);
-            if (!Online) l.Add(Setup, 1, 0, Foot, w - 110, 20);
-            else if (Failed && !Loading) l.Add(Again, 1, 0, Foot, w - 110, 20).Enabled = CanRetry;
-            else l.Text(Age, 0, 0, Foot, w - 110, 20);
+            l.Text(Current, 0, 0, 0, w - Side, 40);
+            l.Text(Air, 0, 0, 42, w, 16);
+            for (int i = 0; i < f.Days.Length; i++) l.Text(Day, i, i * w / f.Days.Length, 62, w / f.Days.Length, 42);
+            float wide = w - CreditWidth - 4;
+            if (!Online) l.Add(Setup, 1, 0, Height - Line, wide, Line);
+            else if (Failed && !Loading) l.Add(Again, 1, 0, Height - Line, wide, Line).Enabled = CanRetry;
+            else l.Text(Age, 0, 0, Height - Line, wide, Line);
+            l.Add(Credit, 0, w - CreditWidth, Height - Line, CreditWidth, Line);
             return Height;
         }
 
-        /// <summary>The internet is off: says so, and the way to the switch.</summary>
-        void Offline(PanelLayout l)
+        /// <summary>The last line without a forecast: what can be done about it, and the credit.</summary>
+        float Foot(PanelLayout l, float y, int button)
         {
-            l.Text(Status, 0, 0, Top, PanelLayout.Width, 60);
-            l.Add(Setup, 0, (PanelLayout.Width - 180) / 2, Top + 68, 180, 32);
+            l.Add(button, 0, 0, y, 170, 24).Enabled = button != Again || CanRetry;
+            l.Add(Credit, 0, PanelLayout.Width - CreditWidth, y + 3, CreditWidth, Line);
+            return y + 24;
         }
 
         // ------------------------------------------------------------------ drawing
@@ -192,6 +229,11 @@ namespace BetterNotifications
             return Found != null ? Lang.T("wx.nomatch") : Lang.T(Field.Focused ? "wx.enter" : "wx.click");
         }
 
+        /// <summary>A part of a rectangle, in units from where reading starts.</summary>
+        static Rectangle Part(IslandCanvas c, Rectangle r, float x, float y, float w, float h) { return new Rectangle(c.Rtl ? r.Right - c.S(x + w) : r.X + c.S(x), r.Y + c.S(y), c.S(w), c.S(h)); }
+
+        static string Temperature(Forecast f) { return Degrees(f.Temp) + (f.Fahrenheit ? "F" : "C"); }
+
         public override void Draw(IslandCanvas c, PanelLayout l)
         {
             var f = Answer;
@@ -201,32 +243,36 @@ namespace BetterNotifications
                 switch (it.Id)
                 {
                     case Box: c.Field(it); break;
-                    case Status: c.Label(Said(), r, IslandCanvas.Body, false, 150, true); break;
+                    case Status:
+                        if (Searcher && !Online) c.Label(Said(), r, IslandCanvas.Body, false, 190);
+                        else c.Label(Said(), r, IslandCanvas.Small, false, Searcher && (SearchFailed || Found != null) ? 215 : 150);      // what went wrong is to be seen
+                        break;
                     case Setup:
-                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : 28, 9); c.Label(Lang.T("wx.settings"), r, 12.5f, true, 235, true); }
+                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : 28, 8); c.Label(Lang.T("wx.settings"), r, 12, true, 235, true); }
                         else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : 170);
                         break;
                     case Again:
                         // grey while it would do nothing
-                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : it.Enabled ? 28 : 12, 9); c.Label(Lang.T("wx.retry"), r, 12.5f, true, it.Enabled ? 235 : 90, true); }
+                        if (it.Index == 0) { c.Plate(r, c.Lit(it) ? 52 : it.Enabled ? 28 : 12, 8); c.Label(Lang.T("wx.retry"), r, 12, true, it.Enabled ? 235 : 90, true); }
                         else c.Label(Footer(), r, IslandCanvas.Small, false, c.Lit(it) ? 240 : it.Enabled ? 190 : 100);
                         break;
                     case Result:
                         var p = (WeatherPlace)it.Tag;
-                        c.Row(it);
+                        // Enter only reaches the box while it has the keyboard
+                        if (it.Index == marked && (Field.Focused || fake != null)) c.Plate(r, 34, 8); else c.Row(it);
                         int name = (int)Math.Min(r.Width * .55f, IslandCanvas.TextWidth(p.Name, IslandCanvas.Body, true, c.K) + c.S(2));
                         int pad = c.S(10), rest = r.Width - name - 3 * pad;
                         c.Label(p.Name, new Rectangle(c.Rtl ? r.Right - pad - name : r.X + pad, r.Y, name, r.Height), IslandCanvas.Body, true, 235);
                         c.Label(p.Area, new Rectangle(c.Rtl ? r.X + pad : r.X + 2 * pad + name, r.Y, rest, r.Height), IslandCanvas.Small, false, 140);
                         break;
-                    case Title:
-                        var place = Place;
-                        c.Label(place.Name, new Rectangle(r.X, r.Y, r.Width, c.S(18)), 14, true, 240);
-                        c.Label(place.Area, new Rectangle(r.X, r.Y + c.S(17), r.Width, c.S(15)), IslandCanvas.Small, false, 130);
-                        break;
+                    case Title: DrawTitle(c, r, f); break;
                     case Change: c.Quiet(it, Glyph.Pencil, 14); break;
                     case Forget: case Back: Cross(c, it); break;
-                    case Current: DrawNow(c, r, f); break;
+                    case Current:
+                        WeatherIcons.Draw(c.G, WeatherIcons.Of(f.Code, f.Day), c.Middle(Part(c, r, 0, 0, 36, 40), 34), IslandCanvas.White(235));
+                        c.Label(Temperature(f), Part(c, r, Named, 0, 90, 40), TempSize, true, 245);
+                        break;
+                    case Air: DrawAir(c, r, f); break;
                     case Day: DrawDay(c, r, f, it.Index); break;
                     case Age: c.Label(Footer(), r, IslandCanvas.Small, false, 130); break;
                     case Credit:
@@ -237,36 +283,44 @@ namespace BetterNotifications
             }
         }
 
-        static void DrawNow(IslandCanvas c, Rectangle r, Forecast f)
+        /// <summary>The city, after the temperature if there is one, and under it what the sky does.</summary>
+        void DrawTitle(IslandCanvas c, Rectangle r, Forecast f)
         {
-            // from the start of the row: picture, temperature, then what the sky does
-            Func<float, float, Rectangle> part = (x, w) => new Rectangle(c.Rtl ? r.Right - c.S(x + w) : r.X + c.S(x), r.Y, c.S(w), r.Height);
-            WeatherIcons.Draw(c.G, WeatherIcons.Of(f.Code, f.Day), c.Middle(part(2, 48), 44), IslandCanvas.White(235));
-            c.Label(Degrees(f.Temp) + (f.Fahrenheit ? "F" : "C"), part(56, 96), 30, true, 245);
-            var text = part(158, PanelLayout.Width - 158);
-            c.Label(Words(f.Code), new Rectangle(text.X, r.Y + c.S(5), text.Width, c.S(20)), 14, true, 235);
+            var place = Place;
+            float x = f == null ? 0 : Named + NamedGap + IslandCanvas.TextWidth(Temperature(f), TempSize, true, c.K) / c.K, w = r.Width / c.K - x;
+            float name = Math.Min(w, IslandCanvas.TextWidth(place.Name, 14, true, c.K) / c.K + 2);
+            c.Label(place.Name, Part(c, r, x, 2, name, 18), 14, true, 240);
+            if (w - name > 40) c.Label(place.Area, Part(c, r, x + name + 7, 3, w - name - 7, 18), IslandCanvas.Small, false, 130);
+            if (f != null) c.Label(Words(f.Code), Part(c, r, x, 21, w, 17), IslandCanvas.Small, false, 190);
+        }
+
+        /// <summary>One quiet line: how it feels, the wind, and at the far end the chance of rain today.</summary>
+        static void DrawAir(IslandCanvas c, Rectangle r, Forecast f)
+        {
             // the marks keep "-8°" and "14 km/h" in their own order between right-to-left words
-            c.Label(Lang.T("wx.feels", "\u200E" + Degrees(f.Feels) + "\u200E"), new Rectangle(text.X, r.Y + c.S(25), text.Width, c.S(17)), IslandCanvas.Small, false, 160);
-            c.Label(Lang.T("wx.wind", "\u200E" + (int)Math.Round(f.Wind) + " " + (f.Mph ? "mph" : "km/h") + "\u200E"), new Rectangle(text.X, r.Y + c.S(42), text.Width, c.S(17)), IslandCanvas.Small, false, 160);
+            string feels = Lang.T("wx.feels", "\u200E" + Degrees(f.Feels) + "\u200E"), wind = Lang.T("wx.wind", "\u200E" + (int)Math.Round(f.Wind) + " " + (f.Mph ? "mph" : "km/h") + "\u200E");
+            c.Label(feels + "  ·  " + wind, Part(c, r, 2, 0, PanelLayout.Width - 52, 16), IslandCanvas.Small, false, 160);
+            int rain = f.Days[0].Rain;
+            if (rain < 0) return;
+            string chance = "\u200E" + rain.ToString(CultureInfo.InvariantCulture) + "%";
+            float tw = IslandCanvas.TextWidth(chance, IslandCanvas.Small, false, c.K) / c.K + 1;
+            c.Label(chance, Part(c, r, PanelLayout.Width - 2 - tw, 0, tw, 16), IslandCanvas.Small, false, 160);
+            WeatherIcons.Drop(c.G, c.Middle(Part(c, r, PanelLayout.Width - 15 - tw, 0, 11, 16), 10), IslandCanvas.White(rain > 0 ? 160 : 80));
         }
 
         static void DrawDay(IslandCanvas c, Rectangle r, Forecast f, int i)
         {
+            c.Plate(new Rectangle(r.X + c.S(2), r.Y, r.Width - c.S(4), r.Height), f == null ? 8 : 14, 8);
+            if (f == null) return;
             var d = f.Days[i];
-            c.Plate(new Rectangle(r.X + c.S(2), r.Y, r.Width - c.S(4), r.Height), 14, 8);
-            c.Label(Culture().DateTimeFormat.GetAbbreviatedDayName(d.Date.DayOfWeek), new Rectangle(r.X, r.Y + c.S(3), r.Width, c.S(16)), IslandCanvas.Small, true, 200, true);
-            WeatherIcons.Draw(c.G, WeatherIcons.Of(d.Code, true), c.Middle(new Rectangle(r.X, r.Y + c.S(20), r.Width, c.S(24)), 22), IslandCanvas.White(225));
+            string name = Culture().DateTimeFormat.GetAbbreviatedDayName(d.Date.DayOfWeek);
+            // the day and its sky side by side, as one thing in the middle
+            float all = r.Width / c.K, tw = Math.Min(all - 26, IslandCanvas.TextWidth(name, 11, true, c.K) / c.K + 1), x = (all - tw - 21) / 2;
+            c.Label(name, Part(c, r, x, 3, tw, 18), 11, true, 200);
+            WeatherIcons.Draw(c.G, WeatherIcons.Of(d.Code, true), c.Middle(Part(c, r, x + tw + 4, 3, 17, 18), 17), IslandCanvas.White(225));
             // the high first, where reading starts
-            int half = r.Width / 2 - c.S(3);
-            var first = new Rectangle(c.Rtl ? r.X + r.Width / 2 : r.X + c.S(3), r.Y + c.S(47), half, c.S(17));
-            var second = new Rectangle(c.Rtl ? r.X + c.S(3) : r.X + r.Width / 2, first.Y, half, first.Height);
-            c.Label(Degrees(d.High), first, 12.5f, true, 240, true);
-            c.Label(Degrees(d.Low), second, 12.5f, false, 140, true);
-            var rain = new Rectangle(r.X, r.Y + c.S(63), r.Width, c.S(16));
-            string chance = d.Rain < 0 ? "–" : d.Rain.ToString(CultureInfo.InvariantCulture) + "%";
-            float tw = IslandCanvas.TextWidth(chance, IslandCanvas.Small, false, c.K), dw = c.S(10), x0 = rain.X + (rain.Width - tw - dw - c.S(2)) / 2;
-            WeatherIcons.Drop(c.G, new RectangleF(x0, rain.Y + c.S(3), dw, dw), IslandCanvas.White(d.Rain > 0 ? 170 : 80));
-            c.Label(chance, new Rectangle((int)(x0 + dw + c.S(2)), rain.Y, (int)Math.Ceiling(tw) + c.S(2), rain.Height), IslandCanvas.Small, false, d.Rain > 0 ? 190 : 100);
+            c.Label(Degrees(d.High), Part(c, r, 3, 22, all / 2 - 3, 16), 12, true, 240, true);
+            c.Label(Degrees(d.Low), Part(c, r, all / 2, 22, all / 2 - 3, 16), 12, false, 140, true);
         }
 
         static void Cross(IslandCanvas c, Item it)
@@ -282,25 +336,73 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ input
 
+        /// <summary>
+        /// Enter in the box: searches, or chooses the marked row of what was found. While a search is on its way it does nothing,
+        /// so that pressing it again does not start all over. A key that is only held down does not come here (IslandFocus.Down).
+        /// </summary>
+        void Enter()
+        {
+            if (source == null || !Searcher) return;
+            if (source.Found != null && source.Found.Length > 0) Choose(source.Found[Math.Min(marked, source.Found.Length - 1)]);
+            else if (!source.Searching) source.Search(Field.Text);
+            OnChanged();
+        }
+
+        /// <summary>Up and down in the box move the mark.</summary>
+        bool Mark(int by)
+        {
+            var found = Found;
+            if (!Searcher || found == null || found.Length == 0) return false;
+            marked = Math.Max(0, Math.Min(found.Length - 1, marked + by));
+            OnChanged();
+            return true;
+        }
+
+        /// <summary>The engine has something new. If a search leaves no doubt which place was meant, that is it.</summary>
+        void News()
+        {
+            var found = source.Found;
+            if (found != seen)
+            {
+                seen = found; marked = 0;
+                var only = IsOpen && Searcher ? WeatherData.Meant(found, Field.Text) : null;
+                if (only != null) Choose(only);
+            }
+            OnChanged();
+        }
+
+        void Choose(WeatherPlace p)
+        {
+            changing = false;
+            Field.Text = "";
+            source.Choose(p);
+            source.Refresh();
+        }
+
+        /// <summary>It has only just come to where it is: the click may have been meant for what was there before.</summary>
+        bool Fresh(Item it)
+        {
+            Spot s;
+            return since != null && since.TryGetValue(it.Id * 100 + it.Index, out s) && source.Uptime - s.From < SettleTime;
+        }
+
         public override void Click(Item it)
         {
-            if (it == null) return;
+            if (it == null || source != null && Fresh(it)) return;
             if (it.Id == Credit) { open(CreditUrl); CloseIsland(); return; }
             if (it.Id == Setup) { OpenSettings("general"); return; }
-            if (source == null || source.Uptime - moved < SettleTime) return;      // what is there has only just appeared
+            if (source == null) return;
             switch (it.Id)
             {
-                case Change: changing = true; held = source.Uptime; Field.Text = ""; source.DropSearch(); break;
+                case Change: keep = 0; changing = true; held = source.Uptime; Field.Text = ""; source.DropSearch(); break;
                 case Back: changing = false; Field.Text = ""; source.DropSearch(); break;
-                case Forget: changing = false; held = source.Uptime; Field.Text = ""; source.Forget(); break;
+                case Forget: keep = 0; changing = false; held = source.Uptime; Field.Text = ""; source.Forget(); break;
                 case Again: source.Retry(); break;
                 case Result:
                     var p = it.Tag as WeatherPlace;
                     if (source.Found == null || Array.IndexOf(source.Found, p) < 0) return;       // of an older search
-                    changing = false;
-                    Field.Text = "";
-                    source.Choose(p);
-                    source.Refresh();
+                    keep = listHeight;
+                    Choose(p);
                     break;
             }
             OnChanged();
@@ -308,7 +410,7 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ pictures
 
-        public override string[] Scenes { get { return new[] { "nocity", "searching", "results", "nomatch", "weather", "night", "loading", "failed", "off", "searchfailed", "offold", "noweather" }; } }
+        public override string[] Scenes { get { return new[] { "nocity", "searching", "results", "nomatch", "weather", "night", "loading", "failed", "off", "searchfailed", "offold", "noweather", "offnocity" }; } }
 
         public override void Fake(string scene)
         {
@@ -325,7 +427,7 @@ namespace BetterNotifications
                     new WeatherPlace(city, "Massachusetts, United States", 4, 4), new WeatherPlace(city + " Gardens", "A very long region name that does not fit, Country", 5, 5),
                 };
             if (scene == "nomatch") fakeFound = new WeatherPlace[0];
-            if (scene == "nocity" || scene == "searching" || scene == "results" || scene == "nomatch" || scene == "searchfailed") return;
+            if (scene == "nocity" || scene == "searching" || scene == "results" || scene == "nomatch" || scene == "searchfailed" || scene == "offnocity") return;
             fakePlace = new WeatherPlace(city, country, 1, 1);
             if (scene == "loading" || scene == "off" || scene == "noweather") return;
             bool night = scene == "night";
