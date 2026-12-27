@@ -13,6 +13,7 @@ namespace BetterNotifications
         static readonly Dictionary<string, TextRun> cache = new Dictionary<string, TextRun>();
         string text; float size; string family; Color color; Bitmap img; float shadow;
         public float Width;
+        internal static int Cached { get { return cache.Count; } }
 
         public static TextRun Make(string s, Font f, int weight, Color c, float max, float shadowPx)
         {
@@ -32,6 +33,9 @@ namespace BetterNotifications
             cache[key] = r;
             return r;
         }
+
+        /// <summary>Drops every line kept, for text that is not to stay around. A picture still in use is left to the collector.</summary>
+        public static void Forget() { cache.Clear(); }
 
         /// <summary>Call before building a card, never in between: runs in use must keep their pictures.</summary>
         public static void Trim(int keep = 24)

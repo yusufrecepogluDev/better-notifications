@@ -133,11 +133,13 @@ namespace BetterNotifications
         readonly Saver saver;
         readonly Action<string> log;
         readonly Action<int, Action> later;
-        bool loaded, closed, cleared, clearedUnread, forgotten, noted;
+        bool loaded, closed, cleared, clearedUnread, clearedPinned, forgotten, noted;
         int wait = 500, unreadable;
 
         /// <summary>True once the file has failed to be read or written for some time, false again when it works.</summary>
         public bool Broken { get; private set; }
+        /// <summary>What is stored has not been read yet: the list may still grow.</summary>
+        public bool Loading { get { return !loaded && !closed; } }
         /// <summary>Broken changed. May come on a background thread.</summary>
         public event Action BrokenChanged;
         internal int Patience { set { saver.Limit = value; } }
@@ -201,7 +203,7 @@ namespace BetterNotifications
                 }
                 if (keep != null && (keep.Count == 0 || keep.Contains(Bad))) cleared = true;      // a removal of everything, the old bad file too
                 if (keep != null) found.RemoveAll(e => !keep.Contains(e.Id.ToString("N")) && !(e.Pinned && keep.Contains(Pinned)));
-                if (clearedUnread) found.RemoveAll(e => !e.Pinned);
+                if (clearedUnread) found.RemoveAll(e => clearedPinned || !e.Pinned);
                 foreach (var e in found.Where(e => e.Data.Kind == ClipKind.Picture))
                 {
                     string path = In(PictureName(e.Id));
@@ -249,9 +251,10 @@ namespace BetterNotifications
         {
             cleared = true;
             if (loaded) return;
-            // The old file cannot be read yet, so it is noted that only its pinned entries are to stay
+            // The old file cannot be read yet, so it is noted what of it is to stay: its pinned entries, unless they were cleared too
             clearedUnread = true;
-            var lines = history.Items.Select(i => i.Id.ToString("N")).Concat(new[] { Pinned, Bad }).ToArray();
+            clearedPinned |= history.ClearedPinned;
+            var lines = history.Items.Select(i => i.Id.ToString("N")).Concat(clearedPinned ? new[] { Bad } : new[] { Pinned, Bad }).ToArray();
             string marker = In(MarkerName);
             saver.Put(() =>
             {

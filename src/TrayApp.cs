@@ -65,6 +65,7 @@ namespace BetterNotifications
             tray.BalloonTipClicked += delegate { if (watcher.State == WatcherState.NoPermission) OpenPermission(); else OpenSettings(); };
 
             saveTimer.Tick += delegate { saveTimer.Stop(); Settings.Save(); };
+            if (Settings.Unread) ReadLater();
             watcher = new NotificationWatcher(Settings.Clone());
             watcher.Arrived += t => OnUi(() => Show(t));
             overlay.Clicked += t =>
@@ -106,6 +107,7 @@ namespace BetterNotifications
             calls.Start();
             StartReminders();
             StartNotes();
+            StartPages();
             StartWeather();
             island.Update(Settings.Clone());
             popups.Update(Settings);
@@ -215,7 +217,7 @@ namespace BetterNotifications
             overlay.SetPending(allowed ? pending : 0);
         }
 
-        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); notes.Flush(); }
+        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); notes.Flush(); FlushPages(); }
 
         void Alert(Toast t, Settings test)
         {
@@ -266,6 +268,7 @@ namespace BetterNotifications
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
             ApplyReminders();
             ApplyNotes();
+            ApplyPages();
             bool back = c.Internet && !Net.Enabled;
             Net.Switch(c.Internet);
             weather.Use(c);
@@ -291,7 +294,7 @@ namespace BetterNotifications
             if (host.Length > 0 && !r.Sites.ContainsKey(host)) { r.Sites[host] = AppCatalog.IsChatSite(host); changed = true; }
             if (!changed) return;
             Apply();
-            Tell(Note.Settings, Settings.Serialize());
+            Tell(Note.Settings, Settings.ForWindow());
         }
 
         public void OpenSettings(string page = null)
@@ -317,12 +320,20 @@ namespace BetterNotifications
             {
                 case Note.Hello:
                     uiLink = (IntPtr)long.Parse(text);
-                    Tell(Note.Settings, Settings.Serialize());
+                    Reread();
+                    Tell(Note.Settings, Settings.ForWindow());
                     TellStatus();
                     TellDiscord();
                     break;
                 case Note.Change:
-                    Settings = Settings.Parse(text);
+                    var taken = Settings.Take(Settings, text);
+                    if (taken == null)      // made to stand-ins: the window gets what holds instead
+                    {
+                        Reread();
+                        Tell(Note.Settings, Settings.ForWindow());
+                        break;
+                    }
+                    Settings = taken;
                     Lang.Use(Settings.Language);
                     Apply();
                     Status();
@@ -337,6 +348,30 @@ namespace BetterNotifications
                     break;
                 case Note.DiscordDisconnect: island.Discord.SignOut(); TellDiscord(); break;
             }
+        }
+
+        /// <summary>The settings file was held at the start: tried again until it can be read. Until then nothing is saved.</summary>
+        void ReadLater()
+        {
+            var again = new Timer { Interval = 5000 };
+            again.Tick += delegate
+            {
+                Reread();
+                if (!Settings.Unread) again.Dispose();
+            };
+            again.Start();
+        }
+
+        void Reread()
+        {
+            if (!Settings.Unread) return;
+            var read = Settings.Reread(Settings);
+            if (read == null) return;
+            Settings = read;
+            Lang.Use(read.Language);
+            Apply();
+            Status();
+            Tell(Note.Settings, read.ForWindow());
         }
 
         void TellDiscord() { Tell(Note.DiscordState, (int)island.Discord.State.Status + " " + (island.Discord.HasSecret ? "1" : "0")); }
@@ -462,6 +497,7 @@ namespace BetterNotifications
             island.Dispose();
             reminders.Dispose();
             notes.Dispose();
+            StopPages();
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();

@@ -157,7 +157,7 @@ namespace BetterNotifications
         }
 
         /// <summary>Removes the invisible direction marks some apps wrap names in.</summary>
-        static string CleanText(string s)
+        internal static string CleanText(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
             var sb = new System.Text.StringBuilder(s.Length);

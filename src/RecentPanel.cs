@@ -14,13 +14,11 @@ namespace BetterNotifications
 
         Recent store;
         CardContent content = CardContent.Sender;
-        bool started, listening, hide, held;       // held: the mouse is over the page
-        bool atTop = true;                          // where the user left the list
-        Recent.Entry[] slots;                       // what is on screen, top down; while held it stays, see Build
-        int first, laid = Shown;           // laid: rows on screen, fewer on a low one
+        bool started, listening, hide;
+        readonly SteadyList<Recent.Entry> rows;     // what is on screen, and where the user left the list
 
         public RecentPanel() : this(Recent.Shared) { }
-        public RecentPanel(Recent store) { this.store = store; }
+        public RecentPanel(Recent store) { this.store = store; rows = new SteadyList<Recent.Entry>(Listed, Shown); }
 
         public override Glyph Glyph { get { return Glyph.Bell; } }
 
@@ -36,36 +34,19 @@ namespace BetterNotifications
 
         public override void Start() { started = true; store.On = true; }
         public override void SettingsChanged(Settings s) { content = s.Content; hide = s.HideFromCapture; store.Sift(s); }
-        public override void Opened() { Listen(true); ToTop(); }
-        public override void Closed() { Listen(false); ToTop(); held = false; }
+        public override void Opened() { Listen(true); rows.ToTop(); }
+        public override void Closed() { Listen(false); rows.Closed(); }
         public override bool NothingToShow { get { return Listed().Count == 0; } }
 
         /// <summary>What a new layout shows. A row being opened is not in it: an app that never answers must not leave a blank for ever.</summary>
         List<Recent.Entry> Listed() { return store.Rows.FindAll(e => !e.Launching); }
 
-        void ToTop() { first = 0; atTop = true; slots = null; }
-
         public override void MouseOver(bool over)
         {
-            held = over;
-            if (over) return;
-            // Laid out afresh: at the top, or where the user had scrolled to
-            if (atTop) first = 0; else Follow();
-            slots = null;
-            OnChanged();
+            rows.MouseOver(over);
+            if (!over) OnChanged();
         }
 
-        /// <summary>Makes <c>first</c> the place in the list of the topmost row on screen that is still there.</summary>
-        void Follow()
-        {
-            if (slots == null) return;
-            var list = Listed();
-            foreach (var e in slots)
-            {
-                int i = list.IndexOf(e);
-                if (i >= 0) { first = i; return; }
-            }
-        }
         public override void Dispose()
         {
             Listen(false);
@@ -79,10 +60,9 @@ namespace BetterNotifications
             if (on) store.Changed += More; else store.Changed -= More;
         }
 
-        // Away from the mouse a list that was scrolled keeps showing the same rows; under it Build keeps every one in place
         void More()
         {
-            if (!held && !atTop) Follow();
+            rows.Changed();
             OnChanged();
         }
 
@@ -96,15 +76,7 @@ namespace BetterNotifications
         {
             var list = Listed();
             int count = list.Count;
-            laid = Math.Max(1, Math.Min(Shown, (int)((l.MostHeight - Top) / High)));
-            // Under the mouse the places of the last layout stay, and with them the height
-            if (!held || slots == null)
-            {
-                if (!held && atTop) first = 0;
-                first = Math.Max(0, Math.Min(first, count - Math.Min(count, laid)));
-                slots = new Recent.Entry[Math.Min(laid, count - first)];
-                for (int i = 0; i < slots.Length; i++) slots[i] = list[first + i];
-            }
+            var slots = rows.Take(Math.Max(1, Math.Min(Shown, (int)((l.MostHeight - Top) / High))));
             if (count > 0 && IsOpen && Array.IndexOf(slots, list[0]) >= 0) store.Look();      // the newest is in sight
             int above = 0;
             if (slots.Length > 0) foreach (var e in list) if (e.Number > slots[0].Number && store.IsNew(e)) above++;
@@ -200,7 +172,7 @@ namespace BetterNotifications
             c.Label(line, new Rectangle(text.X, it.Rect.Y + c.S(23), text.Width, c.S(16)), 12, false, 180);
         }
 
-        static void Cross(IslandCanvas c, Item it)
+        internal static void Cross(IslandCanvas c, Item it)
         {
             if (c.Lit(it)) c.Plate(it.Rect, 40, 8);
             var r = c.Middle(it.Rect, 8);
@@ -226,13 +198,7 @@ namespace BetterNotifications
 
         public override bool Wheel(Item it, int steps)
         {
-            if (held) Follow();
-            // The user's own wheel also lays out a held list afresh
-            int count = Listed().Count;
-            if (!Scroll(ref first, count, laid, steps) && !(held && count > 0)) return false;
-            atTop = first == 0;
-            slots = null;
-            return true;
+            return rows.Wheel(steps);
         }
 
         // ------------------------------------------------------------------ pictures and tests
@@ -245,7 +211,7 @@ namespace BetterNotifications
             store = new Recent { On = true, Clock = () => now, Pictures = Face };
             content = scene == "sender" ? CardContent.Sender : CardContent.Message;
             hide = false;
-            ToTop();
+            rows.ToTop();
             if (scene == "empty") return;
             if (scene == "long")
             {
