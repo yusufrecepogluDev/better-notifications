@@ -105,6 +105,7 @@ namespace BetterNotifications
             watcher.Start();
             calls.Start();
             StartReminders();
+            StartWeather();
             island.Update(Settings.Clone());
             popups.Update(Settings);
             tray.Visible = true;
@@ -265,6 +266,7 @@ namespace BetterNotifications
             ApplyReminders();
             bool back = c.Internet && !Net.Enabled;
             Net.Switch(c.Internet);
+            weather.Use(c);
             island.Update(c);
             if (back) island.Discord.Reconnect();       // a sign-in that waited for it
             popups.Update(c);

@@ -92,6 +92,7 @@ namespace BetterNotifications.Ui
         public static bool Merge(Settings mine, Settings seen)
         {
             bool changed = false;
+            mine.Weather = seen.Weather;       // chosen on the island: the tray knows best
             foreach (var a in seen.Apps.Values)
             {
                 AppRule r;

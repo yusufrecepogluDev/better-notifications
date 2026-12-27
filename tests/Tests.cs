@@ -54,6 +54,7 @@ namespace BetterNotifications
             if (part == "" || part == "popups") Popups();
             if (part == "" || part == "recent") RecentTests();
             if (part == "" || part == "net") NetTests(args.Length > 0 ? args[0] : "src\\lang");
+            if (part == "" || part == "weather") WeatherTests();
             int link;
             if (part == "") IslandLink(-1);
             else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);

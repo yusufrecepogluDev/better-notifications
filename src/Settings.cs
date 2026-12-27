@@ -78,6 +78,24 @@ namespace BetterNotifications
         public bool IslandSound = true, IslandMic = true, IslandLocks = false, IslandBattery = true, IslandBrightness = true;
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public bool Internet = true;           // off: nothing goes online, see Net
+        public string WeatherName = "", WeatherArea = "", WeatherLat = "", WeatherLon = "";      // the place of the weather page; never to the log
+
+        /// <summary>null: none chosen.</summary>
+        public WeatherPlace Weather
+        {
+            get
+            {
+                double lat, lon;
+                if (WeatherName.Length == 0 || !double.TryParse(WeatherLat, NumberStyles.Float, CultureInfo.InvariantCulture, out lat) || !(Math.Abs(lat) <= 90)
+                    || !double.TryParse(WeatherLon, NumberStyles.Float, CultureInfo.InvariantCulture, out lon) || !(Math.Abs(lon) <= 180)) return null;
+                return new WeatherPlace(WeatherName, WeatherArea, lat, lon);
+            }
+            set
+            {
+                WeatherName = value == null ? "" : value.Name; WeatherArea = value == null ? "" : value.Area;
+                WeatherLat = value == null ? "" : WeatherData.Number(value.Lat); WeatherLon = value == null ? "" : WeatherData.Number(value.Lon);
+            }
+        }
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
         public static string Dir
@@ -228,6 +246,10 @@ namespace BetterNotifications
                 case "islandbattery": IslandBattery = Bool(v, IslandBattery); break;
                 case "islandbrightness": IslandBrightness = Bool(v, IslandBrightness); break;
                 case "internet": Internet = Bool(v, Internet); break;
+                case "weatherplace": WeatherName = v; break;
+                case "weatherarea": WeatherArea = v; break;
+                case "weatherlat": WeatherLat = v; break;
+                case "weatherlon": WeatherLon = v; break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
             }
         }
@@ -289,6 +311,13 @@ namespace BetterNotifications
             sb.AppendLine("IslandBrightness=" + B(IslandBrightness));
             sb.AppendLine("DiscordId=" + DiscordId);
             sb.AppendLine("Internet=" + B(Internet));
+            if (Weather != null)
+            {
+                sb.AppendLine("WeatherPlace=" + Weather.Name);
+                sb.AppendLine("WeatherArea=" + Weather.Area);
+                sb.AppendLine("WeatherLat=" + WeatherData.Number(Weather.Lat));
+                sb.AppendLine("WeatherLon=" + WeatherData.Number(Weather.Lon));
+            }
             foreach (var a in Apps.Values)
             {
                 sb.AppendLine();
