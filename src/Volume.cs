@@ -134,7 +134,7 @@ namespace BetterNotifications
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetPackageFamilyName(IntPtr process, ref int length, StringBuilder name);
 
         const uint QueryLimited = 0x1000;
-        Guid none = Guid.Empty;
+        Guid ours = StatusWatch.OwnContext;      // so StatusWatch knows these changes are ours
         string deviceId = "";
         bool failing;                   // the last call failed: said once, not at every second
         IAudioEndpointVolume master;
@@ -218,13 +218,13 @@ namespace BetterNotifications
 
         public void SetLevel(float level)
         {
-            try { Connect(); master.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(1, level)), ref none); }
+            try { Connect(); master.SetMasterVolumeLevelScalar(Math.Max(0, Math.Min(1, level)), ref ours); }
             catch (Exception ex) { Drop(); Fail("Computer volume could not be changed: " + ex.GetType().Name); }
         }
 
         public void SetMuted(bool muted)
         {
-            try { Connect(); master.SetMute(muted, ref none); }
+            try { Connect(); master.SetMute(muted, ref ours); }
             catch (Exception ex) { Drop(); Fail("Computer sound could not be muted: " + ex.GetType().Name); }
         }
 
