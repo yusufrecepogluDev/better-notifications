@@ -74,6 +74,8 @@ namespace BetterNotifications
         public IslandClock IslandClock = IslandClock.Time;
         public bool IslandHover = false;       // opens when the mouse rests on it, not only on a click
         public IslandInGame IslandGame = IslandInGame.Hide;     // over a game or video that fills the screen
+        // The island's short messages, see StatusFlash. Lock keys are off: for them Windows sends the app every key press
+        public bool IslandSound = true, IslandMic = true, IslandLocks = false, IslandBattery = true, IslandBrightness = true;
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
@@ -219,6 +221,11 @@ namespace BetterNotifications
                 case "islandclock": IslandClock = Enum_(v, IslandClock); break;
                 case "islandhover": IslandHover = Bool(v, IslandHover); break;
                 case "islandgame": IslandGame = Enum_(v, IslandGame); break;
+                case "islandsound": IslandSound = Bool(v, IslandSound); break;
+                case "islandmic": IslandMic = Bool(v, IslandMic); break;
+                case "islandlocks": IslandLocks = Bool(v, IslandLocks); break;
+                case "islandbattery": IslandBattery = Bool(v, IslandBattery); break;
+                case "islandbrightness": IslandBrightness = Bool(v, IslandBrightness); break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
             }
         }
@@ -273,6 +280,11 @@ namespace BetterNotifications
             sb.AppendLine("IslandClock=" + IslandClock);
             sb.AppendLine("IslandHover=" + B(IslandHover));
             sb.AppendLine("IslandGame=" + IslandGame);
+            sb.AppendLine("IslandSound=" + B(IslandSound));
+            sb.AppendLine("IslandMic=" + B(IslandMic));
+            sb.AppendLine("IslandLocks=" + B(IslandLocks));
+            sb.AppendLine("IslandBattery=" + B(IslandBattery));
+            sb.AppendLine("IslandBrightness=" + B(IslandBrightness));
             sb.AppendLine("DiscordId=" + DiscordId);
             foreach (var a in Apps.Values)
             {

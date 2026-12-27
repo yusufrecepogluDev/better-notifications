@@ -16,6 +16,7 @@ namespace BetterNotifications
         readonly NotifyIcon tray = new NotifyIcon();
         readonly OverlayForm overlay;
         readonly IslandForm island;
+        readonly StatusFlash popups;      // volume, keys, power and the like, on the island
         readonly HazeEffect haze = new HazeEffect();
         readonly NotificationWatcher watcher;
         readonly CallWindow calls = new CallWindow();     // WhatsApp's own ring window
@@ -43,6 +44,8 @@ namespace BetterNotifications
             overlay = new OverlayForm(Settings.Clone());
             GC.KeepAlive(overlay.Handle);       // create the window now; it stays hidden
             island = new IslandForm(Settings.Clone(), OnUi);
+            popups = new StatusFlash(OnUi, island.Flash);
+            island.SightChanged += () => popups.IslandChanged(island.HiddenByGame);
             island.OpenSettings += page => OpenSettings(page);
             island.Discord.Changed += TellDiscord;
             link = new Link(Got);
@@ -101,6 +104,7 @@ namespace BetterNotifications
             watcher.Start();
             calls.Start();
             island.Update(Settings.Clone());
+            popups.Update(Settings);
             tray.Visible = true;
             Status();
             Log.Write("Started, version " + Version + ". Hidden from capture: " + overlay.CaptureProtected);
@@ -257,6 +261,7 @@ namespace BetterNotifications
             calls.HideRing = c.HideCallWindow;
             if (!c.HideCallWindow) calls.Release();       // whatever is hidden
             island.Update(c);
+            popups.Update(c);
             UpdateBadge();
             watcher.Update(c);
             saveTimer.Stop(); saveTimer.Start();
@@ -443,6 +448,7 @@ namespace BetterNotifications
             calls.Dispose();        // puts WhatsApp's window back if it is hidden
             tray.Visible = false;
             tray.Dispose();
+            popups.Dispose();
             island.Dispose();
             overlay.HideNow();
             overlay.Dispose();

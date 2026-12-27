@@ -4,7 +4,7 @@ using System.Drawing.Drawing2D;
 
 namespace BetterNotifications
 {
-    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Exit, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs, Caps, Bell }
+    enum Glyph { Chevron, Enter, Open, Note, Headset, Hub, Speaker, Monitor, Mic, Headphones, Exit, Share, Pencil, Check, Star, Prev, Next, Play, Pause, Outputs, Caps, Bell, SpeakerLow, SpeakerZero, NumLock, Battery, BatteryLow, Sun }
 
     /// <summary>The small pictures on the island, drawn as lines so they stay sharp at any scale and need no font.</summary>
     static class IslandIcons
@@ -50,11 +50,13 @@ namespace BetterNotifications
                         g.FillRectangle(br, box(.56f, .16f, .2f, .68f));
                         break;
                     case Glyph.Speaker:
+                    case Glyph.SpeakerLow:
+                    case Glyph.SpeakerZero:
                         g.FillPolygon(br, new[] { p(.08f, .38f), p(.26f, .38f), p(.5f, .16f), p(.5f, .84f), p(.26f, .62f), p(.08f, .62f) });
-                        if (!off)
+                        if (!off && glyph != Glyph.SpeakerZero)
                         {
                             g.DrawArc(pen, box(.3f, .3f, .4f, .4f), -50, 100);
-                            g.DrawArc(pen, box(.2f, .16f, .66f, .68f), -50, 100);
+                            if (glyph == Glyph.Speaker) g.DrawArc(pen, box(.2f, .16f, .66f, .68f), -50, 100);
                         }
                         break;
                     case Glyph.Monitor:
@@ -140,6 +142,38 @@ namespace BetterNotifications
                             g.DrawPath(pen, path);
                         }
                         g.DrawArc(pen, box(.38f, .7f, .24f, .22f), 10, 160);
+                        break;
+                    case Glyph.NumLock:
+                        // a key with a 1 on it, filled while on
+                        using (var path = LayeredForm.Round(box(.12f, .12f, .76f, .76f), r.Width * .16f))
+                        {
+                            if (on) g.FillPath(br, path);
+                            g.DrawPath(pen, path);
+                        }
+                        using (var digit = new Pen(on ? Color.FromArgb(255, 0x0C, 0x0C, 0x0E) : c, w * 1.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round, LineJoin = LineJoin.Round })
+                            g.DrawLines(digit, new[] { p(.4f, .39f), p(.54f, .29f), p(.54f, .71f) });
+                        break;
+                    case Glyph.Battery:
+                    case Glyph.BatteryLow:
+                        bool low = glyph == Glyph.BatteryLow;
+                        using (var edge = new Pen(low ? Alert : c, w) { LineJoin = LineJoin.Round })
+                        using (var fill = new SolidBrush(low ? Alert : c))
+                        using (var path = LayeredForm.Round(box(.04f, .26f, .82f, .48f), r.Width * .1f))
+                        {
+                            g.DrawPath(edge, path);
+                            g.FillRectangle(fill, box(.89f, .4f, .09f, .2f));
+                            if (low) g.FillRectangle(fill, box(.15f, .37f, .12f, .26f));
+                            else if (on) g.FillPolygon(fill, new[] { p(.52f, .3f), p(.28f, .53f), p(.44f, .53f), p(.38f, .7f), p(.62f, .47f), p(.46f, .47f) });    // a bolt
+                            else g.FillRectangle(fill, box(.15f, .37f, .46f, .26f));
+                        }
+                        break;
+                    case Glyph.Sun:
+                        g.DrawEllipse(pen, box(.33f, .33f, .34f, .34f));
+                        for (int i = 0; i < 8; i++)
+                        {
+                            float dx = (float)Math.Cos(i * Math.PI / 4), dy = (float)Math.Sin(i * Math.PI / 4);
+                            g.DrawLine(pen, p(.5f + .3f * dx, .5f + .3f * dy), p(.5f + .43f * dx, .5f + .43f * dy));
+                        }
                         break;
                     case Glyph.Outputs:
                         // a speaker beside three short lines: pick a sound output
