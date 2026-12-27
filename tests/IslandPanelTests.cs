@@ -13,7 +13,7 @@ namespace BetterNotifications
     {
         static void PanelSteps()
         {
-            Step("page settings", PageSettings); Step("picker", PagePicker); Step("text box", TextBoxKeys); Step("clock", IslandClockText); Step("motion", IslandMoves); Step("tint", IslandColours); Step("pages", PanelPages);
+            Step("page settings", PageSettings); Step("picker", PagePicker); Step("page row", PageRow); Step("page names", PageNames); Step("page row clicks", PageRowClicks); Step("text box", TextBoxKeys); Step("clock", IslandClockText); Step("motion", IslandMoves); Step("tint", IslandColours); Step("pages", PanelPages);
         }
 
         static void PageSettings()
@@ -41,23 +41,6 @@ namespace BetterNotifications
 
         static void PagePicker()
         {
-            foreach (bool rtl in new[] { false, true })
-                foreach (float k in new[] { 1f, 1.25f, 1.5f, 2f })
-                    foreach (int n in new[] { 2, 3, 8, 15 })
-                        for (int cur = 0; cur < n; cur++)
-                        {
-                            bool more;
-                            string what = n + " pages, at " + cur + ", k=" + k + ", rtl=" + rtl;
-                            var row = IslandPicker.Row(100, k);
-                            var p = IslandPicker.Place(n, cur, 60 * k, 100, k, rtl, out more);
-                            if (n == 15) Eq(true, more, "too many to fit: " + what); else if (n == 3) Eq(false, more, "three fit: " + what);
-                            Eq(true, p[cur].Left >= row.Left - 1 && p[cur].Right <= row.Right + 1, "the open page is always in sight: " + what);
-                            Eq(true, more || IslandPicker.Fade(p[cur], row, k) > .99f, "and not faded: " + what);
-                            bool touch = true;
-                            for (int i = 1; i < n; i++) if (Math.Abs(rtl ? p[i].Right - p[i - 1].Left : p[i].Left - p[i - 1].Right) > 1) touch = false;
-                            Eq(true, touch, "in order, without gaps: " + what);
-                            if (cur + 1 < n) Eq(true, IslandPicker.Fade(p[cur + 1], row, k) > .3f, "the next page can be seen and clicked: " + what);
-                        }
             int sum = 0;
             Eq("0 0 1 0 -1", string.Join(" ", new[] { 40, 40, 40, 100, -120 }.Select(d => IslandForm.Notches(ref sum, d).ToString())), "small steps of a touchpad add up to a notch; turning round starts again");
         }

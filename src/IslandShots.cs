@@ -123,6 +123,10 @@ namespace BetterNotifications
                 new Shot("pages-15-middle", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, playing, none, false) { Pages = 15, Key = "outputs" },
                 new Shot("pages-15-typing", IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, null, none, false) { Pages = 15, Key = "outputs", Typing = true },
             };
+            // The row of pages as it fills up, with made-up extra pages
+            foreach (int count in new[] { 5, 8, 10, 12, 14 })
+                shots = shots.Concat(new[] { new Shot("row-" + count, IslandMode.Compact, true, IslandPage.Panel, IslandMenu.None, null, none, false) { Row = count, Key = "notifications" } }).ToArray();
+            shots = shots.Concat(new[] { new Shot("row-14-hover", IslandMode.Compact, true, IslandPage.Media, IslandMenu.None, playing, none, false) { Row = 14, Hint = 11 } }).ToArray();
             Action<string, FlashInfo> said = (name, info) => shots = shots.Concat(new[] { new Shot("flash-" + name, IslandMode.Compact, false, IslandPage.Media, IslandMenu.None, null, none, false) { Flash = info } }).ToArray();
             Action<string, StatusKind, float, bool> state = (name, kind, level, on) => said(name, StatusFlash.Of(new StatusChange { Kind = kind, Level = level, On = on, Name = "Headphones (USB Audio)" }));
             state("volume", StatusKind.Volume, .7f, true); state("volume-low", StatusKind.Volume, .2f, true); state("volume-zero", StatusKind.Volume, 0, true);
@@ -146,12 +150,14 @@ namespace BetterNotifications
                         using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 47, 0) })
                         {
                             if (s.Pages == 15) f.Registry = IslandPanels.All.Where(p => p.Make == null).Concat(DemoPanel.Pages(12)).ToArray();
+                            if (s.Row > 0) f.Registry = IslandPanels.All.Concat(DemoPanel.Pages(6)).Take(s.Row).ToArray();
                             f.ChannelSource = Channels;
                             f.ShowServer(s.Guild);
                             f.SetOutputs(fakeOutputs, false);
                             f.SetHub(fakeHub);
                             var bmp = f.Preview(s.Open, s.Key ?? (s.Page == IslandPage.Media ? "media" : s.Page == IslandPage.Discord ? "discord" : "hub"), s.Scene, s.Menu, s.State, s.Media, fake, Scale, .72f, .5f, s.Hover);
                             if (s.Typing) { bmp.Dispose(); f.Focus_(f.CurrentLayout.Items.Find(i => i.Field != null).Field); bmp = f.Snapshot(); }
+                            if (s.Hint >= 0) { bmp.Dispose(); f.Hint_(s.Hint); bmp = f.Snapshot(); }
                             if (s.Flash != null) { bmp.Dispose(); bmp = f.PreviewFlash(s.Flash, 5000); }
                             using (bmp) Save(bmp, light ? null : back, Path.Combine(dir, s.Name + (light ? "-light" : "") + ".png"));
                         }
@@ -180,7 +186,7 @@ namespace BetterNotifications
 
         sealed class Shot
         {
-            public string Guild = "", Scene = "", Key; public int Pages = 3; public bool Typing; public FlashInfo Flash; public IslandClock Clock = IslandClock.Time; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
+            public string Guild = "", Scene = "", Key; public int Pages = 3, Row, Hint = -1; public bool Typing; public FlashInfo Flash; public IslandClock Clock = IslandClock.Time; public string Name; public IslandMode Mode; public bool Open; public IslandPage Page; public IslandMenu Menu; public MediaInfo Media; public DiscordState State; public bool Hover;
             public Shot(string name, IslandMode mode, bool open, IslandPage page, IslandMenu menu, MediaInfo media, DiscordState state, bool hover)
             { Name = name; Mode = mode; Open = open; Page = page; Menu = menu; Media = media; State = state; Hover = hover; }
         }
