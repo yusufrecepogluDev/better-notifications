@@ -40,10 +40,23 @@ Write-Host "Built $exe"
 if ($Test) {
   $testExe = Join-Path $out 'Tests.exe'
   Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs" + "$root\tests\IslandTests.cs")
-  & $testExe "$root\src\lang"
-  $code = $LASTEXITCODE
+  # The parts share nothing (see Main in tests\Tests.cs), so they run at the same time
+  $parts = @('cards', 'ring', 'island') + (0..([int](& $testExe '-' count) - 1) | ForEach-Object { "link$_" })
+  $runs = foreach ($part in $parts) {
+    $log = Join-Path $out "Tests-$part.log"
+    $p = Start-Process $testExe -ArgumentList "`"$root\src\lang`"", $part -PassThru -NoNewWindow -RedirectStandardOutput $log
+    $null = $p.Handle      # without it the exit code is lost
+    [pscustomobject]@{ Part = $part; Process = $p; Log = $log }
+  }
+  $bad = @()
+  foreach ($r in $runs) {
+    $r.Process.WaitForExit()
+    Get-Content $r.Log -Encoding UTF8 | ForEach-Object { "$($r.Part): $_" } | Write-Host
+    if ($r.Process.ExitCode -ne 0) { $bad += $r.Part }
+    Remove-Item $r.Log
+  }
   Remove-Item $testExe
-  if ($code -ne 0) { throw 'Tests failed' }
+  if ($bad) { throw "Tests failed: $bad" }
 }
 
 if ($Bench) {
