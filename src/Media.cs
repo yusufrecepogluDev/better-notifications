@@ -12,15 +12,27 @@ namespace BetterNotifications
     /// <summary>What is playing now.</summary>
     sealed class MediaInfo
     {
-        public string AppId = "", Title = "", Artist = "";
+        public string AppId = "", Title = "", Artist = "", Album = "";
+        public bool Video;           // Windows was told it is a video
         public bool Playing, CanToggle, CanPrev, CanNext, CanSeek;
         public TimeSpan Position, Length, StartTime;
         public DateTime PositionAt;
         public double PlaybackRate = 1;
+        public long? Stamp;          // when the position held, on Clock; null: only PositionAt is known
+        internal static Func<long> Clock = Recent.Ticks;      // counts through sleep and cannot be set, unlike the time of day
         public Bitmap Cover;        // 160 px square; owned by the watcher, which may dispose it when the next one comes
 
         public string Key { get { return AppId + "\u0001" + Title + "\u0001" + Artist; } }
         public bool HasTimeline { get { return Length >= TimeSpan.FromSeconds(1); } }
+        /// <summary>The age of a report, taken when it arrives, becomes a moment on Clock.</summary>
+        public static long StampFor(DateTime positionAt, DateTime utcNow) { return Clock() - Math.Max(0, (long)(utcNow - positionAt).TotalMilliseconds); }
+
+        public TimeSpan PositionNow()
+        {
+            if (Stamp == null || PositionAt == DateTime.MinValue) return PositionNow(DateTime.UtcNow);
+            return PositionNow(PositionAt.AddMilliseconds(Clock() - Stamp.Value));
+        }
+
         public TimeSpan PositionNow(DateTime utcNow) { return PositionNow(Position, Length, PositionAt, Playing, PlaybackRate, utcNow); }
 
         /// <summary>Where the track is now: while playing it moves forward from PositionAt at the playback rate, kept within 0..Length.</summary>
@@ -219,9 +231,11 @@ namespace BetterNotifications
             info.CanNext = c.IsNextEnabled;
             info.CanSeek = c.IsPlaybackPositionEnabled;
             info.PlaybackRate = pb.PlaybackRate.HasValue && pb.PlaybackRate.Value > 0 ? pb.PlaybackRate.Value : 1;
+            info.Video = pb.PlaybackType == Windows.Media.MediaPlaybackType.Video;
             var p = await Await(picked.TryGetMediaPropertiesAsync());
             if (disposed || manager == null) return;
             info.Title = p.Title ?? "";
+            info.Album = p.AlbumTitle ?? "";
             info.Artist = !string.IsNullOrEmpty(p.Artist) ? p.Artist : (p.AlbumArtist ?? "");
             if (info.Title.Length == 0 && info.Artist.Length == 0) { Set(null); return; }
             // The picture is read on every change and compared with the one shown: Windows may deliver it after the title
@@ -246,7 +260,7 @@ namespace BetterNotifications
             if (old == null) return;
             var info = new MediaInfo
             {
-                AppId = old.AppId, Title = old.Title, Artist = old.Artist,
+                AppId = old.AppId, Title = old.Title, Artist = old.Artist, Album = old.Album, Video = old.Video,
                 Playing = old.Playing, CanToggle = old.CanToggle, CanPrev = old.CanPrev, CanNext = old.CanNext,
                 CanSeek = old.CanSeek, PlaybackRate = old.PlaybackRate,
                 Cover = old.Cover,
@@ -283,6 +297,8 @@ namespace BetterNotifications
             if (at.Year >= 2000) info.PositionAt = at;
             else if (!fromEvent && old != null && old.Key == info.Key && old.Position == pos && old.Playing == info.Playing && old.PositionAt != DateTime.MinValue) info.PositionAt = old.PositionAt;
             else info.PositionAt = DateTime.UtcNow;
+            // The same report read again keeps the moment it was first given
+            info.Stamp = old != null && old.Stamp != null && old.Key == info.Key && old.Position == pos && old.PositionAt == info.PositionAt ? old.Stamp : MediaInfo.StampFor(info.PositionAt, DateTime.UtcNow);
             return true;
         }
 

@@ -516,6 +516,14 @@ namespace BetterNotifications
             Eq(true, new MediaInfo { Length = TimeSpan.FromSeconds(1) }.HasTimeline, "one second or more shows the seek bar");
             var sample = new MediaInfo { Position = TimeSpan.FromSeconds(20), Length = len, PositionAt = t0, Playing = true, PlaybackRate = 1.5 };
             Eq(TimeSpan.FromSeconds(35), sample.PositionNow(t0.AddSeconds(10)), "MediaInfo helper uses its own fields");
+            var clock = MediaInfo.Clock;
+            MediaInfo.Clock = () => 100000;
+            sample.Stamp = MediaInfo.StampFor(t0, t0.AddSeconds(4));
+            MediaInfo.Clock = () => 106000;
+            Eq(TimeSpan.FromSeconds(35), sample.PositionNow(), "the age of a report is kept by a clock that cannot be set");
+            MediaInfo.Clock = () => 100000;
+            Eq(100000L, MediaInfo.StampFor(t0.AddSeconds(5), t0), "a report from ahead counts as now");
+            MediaInfo.Clock = clock;
 
             // Layout with and without the seek bar, hit testing and right-to-left
             var plain = IslandLayout.Expanded(View(IslandPage.Media, seek: false), 1f);
