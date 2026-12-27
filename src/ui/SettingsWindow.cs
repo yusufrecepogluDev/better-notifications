@@ -749,11 +749,11 @@ namespace BetterNotifications.Ui
             Heading(Lang.T("page.island"), null, false, false);
             Group(null);
             Choice("island.mode", Options("island.mode", "off", "notch", "compact", "title"), () => (int)S.Island, n => S.Island = (IslandMode)n);
+            Choice("island.clock", Options("island.clock", "off", "time", "date"), () => (int)S.IslandClock, n => S.IslandClock = (IslandClock)n);
             Choice("island.game", Options("island.game", "hide", "show", "playing"), () => (int)S.IslandGame, n => S.IslandGame = (IslandInGame)n);
             Switch("island.hover", () => S.IslandHover, v => S.IslandHover = v);
-            Switch("island.media", () => S.IslandMedia, v => S.IslandMedia = v);
-            Switch("island.discord", () => S.IslandDiscord, v => S.IslandDiscord = v);
-            Switch("island.hub", () => S.IslandHub, v => S.IslandHub = v);
+            Group(Lang.T("island.pages"));
+            foreach (var info in IslandPanels.All) { var p = info; Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v)); }
 
             Group(Lang.T("island.setup"));
             var steps = new StackPanel { Margin = new Thickness(14, 12, 14, 6) };

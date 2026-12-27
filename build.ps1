@@ -39,7 +39,7 @@ Write-Host "Built $exe"
 
 if ($Test) {
   $testExe = Join-Path $out 'Tests.exe'
-  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs" + "$root\tests\IslandTests.cs")
+  Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + "$root\tests\Tests.cs" + "$root\tests\IslandTests.cs" + "$root\tests\IslandPanelTests.cs")
   # The parts share nothing (see Main in tests\Tests.cs), so they run at the same time
   $parts = @('cards', 'ring', 'island') + (0..([int](& $testExe '-' count) - 1) | ForEach-Object { "link$_" })
   $runs = foreach ($part in $parts) {

@@ -15,6 +15,7 @@ namespace BetterNotifications
     enum CardScreen { Active, Main }
     enum IslandMode { Off, Notch, Compact, Title }
     enum IslandInGame { Hide, Show, Playing }
+    enum IslandClock { Off, Time, Date }      // on the closed island while nothing plays; Date: time and date
 
     /// <summary>What to do with one app's notifications.</summary>
     class AppRule
@@ -69,6 +70,8 @@ namespace BetterNotifications
         public List<string> Vip = new List<string>();
         public IslandMode Island = IslandMode.Notch;     // the small bar at the top centre, see IslandForm
         public bool IslandMedia = true, IslandDiscord = true, IslandHub = true;
+        public SortedDictionary<string, bool> IslandPages = new SortedDictionary<string, bool>(StringComparer.Ordinal);      // the other pages of the island that were switched by the user, by key; see PageOn
+        public IslandClock IslandClock = IslandClock.Time;
         public bool IslandHover = false;       // opens when the mouse rests on it, not only on a click
         public IslandInGame IslandGame = IslandInGame.Hide;     // over a game or video that fills the screen
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
@@ -84,6 +87,7 @@ namespace BetterNotifications
         {
             var c = (Settings)MemberwiseClone();
             c.Vip = new List<string>(Vip);
+            c.IslandPages = new SortedDictionary<string, bool>(IslandPages, StringComparer.Ordinal);
             c.Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in Apps) c.Apps[kv.Key] = kv.Value.Clone();
             return c;
@@ -102,6 +106,25 @@ namespace BetterNotifications
             var kind = AppCatalog.KindOf(id);
             // Browsers start on, but each site inside them has its own switch.
             return new AppRule { Id = id, Name = name ?? "", On = kind != AppKind.Other };
+        }
+
+        /// <summary>Whether a page of the island is switched on. The first three have fields of their own, from before there were more.</summary>
+        public bool PageOn(PanelInfo page)
+        {
+            string key = page.Key;
+            if (key == "media") return IslandMedia;
+            if (key == "discord") return IslandDiscord;
+            if (key == "hub") return IslandHub;
+            bool on;
+            return IslandPages.TryGetValue(key, out on) ? on : page.OnByDefault;
+        }
+
+        public void SetPage(string key, bool on)
+        {
+            if (key == "media") IslandMedia = on;
+            else if (key == "discord") IslandDiscord = on;
+            else if (key == "hub") IslandHub = on;
+            else if (IslandPanels.ValidKey(key)) IslandPages[key] = on;
         }
 
         public SoundKind SoundFor(string id)
@@ -160,6 +183,7 @@ namespace BetterNotifications
 
         void Set(string k, string v)
         {
+            if (k.StartsWith("IslandPage.", StringComparison.OrdinalIgnoreCase)) { SetPage(k.Substring(11).ToLowerInvariant(), Bool(v, false)); return; }      // also pages this version does not know: they are kept
             switch (k.ToLowerInvariant())
             {
                 case "language": Language = v.Length > 0 ? v : "auto"; break;
@@ -187,6 +211,7 @@ namespace BetterNotifications
                 case "islandmedia": IslandMedia = Bool(v, IslandMedia); break;
                 case "islanddiscord": IslandDiscord = Bool(v, IslandDiscord); break;
                 case "islandhub": IslandHub = Bool(v, IslandHub); break;
+                case "islandclock": IslandClock = Enum_(v, IslandClock); break;
                 case "islandhover": IslandHover = Bool(v, IslandHover); break;
                 case "islandgame": IslandGame = Enum_(v, IslandGame); break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
@@ -239,6 +264,8 @@ namespace BetterNotifications
             sb.AppendLine("IslandMedia=" + B(IslandMedia));
             sb.AppendLine("IslandDiscord=" + B(IslandDiscord));
             sb.AppendLine("IslandHub=" + B(IslandHub));
+            foreach (var p in IslandPages) sb.AppendLine("IslandPage." + p.Key + "=" + B(p.Value));
+            sb.AppendLine("IslandClock=" + IslandClock);
             sb.AppendLine("IslandHover=" + B(IslandHover));
             sb.AppendLine("IslandGame=" + IslandGame);
             sb.AppendLine("DiscordId=" + DiscordId);
