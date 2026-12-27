@@ -181,6 +181,10 @@ namespace BetterNotifications
         readonly IFocusWorld world;
         readonly IslandFocus focus;
         Point dragAt;                       // the last point of a drag on a page
+        Point pressedAt;                    // where the button went down on the island
+        bool pulling;                       // one of our rows is being dragged out as a file
+        /// <summary>Starts the Windows drag of files; returns when it is over. A copy only: the target may not move them. Tests give their own.</summary>
+        internal Action<string[]> StartDrag;
         /// <summary>Tests: everything runs, but no window is made and nothing real is read.</summary>
         internal bool Headless;
 
@@ -218,6 +222,7 @@ namespace BetterNotifications
         {
             this.world = world ?? new FocusWorld(this);
             focus = new IslandFocus(this.world);
+            StartDrag = files => { if (!Headless) DoDragDrop(new DataObject(DataFormats.FileDrop, files), DragDropEffects.Copy); };
             cfg = s; this.post = post;
             Text = "Better Notifications island";
             this.memoryPath = memoryPath;
@@ -357,6 +362,10 @@ namespace BetterNotifications
             Discord.Configure(on && cfg.IslandDiscord, cfg.DiscordId);
             SyncPages(on, true);
             if (on) Enable(); else Disable();
+            // Registering only marks the window as a target: nothing runs until something is dragged over it. It needs the UI's kind of thread.
+            if (System.Threading.Thread.CurrentThread.GetApartmentState() == System.Threading.ApartmentState.STA)
+                try { AllowDrop = FilePage != null; }
+                catch (InvalidOperationException ex) { Log.Write("Files cannot be dropped onto the island: " + ex.GetType().Name); }
             if (IsHandleCreated) { Protect(cfg.HideFromCapture); shadow.Secret = cfg.HideFromCapture; }
             else shadow.Secret = cfg.HideFromCapture;
             if (!enabled) return;
@@ -1355,11 +1364,12 @@ namespace BetterNotifications
 
         public bool CanOpen { get { return shown && AnyPage; } }
 
-        void Expand()
+        /// <param name="want">the page to open on; null: the one that was open last</param>
+        void Expand(string want = null)
         {
             if (expanded || !CanOpen) return;
-            string first = PageOn(memory.Page) ? memory.Page : pages[0].Info.Key;
-            if (first == "media" && media.Current == null)       // nothing to show there
+            string first = want ?? (PageOn(memory.Page) ? memory.Page : pages[0].Info.Key);
+            if (want == null && first == "media" && media.Current == null)       // nothing to show there
             {
                 var next = pages.Find(p => p.Info.Key != "media" && !Bare(p));
                 if (next != null) first = next.Info.Key;
@@ -1669,6 +1679,7 @@ namespace BetterNotifications
             TellMouse(OverIsland(ToLayout(e.Location)));
             if (dragging == Kind.Panel) { dragAt = ToLayout(e.Location); Ask(panel, "Drag", () => panel.Drag(dragItem, dragAt, DragStep.Move)); return; }
             if (dragging != Kind.Empty) { Drag(e.X); return; }
+            if (pressed != null && pressed.DragsOut && (e.Button & MouseButtons.Left) != 0 && Pulled(ToLayout(e.Location))) { PullOut(pressed); return; }
             var it = layout.At(ToLayout(e.Location));
             SetHot(it != null && it.Enabled ? it : null);
         }
@@ -1682,6 +1693,7 @@ namespace BetterNotifications
             bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;
             hoverOpened = 0;
             var it = expanded && !early ? layout.At(ToLayout(e.Location)) : null;
+            pressedAt = ToLayout(e.Location);
             if (!expanded || it == null)
             {
                 // On the island itself rather than a button: this may become a move
@@ -1748,6 +1760,89 @@ namespace BetterNotifications
             var was = pressed;
             pressed = null;
             if (it != null && it.Enabled && was != null && it.Kind == was.Kind && it.Id == was.Id && it.Index == was.Index && Equals(it.Tag, was.Tag)) Activate(it);
+        }
+
+        bool Pulled(Point p) { var d = SystemInformation.DragSize; return Math.Abs(p.X - pressedAt.X) > Math.Max(4, d.Width) || Math.Abs(p.Y - pressedAt.Y) > Math.Max(4, d.Height); }
+
+        /// <summary>A row is dragged off the island: Windows takes the mouse until it is dropped somewhere.</summary>
+        void PullOut(Item it)
+        {
+            pressed = null;       // not a click any more
+            string[] files = null;
+            var p = panel;
+            if (p != null) Ask(p, "DragOut", () => files = p.DragOut(it));
+            if (files == null || files.Length == 0) return;
+            SetHot(null);
+            pulling = true;
+            try
+            {
+                StartDrag(files);
+            }
+            catch (Exception ex) { Log.Write("A file could not be dragged: " + ex.GetType().Name); }
+            finally { pulling = false; }
+            if (!Headless && expanded && !bounds.Contains(Cursor.Position)) closeTimer.Start();
+        }
+
+        // ------------------------------------------------------------------ files dragged onto the island
+
+        LivePage FilePage { get { return pages.Find(x => x.Panel != null && x.Panel.TakesFiles); } }
+
+        /// <summary>A copy or a link, never a move: the source would then delete the file.</summary>
+        internal static DragDropEffects TakeEffect(DragDropEffects allowed)
+        {
+            return (allowed & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : (allowed & DragDropEffects.Link) != 0 ? DragDropEffects.Link : DragDropEffects.None;
+        }
+
+        /// <summary>Files are over the island: it opens on the page that takes them.</summary>
+        /// <returns>false if they are not taken</returns>
+        internal bool FilesOver()
+        {
+            var target = FilePage;
+            if (pulling || !shown || target == null) return false;
+            closeTimer.Stop(); hoverTimer.Stop();
+            if (!expanded) Expand(target.Info.Key);
+            else if (pageKey != target.Info.Key) SetPage(target.Info.Key);
+            return expanded && pageKey == target.Info.Key;
+        }
+
+        internal void FilesGone()
+        {
+            TellMouse(false);       // no leave of the mouse comes for a drag
+            if (expanded && typing == null) closeTimer.Start();
+        }
+
+        internal void FilesDropped(string[] paths)
+        {
+            if (paths == null || paths.Length == 0 || !FilesOver()) return;
+            var p = panel;
+            Ask(p, "DropFiles", () => p.DropFiles(paths));
+        }
+
+        static bool HasFiles(DragEventArgs e) { try { return e.Data.GetDataPresent(DataFormats.FileDrop); } catch (ExternalException) { return false; } }
+
+        // These are calls from the program that drags, which waits for them: nothing slow here
+        protected override void OnDragEnter(DragEventArgs e)
+        {
+            base.OnDragEnter(e);
+            e.Effect = HasFiles(e) && TakeEffect(e.AllowedEffect) != DragDropEffects.None && FilesOver() ? TakeEffect(e.AllowedEffect) : DragDropEffects.None;
+        }
+
+        protected override void OnDragOver(DragEventArgs e)
+        {
+            base.OnDragOver(e);
+            e.Effect = !pulling && FilePage != null && HasFiles(e) ? TakeEffect(e.AllowedEffect) : DragDropEffects.None;
+        }
+
+        protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); if (!pulling) FilesGone(); }
+
+        protected override void OnDragDrop(DragEventArgs e)
+        {
+            base.OnDragDrop(e);
+            string[] paths = null;
+            try { paths = e.Data.GetData(DataFormats.FileDrop) as string[]; }
+            catch (Exception ex) { Log.Write("Dropped files could not be read: " + ex.GetType().Name); }
+            e.Effect = paths == null ? DragDropEffects.None : TakeEffect(e.AllowedEffect);
+            if (e.Effect != DragDropEffects.None) FilesDropped(paths);
         }
 
         /// <summary>Ends a press on the island. While it lasted, leaving the island was not acted on, so that is done now.</summary>
@@ -2237,6 +2332,8 @@ namespace BetterNotifications
         internal void Key_(Keys k, bool down) { if (down) OnKeyDown(new KeyEventArgs(k)); else OnKeyUp(new KeyEventArgs(k)); }
         internal void Move_(Item it) { OnMouseMove(new MouseEventArgs(MouseButtons.None, 0, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
         internal void Leave_() { OnMouseLeave(EventArgs.Empty); }
+        /// <summary>Tests: the mouse moves with the button held, this many pixels from where Press_ put it.</summary>
+        internal void Pull_(Item it, int by) { OnMouseMove(new MouseEventArgs(MouseButtons.Left, 0, it.Rect.X + 3 + by + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
         internal void Release_(Item it) { OnMouseUp(new MouseEventArgs(MouseButtons.Left, 1, it.Rect.X + 3 + (bounds.Width - layout.Size.Width) / 2, it.Rect.Y + 3, 0)); }
         internal string PageNow { get { return pageKey; } }
         internal IslandFocus Keyboard { get { return focus; } }

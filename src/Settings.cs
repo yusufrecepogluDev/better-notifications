@@ -72,6 +72,7 @@ namespace BetterNotifications
         public bool IslandMedia = true, IslandDiscord = true, IslandHub = true;
         public SortedDictionary<string, bool> IslandPages = new SortedDictionary<string, bool>(StringComparer.Ordinal);      // the other pages of the island that were switched by the user, by key; see PageOn
         public IslandClock IslandClock = IslandClock.Time;
+        public bool ClipboardKeep = false;     // the clipboard page's list is also saved, encrypted; the page itself is a PageOn
         public bool IslandHover = false;       // opens when the mouse rests on it, not only on a click
         public IslandInGame IslandGame = IslandInGame.Hide;     // over a game or video that fills the screen
         // The island's short messages, see StatusFlash. Lock keys are off: for them Windows sends the app every key press
@@ -218,6 +219,7 @@ namespace BetterNotifications
                 case "islandmedia": IslandMedia = Bool(v, IslandMedia); break;
                 case "islanddiscord": IslandDiscord = Bool(v, IslandDiscord); break;
                 case "islandhub": IslandHub = Bool(v, IslandHub); break;
+                case "clipboardkeep": ClipboardKeep = Bool(v, ClipboardKeep); break;
                 case "islandclock": IslandClock = Enum_(v, IslandClock); break;
                 case "islandhover": IslandHover = Bool(v, IslandHover); break;
                 case "islandgame": IslandGame = Enum_(v, IslandGame); break;
@@ -278,6 +280,7 @@ namespace BetterNotifications
             sb.AppendLine("IslandHub=" + B(IslandHub));
             foreach (var p in IslandPages) sb.AppendLine("IslandPage." + p.Key + "=" + B(p.Value));
             sb.AppendLine("IslandClock=" + IslandClock);
+            sb.AppendLine("ClipboardKeep=" + B(ClipboardKeep));
             sb.AppendLine("IslandHover=" + B(IslandHover));
             sb.AppendLine("IslandGame=" + IslandGame);
             sb.AppendLine("IslandSound=" + B(IslandSound));

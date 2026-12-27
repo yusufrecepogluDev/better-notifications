@@ -10,6 +10,7 @@ namespace BetterNotifications
     {
         public readonly string Path;
         public bool Missing { get; internal set; }
+        public bool IsFolder { get; internal set; }      // known once it was looked at
         public string Name { get { return ClipItem.NameOf(Path); } }
         internal ShelfItem(string path) { Path = path; }
     }
@@ -33,6 +34,8 @@ namespace BetterNotifications
 
         /// <summary>True once the file has failed to be read or written for some time, false again when it works.</summary>
         public bool Broken { get; private set; }
+        /// <summary>What is stored has not been read yet: the list may still grow.</summary>
+        public bool Loading { get { return file != null && !loaded && !closed; } }
         /// <summary>Broken changed. May come on a background thread.</summary>
         public event Action BrokenChanged;
         internal int Patience { set { if (file != null) file.Limit = value; } }
@@ -129,13 +132,21 @@ namespace BetterNotifications
             return true;
         }
 
-        /// <summary>Adds at the end what is not there yet, until the shelf is full.</summary>
+        /// <summary>Adds what is not there yet, until the shelf is full.</summary>
+        /// <param name="front">before the others, in the order given; else at the end</param>
+        /// <param name="look">whether to ask the disk now which of them are there</param>
         /// <returns>how many were added</returns>
-        public int Add(IEnumerable<string> paths)
+        public int Add(IEnumerable<string> paths, bool front = false, bool look = true)
         {
             int before = items.Count;
             foreach (var p in paths)
-                if (Insert(p)) items[items.Count - 1].Missing = !Exists(items[items.Count - 1].Path);
+                if (Insert(p) && look) items[items.Count - 1].Missing = !Exists(items[items.Count - 1].Path);
+            if (front)
+            {
+                var added = items.GetRange(before, items.Count - before);
+                items.RemoveRange(before, added.Count);
+                items.InsertRange(0, added);
+            }
             if (items.Count > before) Save(false);
             return items.Count - before;
         }
@@ -151,6 +162,19 @@ namespace BetterNotifications
                 bool missing = !Exists(i.Path);
                 changed |= missing != i.Missing;
                 i.Missing = missing;
+            }
+            if (changed && Changed != null) Changed();
+        }
+
+        /// <summary>What a look at the disk, made elsewhere, found. Entries that are gone from the shelf meanwhile do not matter.</summary>
+        internal void Mark(ShelfItem[] seen, bool[] missing, bool[] folder)
+        {
+            bool changed = false;
+            for (int i = 0; i < seen.Length; i++)
+            {
+                changed |= seen[i].Missing != missing[i] || seen[i].IsFolder != folder[i];
+                seen[i].Missing = missing[i];
+                seen[i].IsFolder = folder[i];
             }
             if (changed && Changed != null) Changed();
         }

@@ -143,6 +143,7 @@ namespace BetterNotifications
                     foreach (var s in shots.Concat(panels))
                     {
                         var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = s.Pages != 1, IslandHub = s.Pages != 1, IslandClock = s.Clock };
+                        if (s.Key != null) cfg.SetPage(s.Key, true);       // also a page that is off until asked for
                         using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 47, 0) })
                         {
                             if (s.Pages == 15) f.Registry = IslandPanels.All.Where(p => p.Make == null).Concat(DemoPanel.Pages(12)).ToArray();

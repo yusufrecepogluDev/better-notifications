@@ -1,0 +1,112 @@
+using System;
+using System.Threading;
+
+namespace BetterNotifications
+{
+    /// <summary>
+    /// The clipboard history as the app holds it: watched while the page and the island are on, stored while the person asked
+    /// for that too. Switching the page off forgets everything, in memory and on disk. UI thread only.
+    /// </summary>
+    sealed class ClipService : IDisposable
+    {
+        public static ClipService Current;
+
+        readonly string folder;
+        readonly Action<Action> post;
+        readonly IClipboard clip;
+        readonly Action<int, Action> later;
+        /// <summary>Runs a job away from the UI thread.</summary>
+        public readonly Action<Action> Work;
+        bool leftover = true;      // there may be files of ours that are not wanted
+        bool watching;             // it should be watching
+
+        /// <summary>Null while the page is off.</summary>
+        public ClipHistory History { get; private set; }
+        public ClipWatcher Watcher { get; private set; }
+        public ClipStore Store { get; private set; }
+        /// <summary>The list, or what there is to say about it, changed.</summary>
+        public event Action Changed;
+
+        /// <param name="post">runs an action on the UI thread</param>
+        /// <param name="later">for the watcher, see ClipWatcher</param>
+        public ClipService(string folder, Action<Action> post, IClipboard clip = null, Action<Action> work = null, Action<int, Action> later = null)
+        {
+            this.folder = folder; this.post = post; this.clip = clip; this.later = later;
+            Work = work ?? (a => ThreadPool.QueueUserWorkItem(delegate { a(); }));
+        }
+
+        /// <summary>Should be watched and is not: Windows refused.</summary>
+        public bool Blind { get { return watching && Watcher != null && !Watcher.On; } }
+        public bool Broken { get { return Store != null && Store.Broken; } }
+        public bool Loading { get { return Store != null && Store.Loading; } }
+
+        /// <param name="page">the page is switched on</param>
+        /// <param name="keep">and its list is to be stored</param>
+        /// <param name="island">there is an island to show it on</param>
+        public void Apply(bool page, bool keep, bool island)
+        {
+            bool changed = page != (History != null);
+            if (!page)
+            {
+                watching = false;
+                if (Watcher != null) Watcher.Dispose();
+                Watcher = null;
+                Unstore();
+                History = null;
+            }
+            else
+            {
+                if (History == null)
+                {
+                    History = new ClipHistory();
+                    History.Changed += removed => Raise();
+                    Watcher = new ClipWatcher(History, clip, later);
+                }
+                if (!keep) Unstore();
+                else if (Store == null)
+                {
+                    leftover = true;
+                    Store = new ClipStore(History, folder);
+                    Store.BrokenChanged += () => post(Raise);
+                    changed = true;
+                }
+                watching = island;
+                Watcher.On = island;
+            }
+            if (changed) Raise();
+        }
+
+        /// <summary>Nothing of ours stays on disk. Also at a start with storing off: an earlier removal may not have got through.</summary>
+        void Unstore()
+        {
+            if (Store != null) Store.Forget();      // if a file is held, the engine goes on trying
+            else if (leftover) ClipStore.Delete(folder);
+            Store = null;
+            leftover = false;
+        }
+
+        /// <summary>Puts an entry back on the clipboard; then it is the newest one.</summary>
+        /// <param name="result">once, on this thread; not at all if another copy or switching off came first</param>
+        public void Copy(ClipItem item, Action<bool> result)
+        {
+            var history = History;
+            if (Watcher == null) { result(false); return; }
+            Watcher.Put(item, ok =>
+            {
+                if (ok && history.Items.Contains(item)) history.Add(item.Data);
+                result(ok);
+            });
+        }
+
+        public void Flush() { if (Store != null) Store.Flush(); }
+
+        public void Dispose()
+        {
+            watching = false;
+            if (Watcher != null) Watcher.Dispose();
+            if (Store != null) Store.Dispose();
+        }
+
+        void Raise() { if (Changed != null) Changed(); }
+    }
+}

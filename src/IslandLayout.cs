@@ -24,6 +24,7 @@ namespace BetterNotifications
         public int Id;
         public bool Quiet;               // only a place to draw into, not for the mouse
         public bool CanDrag;
+        public bool DragsOut;            // can be pulled out of the island as a file, see IslandPanel.DragOut
         public IslandTextField Field;    // a text box
         public object Tag = null;               // free for the panel
         public bool Mirror = true;       // right-to-left languages swap the sides, except for the transport keys

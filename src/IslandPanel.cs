@@ -29,6 +29,8 @@ namespace BetterNotifications
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
             new PanelInfo("reminders", true, () => new ReminderPanel()),
+            new PanelInfo("clipboard", false, () => new ClipPanel()),
+            new PanelInfo("shelf", true, () => new ShelfPanel()),
         };
 
         public static PanelInfo Find(string key) { return Array.Find(All, p => p.Key == key); }
@@ -118,6 +120,12 @@ namespace BetterNotifications
         /// <summary>For items with CanDrag, which get this instead of Click. The point is in the pixels of Item.Rect.
         /// Every Start is followed by one End, also when the page is left or another window takes the mouse; End then has the last point.</summary>
         public virtual void Drag(Item it, Point at, DragStep step) { }
+
+        /// <summary>Files can be dropped onto the island for this page; a drag over it opens it here.</summary>
+        public virtual bool TakesFiles { get { return false; } }
+        public virtual void DropFiles(string[] paths) { }
+        /// <summary>For items with DragsOut, once the mouse has pulled one: the files to drag, or null.</summary>
+        public virtual string[] DragOut(Item it) { return null; }
 
         /// <summary>While the page is open, Tick runs this often. 0: never.</summary>
         public virtual int TickMs { get { return 0; } }

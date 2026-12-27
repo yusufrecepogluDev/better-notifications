@@ -174,10 +174,14 @@ namespace BetterNotifications
 
         public void Delete(ClipItem item) { if (items.Remove(item)) Raise(true); }
 
-        /// <summary>Removes all but the pinned entries.</summary>
-        public void Clear()
+        /// <summary>The last Clear took the pinned entries too.</summary>
+        internal bool ClearedPinned { get; private set; }
+
+        /// <summary>Removes all but the pinned entries, or everything.</summary>
+        public void Clear(bool pinnedToo = false)
         {
-            items.RemoveAll(i => !i.Pinned);
+            ClearedPinned = pinnedToo;
+            items.RemoveAll(i => pinnedToo || !i.Pinned);
             var h = Cleared; if (h != null) h();
             Raise(true);
         }

@@ -762,7 +762,12 @@ namespace BetterNotifications.Ui
                 Switch("popup.brightness", () => S.IslandBrightness, v => S.IslandBrightness = v);
             }
             Group(Lang.T("island.pages"));
-            foreach (var info in IslandPanels.All) { var p = info; Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v)); }
+            foreach (var info in IslandPanels.All)
+            {
+                var p = info;
+                Switch(p.NameKey, () => S.PageOn(p), v => S.SetPage(p.Key, v));
+                if (p.Key == "clipboard") Switch("island.clipboard.keep", () => S.ClipboardKeep, v => S.ClipboardKeep = v);
+            }
 
             Group(Lang.T("island.setup"));
             var steps = new StackPanel { Margin = new Thickness(14, 12, 14, 6) };
