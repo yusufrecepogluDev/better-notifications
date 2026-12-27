@@ -145,7 +145,7 @@ namespace BetterNotifications
                         var cfg = new Settings { Island = s.Mode, IslandMedia = true, IslandDiscord = s.Pages != 1, IslandHub = s.Pages != 1, IslandClock = s.Clock };
                         using (var f = new IslandForm(cfg, a => a(), memory, Path.Combine(dir, "none.dat")) { FakeNow = new DateTime(2030, 3, 14, 21, 47, 0) })
                         {
-                            if (s.Pages == 15) f.Registry = IslandPanels.All.Take(3).Concat(DemoPanel.Pages(12)).ToArray();
+                            if (s.Pages == 15) f.Registry = IslandPanels.All.Where(p => p.Make == null).Concat(DemoPanel.Pages(12)).ToArray();
                             f.ChannelSource = Channels;
                             f.ShowServer(s.Guild);
                             f.SetOutputs(fakeOutputs, false);

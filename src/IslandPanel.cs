@@ -25,6 +25,7 @@ namespace BetterNotifications
         public static readonly PanelInfo[] All =
         {
             new PanelInfo("media", IslandPage.Media, Glyph.Note),
+            new PanelInfo("notifications", true, () => new RecentPanel()),
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
         };
@@ -50,6 +51,8 @@ namespace BetterNotifications
         void OpenSettings(string page);
         void EndTyping();
         void Post(Action action);
+        /// <summary>The island can be hidden from screen capture and is (LayeredForm.CaptureProtected).</summary>
+        bool CaptureProtected { get; }
     }
 
     enum DragStep { Start, Move, End }
@@ -89,6 +92,16 @@ namespace BetterNotifications
         public virtual void Opened() { }
         public virtual void Closed() { }
         public virtual void Dispose() { }
+        /// <summary>
+        /// The mouse came over the opened island (true) or left the whole of it (false); the picker counts too. For pages that
+        /// change by themselves: until the mouse has left, nothing may move and the height may not change, except by the
+        /// user's own wheel; a height that changes moves the picker under the mouse. After Closed the mouse counts as away,
+        /// without a call. A click only reaches an item with the same Id, Index and Tag (Equals) as the one that was pressed,
+        /// so put into Tag what a row stands for.
+        /// </summary>
+        public virtual void MouseOver(bool over) { }
+        /// <summary>The page has nothing on it now: the island does not choose to open on it by itself.</summary>
+        public virtual bool NothingToShow { get { return false; } }
 
         /// <summary>Adds the items of the page to <paramref name="l"/>; nothing is drawn here.</summary>
         /// <returns>the height of the content, in units (pixels at 100 %). More than l.MostHeight does not fit on the screen and is cut off: scroll instead</returns>
