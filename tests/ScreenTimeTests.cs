@@ -13,7 +13,7 @@ namespace BetterNotifications
         {
             Step("time counting", TimeCounting); Step("time idle", TimeIdle); Step("time days", TimeDays); Step("time clock", TimeClock);
             Step("time file", TimeFile); Step("time damaged", TimeDamaged); Step("time held", TimeHeld); Step("time off", TimeOff);
-            Step("time page", TimePage); Step("time world", TimeWorld);
+            Step("time page", TimePage); Step("time table", TimeTable); Step("time wrong clock", TimeWrongClock); Step("time world", TimeWorld);
             Step("time fits", () => PageFits(() => new ScreenTimePanel(), "far too long", "uzun ad", "طويل"));
         }
 
@@ -220,7 +220,8 @@ namespace BetterNotifications
                     Eq(true, aside.Length == 1 && File.ReadAllBytes(aside[0]).SequenceEqual(bytes), "a damaged file is set aside as it is, " + bytes.Length);
                     Eq(true, Plain(dir).Contains("game"), "and a new one begun");
                     File.SetLastWriteTimeUtc(aside[0], DateTime.UtcNow.AddDays(-31));
-                    using (var t = Counter(dir, new FakeScreen())) t.Switch(false);
+                    var f = new FakeScreen();
+                    using (var t = Counter(dir, f)) { t.Switch(false); f.Pass(2 * 24 * 60); }
                     Eq(0, Directory.GetFiles(dir, "*.broken-*").Length, "it goes after thirty days as well");
                 });
         }
@@ -265,13 +266,26 @@ namespace BetterNotifications
                     t.Switch(false); w.Pass(30); t.Read();
                     Eq(true, !w.Listening && w.DueAt < 0 && w.Fronts == 0 && !File.Exists(file), "off: nothing is listened to, looked at or written");
                     t.Switch(true); w.Pass(5); t.Switch(false);
-                    Eq(true, !w.Listening && w.DueAt < 0, "switched off again: the same");
+                    Eq(true, !w.Listening && w.DueAt - w.Ms >= 12 * 3600000, "switched off again: only a look once a day, for the days that get old");
                     w.Pass(60); t.Switch(true); w.Pass(1);
                     Eq("game:6", Told(t), "the time between is nobody's");
                 }
-                var late = new FakeScreen { Clock = w.Clock.AddDays(45) };
-                using (var t = Counter(dir, late)) { t.Switch(false); t.Flush(); }
-                Eq(false, File.Exists(file), "old days go even while it is off");
+                // It stays off for weeks, asleep every night
+                var late = new FakeScreen { Clock = w.Clock };
+                using (var t = Counter(dir, late))
+                {
+                    t.Switch(false);
+                    for (int i = 0; i < 28; i++) { late.Pass(16 * 60); late.Sleep(8); }
+                    t.Flush();
+                    Eq(true, File.Exists(file), "kept for its thirty days");
+                    int wakes = late.Wakes;
+                    for (int i = 0; i < 8; i++) { late.Pass(16 * 60); late.Sleep(8); }
+                    t.Flush();
+                    Eq(false, File.Exists(file), "old days go even while it is off");
+                    Eq(true, late.Wakes - wakes <= 9 && late.Fronts == 0, "looked at once a day, " + (late.Wakes - wakes));
+                    late.Pass(3 * 24 * 60);
+                    Eq(-1L, late.DueAt, "nothing left: no timer");
+                }
             });
         }
 
@@ -293,6 +307,7 @@ namespace BetterNotifications
                         PanelLayout l = null;
                         Action lay = () => { l = new PanelLayout(1f, false); page.Build(l); };
                         t.Switch(true);
+                        Action<int> hit = id => { var it = l.Find(id); page.Press(it); page.Click(it); };
                         page.IsOpen = true; page.Opened(); lay();
                         Eq(true, l.Find(ScreenTimePanel.EmptyId) != null && l.Find(ScreenTimePanel.DeleteId) == null, "nothing yet, nothing to delete");
                         w.Turn("game"); w.Pass(3); w.Turn("mail"); w.Pass(1);
@@ -305,18 +320,18 @@ namespace BetterNotifications
                         Eq(true, ReferenceEquals(top, l.Find(ScreenTimePanel.RowId, 0).Tag), "under the mouse the order stays");
                         page.MouseOver(false); lay();
                         Eq(false, ReferenceEquals(top, l.Find(ScreenTimePanel.RowId, 0).Tag), "and is made anew once it has left");
-                        page.Click(l.Find(ScreenTimePanel.WeekId)); lay();
+                        hit(ScreenTimePanel.WeekId); lay();
                         Eq(2, count(), "the week");
                         Draws(page, l);
 
-                        for (int i = 0; i < 40; i++) { page.Click(l.Find(ScreenTimePanel.DeleteId)); ms += 200; page.Tick(); lay(); }
+                        for (int i = 0; i < 40; i++) { hit(ScreenTimePanel.DeleteId); ms += 200; page.Tick(); lay(); }
                         Eq(2, count(), "clicking on and on deletes nothing");
                         ms += 6000; page.Tick(); lay();
                         Eq(true, l.Find(ScreenTimePanel.SayId) == null, "the question goes by itself");
-                        page.Click(l.Find(ScreenTimePanel.DeleteId)); lay();
+                        hit(ScreenTimePanel.DeleteId); lay();
                         Eq(true, l.Find(ScreenTimePanel.SayId) != null, "asked");
                         ms += 1000;
-                        page.Click(l.Find(ScreenTimePanel.DeleteId)); lay();
+                        hit(ScreenTimePanel.DeleteId); lay();
                         Eq(true, count() == 0 && t.Read().Days.Sum() == 0, "the second click deletes");
                         page.SettingsChanged(new Settings { HideFromCapture = true }); host.CaptureProtected = false; lay();
                         Eq(true, l.Items.Count == 1 && l.Items[0].Id == ScreenTimePanel.HiddenId, "hidden from a capture that could see it");
@@ -326,6 +341,69 @@ namespace BetterNotifications
                 Eq("0 min|\u200E< 1 min|1 min|59 min|1 h|2 h 5 min", string.Join("|", new long[] { 0, 59999, 60000, 3599999, 3600000, 7500000 }.Select(ScreenTimePanel.Span).ToArray()), "lengths");
             }
             finally { Lang.Use(lang); }
+        }
+
+        /// <summary>"Delete all" with something between the two clicks.</summary>
+        static void TimeTable()
+        {
+            var was = IslandPanel.DoubleClickTime;
+            IslandPanel.DoubleClickTime = () => 500;
+            try
+            {
+                WithFolder(dir =>
+                {
+                    foreach (string between in new[] { "nothing", "beside", "another key", "dragged off" })
+                        foreach (int gap in Gaps)
+                        {
+                            var w = new FakeScreen();
+                            using (var t = new ScreenTime(Path.Combine(dir, between + gap), w, a => { }, m => { }))
+                            {
+                                long ms = 100000;
+                                w.Turn("game"); t.Switch(true); w.Pass(3);
+                                var page = new ScreenTimePanel(t) { Host = new Island1 { Settings = new Settings(), CaptureProtected = true }, Uptime = () => ms };
+                                page.IsOpen = true; page.Opened();
+                                Func<int, Item> of = id => { var l = new PanelLayout(1f, false); page.Build(l); return l.Find(id); };
+                                Action<int> hit = id => { var it = of(id); page.Press(it); page.Click(it); };
+                                hit(ScreenTimePanel.DeleteId);
+                                ms += gap - 10;
+                                if (between == "beside") page.Press(null);
+                                else if (between == "another key") hit(ScreenTimePanel.TodayId);
+                                else if (between == "dragged off") page.Press(of(ScreenTimePanel.DeleteId));
+                                ms += 10;
+                                hit(ScreenTimePanel.DeleteId);
+                                Eq(between == "nothing" && gap >= 500 ? "" : "game:3", Told(t), "delete all, " + between + " in between, " + gap + " ms");
+                                page.IsOpen = false; page.Dispose();
+                            }
+                        }
+                });
+            }
+            finally { IslandPanel.DoubleClickTime = was; }
+        }
+
+        static void TimeWrongClock()
+        {
+            WithFolder(dir =>
+            {
+                var w = new FakeScreen();
+                using (var t = Counter(dir, w)) { w.Turn("game"); t.Switch(true); w.Pass(10); }
+                string aside = Path.Combine(dir, ScreenTime.FileName + ".broken-1");
+                File.WriteAllText(aside, "x");
+                foreach (bool on in new[] { true, true, false })
+                {
+                    var ahead = new FakeScreen { Clock = w.Clock.AddYears(1) };
+                    ahead.Turn("game");
+                    using (var t = Counter(dir, ahead))
+                    {
+                        t.Switch(on); ahead.Pass(5); t.Read(); t.Flush();
+                    }
+                    Eq(true, Plain(dir).Contains("2030-03-14") && File.Exists(aside), "started with the clock a year ahead, " + on + ": nothing is lost");
+                }
+                using (var t = Counter(dir, new FakeScreen { Clock = w.Clock })) { t.Switch(true); Eq("game:10", Told(t), "and it is there once the clock is right"); }
+                // The computer really was off for so long: gone at the first midnight that comes by itself
+                var later = new FakeScreen { Clock = w.Clock.AddYears(2) };
+                using (var t = Counter(dir, later)) { t.Switch(true); later.Pass(25 * 60); }
+                Eq(false, File.Exists(Path.Combine(dir, ScreenTime.FileName)) && Plain(dir).Contains("2030-03-14"), "old days still go");
+            });
         }
 
         /// <summary>The real one, read only: nothing is listened to.</summary>

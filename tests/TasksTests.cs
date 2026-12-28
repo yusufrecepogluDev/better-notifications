@@ -12,7 +12,7 @@ namespace BetterNotifications
     {
         static void TasksTests()
         {
-            Step("task rules", TaskRulesHold); Step("task numbers", TaskNumbers); Step("task ending", TaskEnding); Step("task clicks", TaskClicks);
+            Step("task rules", TaskRulesHold); Step("task numbers", TaskNumbers); Step("task ending", TaskEnding); Step("task clicks", TaskClicks); Step("task table", TaskTable); Step("task review", TaskReview);
             Step("task page", TaskPageHolds); Step("task late", TaskLate); Step("task real", TaskReal);
             Step("task fits", () => PageFits(() => new TasksPanel(), "far too long", "uzun ad", "طويل", "Desktop Window", "Masaüstü"));
         }
@@ -22,7 +22,7 @@ namespace BetterNotifications
             public TaskReading Now = new TaskReading { MemoryTotal = 16L << 30, MemoryUsed = 8L << 30 };
             public readonly HashSet<string> Locked = new HashSet<string>();
             public readonly List<string> Did = new List<string>();
-            public bool Stubborn, Refuses;
+            public bool Stubborn, Refuses, Dead;
 
             public TaskRaw Add(string image, int pid, long start, long cpu = 0, long mb = 10, int parent = 0)
             {
@@ -30,7 +30,7 @@ namespace BetterNotifications
                 Now.All.Add(p);
                 return p;
             }
-            public TaskReading Read() { return new TaskReading { Busy = Now.Busy, Total = Now.Total, MemoryTotal = Now.MemoryTotal, MemoryUsed = Now.MemoryUsed, All = Now.All.Select(p => new TaskRaw { Id = p.Id, Image = p.Image, Cpu = p.Cpu, Memory = p.Memory, Parent = p.Parent, Session = 1 }).ToList() }; }
+            public TaskReading Read() { if (Dead) throw new InvalidOperationException(); return new TaskReading { Busy = Now.Busy, Total = Now.Total, MemoryTotal = Now.MemoryTotal, MemoryUsed = Now.MemoryUsed, All = Now.All.Select(p => new TaskRaw { Id = p.Id, Image = p.Image, Cpu = p.Cpu, Memory = p.Memory, Parent = p.Parent, Session = 1 }).ToList() }; }
             public TaskFacts Facts(TaskRaw p) { return new TaskFacts { Path = @"C:\made-up\" + p.Image, MayEnd = !Locked.Contains(p.Image) }; }
             public string NameOf(TaskFacts f, string image) { return Path.GetFileNameWithoutExtension(image); }
             public Bitmap IconOf(TaskFacts f) { return null; }
@@ -62,7 +62,17 @@ namespace BetterNotifications
             public void Lay() { L = new PanelLayout(1f, false); Page.Build(L); }
             public string Rows { get { return string.Join(" ", L.Items.Where(i => i.Id == TasksPanel.IconId).Select(i => i.Index + ":" + ((TaskApp)i.Tag).Name).ToArray()); } }
             public Item Of(int id, string name) { return L.Items.Find(i => i.Id == id && ((TaskApp)i.Tag).Name == name); }
-            public void Press(int id, string name) { Page.Click(Of(id, name)); Lay(); }
+            public void Press(int id, string name) { Hit(Of(id, name)); }
+            /// <summary>The mouse goes down on it and up again.</summary>
+            public void Hit(Item it) { Page.Press(it); if (it != null) Page.Click(it); Lay(); }
+            /// <summary>Up to the offer of force.</summary>
+            public void Offer(string name)
+            {
+                World.Stubborn = true;
+                Press(TasksPanel.EndId, name); Wait(1000); Press(TasksPanel.EndId, name);
+                Look(); Look(); Look(); Wait(1000);
+                World.Did.Clear();
+            }
             public void Dispose() { Page.IsOpen = false; Page.Dispose(); }
         }
 
@@ -101,7 +111,7 @@ namespace BetterNotifications
                 var b = s.Service.Apps.First(x => x.Name == "browser");
                 Eq("0.25 300 2", b.Cpu.ToString(System.Globalization.CultureInfo.InvariantCulture) + " " + (b.Memory >> 20) + " " + b.Ids.Length, "added up");
                 Eq(0.4, s.Service.Busy, "the whole load");
-                s.Page.Click(s.L.Find(TasksPanel.MemoryId)); s.Lay();
+                s.Hit(s.L.Find(TasksPanel.MemoryId));
                 Eq("0:game 1:browser 2:notes", s.Rows, "by memory");
                 // The same number again, another program: its past is not this one's load
                 w.Now.All.Remove(a1); w.Add("browser", 10, 99, 70, 100); g.Cpu += 0;
@@ -164,14 +174,17 @@ namespace BetterNotifications
                 Draws(s.Page, s.L);
                 s.Press(TasksPanel.ForceId, "notes");
                 Eq("", w.Done, "not to a click that was on its way");
-                s.Wait(10000);
+                s.Wait(1000); s.Press(TasksPanel.ForceId, "notes");
+                Eq("", w.Done, "the first click on it only asks");
+                Draws(s.Page, s.L);
+                s.Wait(16000);
                 Eq(true, s.Of(TasksPanel.ForceId, "notes") == null && s.Of(TasksPanel.EndId, "notes") != null, "the offer ends too");
 
                 s.Press(TasksPanel.EndId, "notes"); s.Wait(1000); s.Press(TasksPanel.EndId, "notes");
                 Eq("close 13/1", w.Done, "asked anew");
                 s.Look(); s.Look(); s.Look(); s.Wait(1000);
                 w.Refuses = true;
-                s.Press(TasksPanel.ForceId, "notes");
+                s.Press(TasksPanel.ForceId, "notes"); s.Wait(1000); s.Press(TasksPanel.ForceId, "notes");
                 Eq("end 13/1", w.Done, "forced");
                 Eq(true, s.Of(TasksPanel.StateId, "notes") != null && s.Page.TickMs > 0, "could not: said");
                 s.Wait(5000);
@@ -206,23 +219,28 @@ namespace BetterNotifications
                         s.World.Add("game", 10, 1, 0, 500); s.World.Stubborn = true;
                         s.Open();
                         // For longer than any question lasts
-                        for (int i = 0; i < 60; i++) { var b = s.Of(TasksPanel.EndId, "game"); if (b != null) s.Page.Click(b); s.Ms += gap; if (s.Page.TickMs > 0) s.Page.Tick(); s.Lay(); }
+                        for (int i = 0; i < 60; i++) { var b = s.Of(TasksPanel.EndId, "game"); if (b != null) s.Hit(b); s.Ms += gap; if (s.Page.TickMs > 0) s.Page.Tick(); s.Lay(); }
                         Eq("", s.World.Done, "clicking on and on, every " + gap + " ms, ends nothing");
                     }
                 long now = 0;
                 var sure = new SureClick(() => now);
                 object a = "a", b2 = "b";
-                Eq(false, sure.Click(a), "asks"); now = 400;
-                Eq(false, sure.Click(a), "too soon"); now = 899;
-                Eq(false, sure.Click(a), "the wait began anew"); now = 1399;
-                Eq(true, sure.Click(a), "a full quiet time later: yes"); now = 3000;
-                sure.Click(a); now = 4000;
-                Eq(false, sure.Click(b2), "yes to one is not yes to another"); Eq(b2, sure.About, "it asks about the other"); now = 8999;
+                Func<object, bool> hit = x => { sure.Press(x); return sure.Click(x); };
+                Eq(false, hit(a), "asks"); now = 400;
+                Eq(false, hit(a), "too soon"); now = 899;
+                Eq(false, hit(a), "the wait began anew"); now = 1399;
+                Eq(true, hit(a), "a full quiet time later: yes"); now = 3000;
+                hit(a); now = 4000;
+                Eq(false, hit(b2), "yes to one is not yes to another"); Eq(b2, sure.About, "it asks about the other"); now = 8999;
                 Eq(false, sure.Lapse(), "still asked"); now = 9000;
-                Eq(false, sure.Click(b2), "too late: asks again");
-                now = 20000; sure.Arm(a, 10000); now = 20400;
-                Eq(false, sure.Click(a), "came up by itself: not to a click on its way"); now = 21000;
-                Eq(true, sure.Click(a), "but to a meant one");
+                Eq(false, hit(b2), "too late: asks again"); now = 10000;
+                sure.Press(b2); now = 11000;
+                Eq(false, hit(b2), "the press before was dragged off: asks from the start"); now = 12000;
+                sure.Press(null); now = 12600;
+                Eq(false, hit(b2), "pressed beside it: the same"); now = 13200;
+                sure.Press(b2); now = 13900;
+                Eq(true, sure.Click(b2), "what counts is when it was pressed"); now = 20000;
+                Eq(false, sure.Click(b2), "a click nobody pressed is none"); Eq(null, sure.About, "it does not even ask");
             }
             finally { IslandPanel.DoubleClickTime = was; }
 
@@ -231,7 +249,7 @@ namespace BetterNotifications
             {
                 s.World.Add("game", 10, 1, 0, 500); var n = s.World.Add("notes", 11, 1, 0, 5);
                 s.Open();
-                s.Page.Click(s.L.Find(TasksPanel.MemoryId)); s.Lay(); s.Ms += 1000;
+                s.Hit(s.L.Find(TasksPanel.MemoryId)); s.Ms += 1000;
                 n.Memory = 900L << 20;
                 s.Look();
                 Eq("0:notes 1:game", s.Rows, "sorted anew while the mouse is away");
@@ -243,6 +261,106 @@ namespace BetterNotifications
             }
         }
 
+        static readonly int[] Gaps = { 50, 100, 250, 400, 499, 500, 600, 700, 800, 1000, 1200 };
+
+        /// <summary>Two clicks on a key with something in between: only two clean ones with a full pause get through.</summary>
+        static void TaskTable()
+        {
+            var was = IslandPanel.DoubleClickTime;
+            IslandPanel.DoubleClickTime = () => 500;
+            try
+            {
+                foreach (string kind in new[] { "end", "force" })
+                    foreach (string between in new[] { "nothing", "beside", "another key", "meter", "dragged off" })
+                        foreach (int gap in Gaps)
+                            using (var s = new TaskStage())
+                            {
+                                s.World.Add("game", 10, 1, 0, 500); s.World.Add("notes", 11, 1, 0, 50);
+                                s.Open();
+                                int id = TasksPanel.EndId;
+                                if (kind == "force") { s.Offer("game"); id = TasksPanel.ForceId; }
+                                var spot = s.Of(id, "game").Rect;
+                                s.Press(id, "game");
+                                Eq(true, s.World.Done == "" && s.Of(id, "game").Rect == spot, "one click only asks, " + kind);
+                                s.Ms += gap - 10;
+                                if (between == "beside") s.Page.Press(null);
+                                else if (between == "another key") { var o = s.Of(TasksPanel.EndId, "notes"); if (o != null) s.Hit(o); else s.Page.Press(null); }
+                                else if (between == "meter") s.Hit(s.L.Find(TasksPanel.CpuId));
+                                else if (between == "dragged off") s.Page.Press(s.Of(id, "game"));
+                                s.Ms += 10; s.Lay();
+                                s.Press(id, "game");
+                                Eq(between == "nothing" && gap >= 500 ? (kind == "end" ? "close 10/1" : "end 10/1") : "", s.World.Done, kind + ", " + between + " in between, " + gap + " ms");
+                            }
+
+                // One spot, clicked evenly for half a minute, whatever comes to stand there
+                foreach (int gap in Gaps)
+                    using (var s = new TaskStage())
+                    {
+                        s.World.Stubborn = true; s.World.Add("game", 10, 1, 0, 500);
+                        s.Open(); s.Page.MouseOver(true); s.Lay();
+                        var r = s.Of(TasksPanel.EndId, "game").Rect;
+                        var at = new Point(r.X + r.Width / 2, r.Y + r.Height / 2);
+                        bool offered = false;
+                        for (long t = 0, next = 0; t < 30000; t += 10, s.Ms += 10)
+                        {
+                            if (t % 2000 == 1990) { s.World.Now.Total += 1000; s.Service.Look(); s.Lay(); }
+                            if (t % 250 == 0 && s.Page.TickMs > 0) { s.Page.Tick(); s.Lay(); }
+                            var f = s.Of(TasksPanel.ForceId, "game");
+                            if (f != null) { offered = true; if (f.Rect.IntersectsWith(r)) { Eq(false, true, "force stands where the other key was"); break; } }
+                            if (t < next) continue;
+                            next += gap;
+                            s.Hit(s.L.Items.LastOrDefault(i => !i.Quiet && i.Rect.Contains(at)));
+                        }
+                        Eq(false, s.World.Done.Contains("end"), "clicking one spot every " + gap + " ms kills nothing");
+                        if (gap != 499) Eq(gap >= 500, offered, "force was offered, " + gap);
+                    }
+            }
+            finally { IslandPanel.DoubleClickTime = was; }
+        }
+
+        static void TaskReview()
+        {
+            // Opened after the others were asked to close: never meant
+            using (var s = new TaskStage())
+            {
+                s.World.Add("editor", 10, 1, 0, 500); s.World.Add("editor", 11, 1, 0, 5);
+                s.Open(); s.Offer("editor");
+                s.World.Now.All.RemoveAll(p => p.Id.Pid == 11); s.World.Add("editor", 77, 9, 0, 5);
+                s.Look();
+                s.Press(TasksPanel.ForceId, "editor"); s.Wait(1000); s.Press(TasksPanel.ForceId, "editor");
+                Eq("end 10/1", s.World.Done, "force hits only what was asked to close");
+            }
+            using (var s = new TaskStage())
+            {
+                s.World.Add("msedgewebview2", 20, 5, 0, 900, 900); s.World.Add("host", 21, 5, 0, 100); s.World.Add("msedgewebview2", 22, 6, 0, 5, 21);
+                s.Open();
+                Eq("False True", s.Service.Apps.First(a => a.Name == "msedgewebview2").MayEnd + " " + s.Service.Apps.First(a => a.Name == "host").MayEnd, "nobody knows whose web view it is: not to be ended");
+            }
+            Eq("True False False False False", string.Join(" ", new[] { WindowsTasks.Takes(true, true, false, false), WindowsTasks.Takes(true, false, false, false), WindowsTasks.Takes(false, true, false, false), WindowsTasks.Takes(true, true, true, false), WindowsTasks.Takes(true, true, false, true) }.Select(b => b.ToString()).ToArray()), "a window that waits for its own question is not asked again");
+            using (var s = new TaskStage())
+            {
+                s.World.Dead = true;
+                s.Page.IsOpen = true; s.Page.Opened(); s.Service.Look();
+                Eq(false, s.Service.Failed, "once is nothing");
+                for (int i = 0; i < 4; i++) s.Service.Look();
+                s.Lay();
+                Eq(true, s.Service.Failed && s.L.Find(TasksPanel.LoadingId) != null, "cannot be read: known");
+                s.World.Dead = false; s.World.Add("game", 10, 1);
+                s.Service.Look(); s.World.Now.Total += 1000; s.Service.Look(); s.Lay();
+                Eq(true, !s.Service.Failed && s.Rows == "0:game", "and works again");
+            }
+            // With its own timer, opened and closed as fast as can be: nothing is thrown on another thread
+            var quick = new TaskService(new FakeTasks(), a => a(), a => a(), false);
+            for (int i = 0; i < 500; i++) { quick.Open(); if (i % 5 == 0) System.Threading.Thread.Sleep(1); quick.Close(); }
+            using (var looked = new System.Threading.ManualResetEvent(false))
+            {
+                quick.Changed += () => { try { looked.Set(); } catch (ObjectDisposedException) { } };
+                quick.Open();
+                Eq(true, looked.WaitOne(5000), "it looks by itself");
+                quick.Close();
+            }
+        }
+
         static void TaskPageHolds()
         {
             Eq("hub quick tasks time", string.Join(" ", IslandPanels.All.SkipWhile(p => p.Key != "hub").Take(4).Select(p => p.Key).ToArray()), "their place");
@@ -251,7 +369,7 @@ namespace BetterNotifications
             {
                 var g = s.World.Add("game", 10, 1, 0, 500); var n = s.World.Add("notes", 11, 1, 0, 50); s.World.Add("music", 12, 1, 0, 20);
                 g.Cpu = n.Cpu = 0;
-                s.Open(); s.Page.Click(s.L.Find(TasksPanel.MemoryId)); s.Lay();
+                s.Open(); s.Hit(s.L.Find(TasksPanel.MemoryId));
                 Eq("0:game 1:notes 2:music", s.Rows, "at first");
                 s.Page.MouseOver(true);
                 float before = s.Page.Build(new PanelLayout(1f, false));

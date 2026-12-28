@@ -59,7 +59,7 @@ namespace BetterNotifications
         public static ScreenTime Current;
         public const string FileName = "screentime.dat";
         public const int KeepDays = 30;
-        public const long IdleMs = 5 * 60000, SaveMs = 3 * 60000, AwayLook = 20000, PlayLook = 60000;
+        public const long IdleMs = 5 * 60000, SaveMs = 3 * 60000, AwayLook = 20000, PlayLook = 60000, RestLook = 24 * 3600000L;
         static readonly byte[] Entropy = Encoding.UTF8.GetBytes("BetterNotifications ScreenTime 1");
 
         readonly string folder;
@@ -70,7 +70,7 @@ namespace BetterNotifications
         readonly SortedDictionary<DateTime, Dictionary<string, long>> days = new SortedDictionary<DateTime, Dictionary<string, long>>();
         readonly Dictionary<string, ScreenApp> apps = new Dictionary<string, ScreenApp>(StringComparer.Ordinal);
 
-        bool on, begun, loaded, dirty, wipe, locked, asleep, disposed, noted;
+        bool on, begun, loaded, dirty, wipe, locked, asleep, disposed, noted, aged;
         ScreenApp front;
         bool counting;             // the time since "from" belongs to the app in front
         long from, savedAt;
@@ -97,7 +97,7 @@ namespace BetterNotifications
         /// <summary>The user has deleted everything and the file still resists.</summary>
         public bool NotDeleted { get { lock (gate) return wipe && saver.Failed; } }
 
-        /// <summary>UI thread. Off: nothing is listened to and no timer runs; what is stored stays until its 30 days are over.</summary>
+        /// <summary>UI thread. Off: nothing is listened to or counted; what is stored stays until its 30 days are over, looked at once a day.</summary>
         public void Switch(bool to)
         {
             bool start = false, first;
@@ -108,6 +108,7 @@ namespace BetterNotifications
                 if (disposed) return;
                 first = !begun;
                 begun = true;
+                if (first) { dayLocal = world.Local; dayUp = world.Up; }
                 if (to != on)
                 {
                     if (!to) Settle(now, play);
@@ -124,7 +125,7 @@ namespace BetterNotifications
                 world.Listen(() => { long at = world.Now; world.Run(() => LookAgain(at)); }, v => Away(v, true), v => Away(v, false));
                 world.Run(() => LookAgain(world.Now));
             }
-            else if (!to && !first) { world.Unlisten(); world.Later(-1, null); Save(true); }
+            else if (!to && !first) { world.Unlisten(); Save(true); world.Run(Rest); }
         }
 
         /// <summary>Who is in front now?</summary>
@@ -135,6 +136,35 @@ namespace BetterNotifications
             var app = world.Front();
             Step(at, true, app);
             Save(false);
+            Sweep();
+        }
+
+        /// <summary>Switched off: one look a day while anything is stored, so that old days go.</summary>
+        void Rest()
+        {
+            lock (gate) if (on || disposed) return;
+            if (Loading) { Load(); return; }          // comes back here
+            lock (gate) if (!on) Turn(world.Local);
+            Save(true);
+            bool left = Sweep();
+            // Within the gate: switched on meanwhile, its own look must not be overwritten
+            lock (gate) if (!on && !disposed) world.Later(left || days.Count > 0 ? RestLook : -1, () => world.Run(Rest));
+        }
+
+        /// <summary>Damaged files that were set aside go after thirty days too, but only once a day has turned honestly.</summary>
+        /// <returns>true if any is left</returns>
+        bool Sweep()
+        {
+            bool go;
+            lock (gate) { if (on && !aged) return false; go = aged; aged = false; }
+            bool left = false;
+            try
+            {
+                foreach (var f in Ours().Where(f => f.IndexOf(".broken-", StringComparison.Ordinal) > 0))
+                    if (go && File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-KeepDays)) File.Delete(f); else left = true;
+            }
+            catch (Exception ex) { Log.Write("Screen time could not be tidied up: " + ex.GetType().Name); left = true; }
+            return left;
         }
 
         void Away(bool away, bool byLock)
@@ -193,10 +223,16 @@ namespace BetterNotifications
             counting = here;
             from = now; fromLocal = local;
 
+            Turn(local);
+        }
+
+        /// <summary>Has a new day begun, without anybody setting the clock? Then the old ones may go. With the gate held.</summary>
+        void Turn(DateTime local)
+        {
             long up = world.Up;
             bool honest = Math.Abs((local - dayLocal).TotalMilliseconds - (up - dayUp)) < 90 * 60000;       // summer time is no trick
             if (honest && local.Date == dayLocal.Date) return;
-            if (honest) Prune(local.Date);
+            if (honest) { Prune(local.Date); aged = true; }
             dayLocal = local; dayUp = up;
         }
 
@@ -323,7 +359,6 @@ namespace BetterNotifications
             byte[] raw = null;
             try
             {
-                foreach (var f in Ours().Where(f => f.IndexOf(".broken-", StringComparison.Ordinal) > 0 && File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-KeepDays))) File.Delete(f);
                 if (File.Exists(In(FileName))) raw = File.ReadAllBytes(In(FileName));
             }
             catch (Exception ex) { Later(ex); return; }
@@ -356,10 +391,13 @@ namespace BetterNotifications
                     foreach (var d in old)
                         foreach (var kv in d.Value) Add(d.Key, apps[kv.Key], kv.Value);
                 dirty = had;
-                Prune(world.Local.Date);
+                // Nothing in the days before today: the PC was off, or its clock is wrong. The next midnight that comes by itself tells
+                var today = world.Local.Date;
+                if (days.Keys.Any(d => d < today && d >= today.AddDays(-KeepDays))) Prune(today);
             }
             Save(true);
             Tell();
+            Rest();
         }
 
         void Later(Exception ex)

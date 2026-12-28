@@ -245,6 +245,8 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ input
 
+        public override void Press(Item it) { if (sure.Press(service != null && it != null && it.Id == DeleteId ? "all" : null)) OnChanged(); }
+
         public override void Click(Item it)
         {
             if (it.Id == TodayId || it.Id == WeekId)
@@ -289,7 +291,7 @@ namespace BetterNotifications
                 view.WeekApps = names.Select((n, i) => row(n, new[] { 760, 655, 283, 120, 58, 20 }[i])).ToList();
             }
             Sort();
-            if (scene == "asking") sure.Arm("all", int.MaxValue);
+            if (scene == "asking") sure.Ask("all");
         }
     }
 }

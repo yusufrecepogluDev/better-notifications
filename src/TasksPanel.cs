@@ -4,51 +4,66 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Globalization;
 using System.Linq;
+using Question = System.Tuple<int, BetterNotifications.TaskApp>;
 
 namespace BetterNotifications
 {
     /// <summary>
-    /// A button that must be clicked twice, and meant both times. The first click asks. The second counts only after a full
-    /// quiet SettleTime: every click that comes sooner starts that wait anew, so clicking on and on never gets through.
+    /// A button that must be clicked twice, and meant both times. The first click asks. The second counts by when it was pressed:
+    /// only after a full SettleTime without any press at all, so clicking on and on never gets through. A press anywhere else,
+    /// or one that was dragged off its key, takes the question away.
     /// </summary>
     sealed class SureClick
     {
         public const int AskMs = 5000;
         readonly Func<long> now;
-        long askedAt, clickedAt = -1000000, lasts = AskMs;
+        long askedAt, pressedAt = -1000000;
+        object pressed;                    // the key that is down, until its click comes
+        bool counts;                       // that press is a yes, once it is let go on its key
 
         public SureClick(Func<long> now) { this.now = now; }
 
         /// <summary>What is asked about, or null.</summary>
         public object About { get; private set; }
 
+        /// <summary>Every press on the page must come here.</summary>
+        /// <param name="about">what its key stands for, or null for anything else</param>
+        /// <returns>true if a question went away</returns>
+        public bool Press(object about)
+        {
+            var was = About;
+            bool quiet = now() - pressedAt >= IslandPanel.SettleTime.TotalMilliseconds;
+            pressedAt = now();
+            Lapse();
+            if (pressed != null || about == null || !Equals(About, about)) About = null;
+            pressed = about;
+            counts = About != null && quiet;
+            return was != null && About == null;
+        }
+
         /// <returns>true if this click is the answer yes</returns>
         public bool Click(object about)
         {
-            long before = clickedAt;
-            clickedAt = now();
-            Lapse();
-            if (!Equals(About, about)) { About = about; askedAt = clickedAt; lasts = AskMs; return false; }
-            if (clickedAt - before < IslandPanel.SettleTime.TotalMilliseconds) return false;
+            bool mine = pressed != null && Equals(pressed, about), yes = counts;
+            pressed = null; counts = false;
+            if (!mine) return false;
+            if (About == null) { Ask(about); return false; }
+            if (!yes) return false;
             About = null;
             return true;
         }
 
-        /// <summary>The question comes up by itself, where a click may be on its way: as if it had been clicked just now.</summary>
-        public void Arm(object about, int ms) { About = about; askedAt = clickedAt = now(); lasts = ms; }
+        internal void Ask(object about) { About = about; askedAt = now(); }
 
         /// <returns>true if nobody answered in time: the question is gone</returns>
         public bool Lapse()
         {
-            if (About == null || now() - askedAt < lasts) return false;
+            if (About == null || now() - askedAt < AskMs) return false;
             About = null;
             return true;
         }
 
-        /// <summary>A click that did nothing still counts as one: the next is not a quiet one.</summary>
-        public void Missed() { clickedAt = now(); }
-
-        public void Drop() { About = null; }
+        public void Drop() { About = null; pressed = null; counts = false; }
     }
 
     /// <summary>The island's page "tasks": the load of the computer and the apps behind it. See TaskService.</summary>
@@ -139,8 +154,8 @@ namespace BetterNotifications
         void More()
         {
             rows.Changed();
-            var asked = sure.About as TaskApp;
-            if (asked != null && asked.Gone) sure.Drop();
+            var asked = sure.About as Question;
+            if (asked != null && asked.Item2.Gone) sure.Drop();
             Follow();
             OnChanged();
         }
@@ -156,14 +171,15 @@ namespace BetterNotifications
             {
                 if (!ending.MayEnd) { Settled(); return; }
                 step = Step.Still; stepAt = Uptime();
-                sure.Arm(ending, ForceMs);
             }
-            else if (step == Step.Still && sure.About != ending) Settled();
+            else if (step == Step.Still && since >= ForceMs && !Asked(ForceId, ending)) Settled();
             else if (step == Step.Forcing && since >= CloseMs) { step = Step.Failed; stepAt = Uptime(); }
             else if (step == Step.Failed && since >= SaidMs) Settled();
             // From now on only a look that is newer than the five seconds counts
             if (step == Step.Closing && since < CloseMs) looks = service.Looks;
         }
+
+        bool Asked(int id, TaskApp a) { var q = sure.About as Question; return q != null && q.Item1 == id && q.Item2 == a; }
 
         public override void MouseOver(bool over)
         {
@@ -205,12 +221,14 @@ namespace BetterNotifications
                 l.Text(IconId, i, 0, y, 30, High).Tag = a;
                 if (a == ending)
                 {
+                    // Never where the other key was: who goes on clicking there must hit nothing
                     bool offer = step == Step.Still;
-                    l.Text(StateId, i, 32, y, w - 32 - (offer ? force + Gap : 0), High).Tag = a;
-                    if (offer) l.Add(ForceId, i, w - force, y + 4, force, High - 8).Tag = a;
+                    float at = w - end - Gap - force;
+                    l.Text(StateId, i, 32, y, (offer ? at - Gap : w) - 32, High).Tag = a;
+                    if (offer) l.Add(ForceId, i, at, y + 4, force, High - 8).Tag = a;
                     continue;
                 }
-                bool asked = sure.About == a;
+                bool asked = Asked(EndId, a);
                 float numbers = CpuWide + MemoryWide + Gap;
                 if (asked) l.Text(StateId, i, 32, y, w - 32 - end - Gap, High).Tag = a;
                 else
@@ -253,7 +271,7 @@ namespace BetterNotifications
                 switch (it.Id)
                 {
                     case HiddenId: c.Label(Lang.T("island.clipboard.hidden"), r, IslandCanvas.Body, false, 170, true); break;
-                    case LoadingId: c.Label(Lang.T("island.d.loading"), r, IslandCanvas.Body, false, 170, true); break;
+                    case LoadingId: c.Label(Lang.T(s != null && s.Failed ? "island.tasks.unread" : "island.d.loading"), r, IslandCanvas.Body, false, 170, true); break;
                     case CpuId: Meter(c, it, Lang.T("island.tasks.cpu"), s != null && s.Ready ? Percent(s.Busy) : "", s != null && s.Ready ? s.Busy : 0, !byMemory); break;
                     case MemoryId:
                     {
@@ -267,8 +285,8 @@ namespace BetterNotifications
                     case CpuOf: c.LabelEnd(s.Ready ? Percent(a.Cpu) : "", Line(c, r), 12, false, byMemory ? 130 : 225); break;
                     case MemoryOf: c.LabelEnd(Size(a.Memory), Line(c, r), 12, false, byMemory ? 225 : 130); break;
                     case StateId: State(c, r, a); break;
-                    case EndId: End(c, it, Lang.T("island.tasks.end"), sure.About == a); break;
-                    case ForceId: End(c, it, Lang.T("island.tasks.force"), true); break;
+                    case EndId: End(c, it, Lang.T("island.tasks.end"), Asked(EndId, a)); break;
+                    case ForceId: End(c, it, Lang.T("island.tasks.force"), Asked(ForceId, a)); break;
                 }
             }
         }
@@ -308,26 +326,29 @@ namespace BetterNotifications
 
         void State(IslandCanvas c, Rectangle r, TaskApp a)
         {
-            string key = a != ending ? "ask" : step == Step.Still ? "still" : step == Step.Failed ? "failed" : "closing";
-            string more = key == "still" ? Lang.T("island.tasks.lose") : null;
-            string text = Fitted("island.tasks." + key, a.Name, IslandCanvas.Body, r.Width, c.K);
+            bool force = a == ending && Asked(ForceId, a);
+            string key = a != ending ? "ask" : force ? "forceask" : step == Step.Still ? "still" : step == Step.Failed ? "failed" : "closing";
+            // Everything that runs in Java or Python is one app here: how much would go has to be seen
+            int count = a != ending ? a.Ids.Length : a.Ids.Count(id => endingIds.Contains(id));
+            string more = key == "ask" && count > 1 ? Lang.T("island.tasks.count", count.ToString(CultureInfo.InvariantCulture)) : force ? Lang.T("island.tasks.lose") : null;
+            string text = Fitted("island.tasks." + key, a.Name, more != null ? 12 : IslandCanvas.Body, r.Width, c.K, force && count > 1 ? " \u200E(" + count.ToString(CultureInfo.InvariantCulture) + ")" : "");
             if (more == null) { c.Label(text, Line(c, r), IslandCanvas.Body, key == "ask", key == "closing" ? 190 : 245); return; }
             c.Label(text, new Rectangle(r.X, r.Y, r.Width, c.S(17)), 12, true, 245);
             c.Label(more, new Rectangle(r.X, r.Y + c.S(15), r.Width, c.S(15)), 11, false, 180);
         }
 
         /// <summary>The name gives way, not the words around it: the question must stay one.</summary>
-        internal static string Fitted(string key, string name, float size, float width, float k)
+        internal static string Fitted(string key, string name, float size, float width, float k, string end = "")
         {
-            Func<string, bool> fits = s => IslandCanvas.TextWidth(Lang.T(key, s), size, true, k) <= width - 1;
-            if (fits(name)) return Lang.T(key, name);
+            Func<string, bool> fits = s => IslandCanvas.TextWidth(Lang.T(key, s + end), size, true, k) <= width - 1;
+            if (fits(name)) return Lang.T(key, name + end);
             var cuts = StringInfo.ParseCombiningCharacters(name);
             for (int i = cuts.Length - 1; i > 0; i--)
             {
                 string s = name.Substring(0, cuts[i]).TrimEnd() + "\u2026";
-                if (fits(s)) return Lang.T(key, s);
+                if (fits(s)) return Lang.T(key, s + end);
             }
-            return Lang.T(key, "\u2026");
+            return Lang.T(key, "\u2026" + end);
         }
 
         internal static void End(IslandCanvas c, Item it, string text, bool warn)
@@ -338,6 +359,18 @@ namespace BetterNotifications
         }
 
         // ------------------------------------------------------------------ input
+
+        /// <summary>The key may be clicked now, and what for. Rows that have only just come to stand here are not what was aimed at.</summary>
+        Question Of(Item it)
+        {
+            if (it == null || it.Id != EndId && it.Id != ForceId) return null;
+            var a = it.Tag as TaskApp;
+            if (service == null || a == null || a.Gone || !a.MayEnd || Uptime() - movedAt < SettleTime.TotalMilliseconds) return null;
+            if (it.Id == EndId ? ending != null : ending != a || step != Step.Still || Uptime() - stepAt < SettleTime.TotalMilliseconds) return null;
+            return Tuple.Create(it.Id, a);
+        }
+
+        public override void Press(Item it) { if (sure.Press(Of(it))) OnChanged(); }
 
         public override void Click(Item it)
         {
@@ -350,41 +383,31 @@ namespace BetterNotifications
                 OnChanged();
                 return;
             }
-            var a = it.Tag as TaskApp;
-            if (service == null || a == null || a.Gone || !a.MayEnd) return;
-            // Rows that have only just come to stand here are not what was aimed at
-            if (Uptime() - movedAt < SettleTime.TotalMilliseconds) { sure.Missed(); return; }
-            if (it.Id == EndId && ending == null)
+            var asked = Of(it);
+            if (asked == null || !sure.Click(asked)) { OnChanged(); return; }
+            var a = asked.Item2;
+            if (it.Id == EndId)
             {
-                if (sure.Click(a))
-                {
-                    ending = a; endingIds = a.Ids; step = Step.Closing; stepAt = Uptime(); looks = service.Looks;
-                    service.AskToClose(a);
-                }
+                ending = a; endingIds = a.Ids; step = Step.Closing; stepAt = Uptime(); looks = service.Looks;
+                service.AskToClose(a);
             }
-            else if (it.Id == ForceId && ending == a && step == Step.Still)
+            else
             {
-                // Gone by time, or clicked too soon
-                if (sure.Lapse()) Settled();
-                else if (sure.Click(a))
+                int now = opening;
+                step = Step.Forcing; stepAt = Uptime();
+                service.Force(a, endingIds, ok =>
                 {
-                    int now = opening;
-                    step = Step.Forcing; stepAt = Uptime();
-                    service.Force(a, ok =>
-                    {
-                        if (now != opening || ending != a) return;
-                        if (ok) return;               // the next look shows that it has gone
-                        step = Step.Failed; stepAt = Uptime();
-                        OnChanged();
-                    });
-                }
+                    if (now != opening || ending != a || ok) return;       // the next look shows that it has gone
+                    step = Step.Failed; stepAt = Uptime();
+                    OnChanged();
+                });
             }
             OnChanged();
         }
 
         // ------------------------------------------------------------------ pictures
 
-        public override string[] Scenes { get { return new[] { "", "memory", "asking", "closing", "still", "failed", "loading", "hidden" }; } }
+        public override string[] Scenes { get { return new[] { "", "memory", "asking", "closing", "still", "force", "failed", "loading", "unread", "hidden" }; } }
 
         public override void Fake(string scene)
         {
@@ -393,7 +416,7 @@ namespace BetterNotifications
             Settled(); sure.Drop(); rows.ToTop();
             hide = scene == "hidden";
             byMemory = scene == "memory";
-            if (scene == "loading") return;
+            if (scene == "loading" || scene == "unread") { made.Failed = scene == "unread"; return; }
             const long MB = 1 << 20;
             Func<string, double, long, bool, TaskApp> app = (name, cpu, mb, may) => new TaskApp { Key = name, Name = name, Cpu = cpu, Memory = mb * MB, MayEnd = may };
             made.Apps.AddRange(new[]
@@ -408,11 +431,13 @@ namespace BetterNotifications
             made.Loaded = made.Ready = true;
             made.Busy = .48; made.MemoryUsed = 9660 * MB; made.MemoryTotal = 16220 * MB;
             var top = made.Apps[2];
-            if (scene == "asking") sure.Arm(top, int.MaxValue);
-            else if (scene == "closing" || scene == "still" || scene == "failed")
+            top.Ids = new[] { new TaskId(1, 1), new TaskId(2, 1), new TaskId(3, 1) };
+            if (scene == "asking") sure.Ask(Tuple.Create(EndId, top));
+            else if (scene == "closing" || scene == "still" || scene == "force" || scene == "failed")
             {
-                ending = top; stepAt = Uptime();
-                step = scene == "closing" ? Step.Closing : scene == "still" ? Step.Still : Step.Failed;
+                ending = top; endingIds = top.Ids; stepAt = Uptime();
+                if (scene == "force") sure.Ask(Tuple.Create(ForceId, top));
+                step = scene == "closing" ? Step.Closing : scene == "still" || scene == "force" ? Step.Still : Step.Failed;
             }
         }
     }

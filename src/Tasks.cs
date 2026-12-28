@@ -72,6 +72,7 @@ namespace BetterNotifications
             public Timer Timer;
             public Dictionary<TaskId, long> Before;                                   // processor time at the last look
             public long Busy, Total;
+            public int Failures;
             public Dictionary<TaskId, TaskFacts> Facts = new Dictionary<TaskId, TaskFacts>();
             public readonly Dictionary<string, string> Names = new Dictionary<string, string>();
             public readonly Dictionary<string, Bitmap> Icons = new Dictionary<string, Bitmap>();
@@ -82,11 +83,14 @@ namespace BetterNotifications
         readonly bool byHand;                 // tests call Look themselves
         volatile Session session;
         bool troubled;
+        const int Patience = 3;               // so many failures in a row are no passing hiccup
 
         /// <summary>Everything that runs, in no order. Only the heaviest have a name.</summary>
         public List<TaskApp> Apps = new List<TaskApp>();
         /// <summary>Memory is known from the first look on, processor load needs two.</summary>
         public bool Loaded, Ready;
+        /// <summary>Windows has not answered several times in a row.</summary>
+        public bool Failed;
         public double Busy;
         public long MemoryUsed, MemoryTotal;
         /// <summary>How many looks there have been since the page was opened.</summary>
@@ -107,7 +111,9 @@ namespace BetterNotifications
             if (session != null) return;
             var s = session = new Session();
             Forget();
-            if (!byHand) s.Timer = new Timer(_ => Round(s), null, 0, Timeout.Infinite);
+            if (byHand) return;
+            s.Timer = new Timer(_ => Round(s), null, Timeout.Infinite, Timeout.Infinite);
+            s.Timer.Change(0, Timeout.Infinite);          // only now: its first round needs the timer itself
         }
 
         public void Close()
@@ -119,7 +125,7 @@ namespace BetterNotifications
             Forget();
         }
 
-        void Forget() { Apps = new List<TaskApp>(); Loaded = Ready = false; Busy = 0; Looks = 0; }
+        void Forget() { Apps = new List<TaskApp>(); Loaded = Ready = Failed = false; Busy = 0; Looks = 0; }
 
         /// <summary>The next look is only planned once this one is done.</summary>
         void Round(Session s)
@@ -143,12 +149,15 @@ namespace BetterNotifications
                 s.Before = new Dictionary<TaskId, long>();
                 foreach (var p in r.All) s.Before[p.Id] = p.Cpu;
                 s.Busy = r.Busy; s.Total = r.Total;
+                s.Failures = 0;
                 post(() => { if (session == s) Take(apps, ready, busy, r); });
             }
             catch (Exception ex)
             {
                 if (!troubled) Log.Write("Tasks could not be read: " + ex.GetType().Name);
                 troubled = true;
+                if (++s.Failures != Patience) return;
+                post(() => { if (session != s) return; Loaded = Ready = false; Failed = true; if (Changed != null) Changed(); });
             }
         }
 
@@ -176,7 +185,7 @@ namespace BetterNotifications
                 long before = 0;
                 if (ready) { if (!s.Before.TryGetValue(p.Id, out before)) before = 0; a.Cpu += Math.Max(0, p.Cpu - before) / (double)(r.Total - s.Total); }
                 a.Memory += p.Memory;
-                a.MayEnd &= facts[p.Id].MayEnd;          // one that may not go keeps the whole app
+                a.MayEnd &= facts[p.Id].MayEnd && !IsWebView(owner);          // one that may not go keeps the whole app; a web view on its own may be anybody's
                 ids[key].Add(p.Id);
             }
             var all = groups.Values.ToList();
@@ -202,10 +211,12 @@ namespace BetterNotifications
 
         static string KeyOf(TaskFacts f, TaskRaw p) { return f.Path.Length > 0 ? f.Path.ToLowerInvariant() : "?" + p.Image.ToLowerInvariant(); }
 
+        static bool IsWebView(TaskRaw p) { return p.Image.Equals("msedgewebview2.exe", StringComparison.OrdinalIgnoreCase); }
+
         /// <summary>The web view of Windows runs for the app that started it: its load belongs to that app, and ending "the web view" would hit several.</summary>
         static TaskRaw Owner(TaskRaw p, Dictionary<int, TaskRaw> byPid)
         {
-            for (int i = 0; i < 8 && p.Image.Equals("msedgewebview2.exe", StringComparison.OrdinalIgnoreCase); i++)
+            for (int i = 0; i < 8 && IsWebView(p); i++)
             {
                 TaskRaw up;
                 if (!byPid.TryGetValue(p.Parent, out up) || up.Id.Start > p.Id.Start || up == p) break;      // its parent has gone, the number is another's now
@@ -230,7 +241,7 @@ namespace BetterNotifications
             }
             foreach (var gone in known.Values) { gone.Gone = true; gone.Ids = new TaskId[0]; gone.Cpu = 0; gone.Memory = 0; }
             Apps = next;
-            Loaded = true; Ready = ready; Busy = busy; MemoryUsed = r.MemoryUsed; MemoryTotal = r.MemoryTotal;
+            Loaded = true; Failed = false; Ready = ready; Busy = busy; MemoryUsed = r.MemoryUsed; MemoryTotal = r.MemoryTotal;
             Looks++;
             if (Changed != null) Changed();
         }
@@ -243,12 +254,12 @@ namespace BetterNotifications
             run(() => Try(() => { world.AskToClose(ids); return true; }));
         }
 
-        /// <summary>Ends all of its processes.</summary>
+        /// <summary>Ends those of its processes that were asked to close. What was started since has never been asked about.</summary>
         /// <param name="done">UI thread; false if one of them could not be ended</param>
-        public void Force(TaskApp app, Action<bool> done)
+        public void Force(TaskApp app, TaskId[] asked, Action<bool> done)
         {
             if (!app.MayEnd || app.Gone) return;
-            var ids = app.Ids;
+            var ids = app.Ids.Intersect(asked).ToArray();
             run(() =>
             {
                 bool ok = true;
@@ -416,7 +427,7 @@ namespace BetterNotifications
         }
 
         /// <summary>Holds on to the process while it is looked at, so that its number cannot pass to another in between.</summary>
-        internal bool Same(TaskId id) { using (var h = new Handle(OpenProcess(QueryLimited, false, id.Pid))) return h.Ok && StartOf(h.H) == id.Start; }
+        internal bool Same(TaskId id) { using (var h = new Handle(OpenProcess(QueryLimited, false, id.Pid))) return h.Ok && StartOf(h.H) == id.Start && !Over(h.H); }
 
         public void AskToClose(TaskId[] ids)
         {
@@ -437,10 +448,13 @@ namespace BetterNotifications
             finally { foreach (var h in held) h.Dispose(); }
         }
 
+        /// <summary>A window that is not enabled waits for one of its own, such as the question about unsaved work: asked again, some programs close without an answer.</summary>
+        internal static bool Takes(bool visible, bool enabled, bool owned, bool tool) { return visible && enabled && !owned && !tool; }
+
         static bool Closable(IntPtr w, HashSet<int> pids)
         {
             const int GW_OWNER = 4, GWL_EXSTYLE = -20;
-            if (!IsWindowVisible(w) || GetWindow(w, GW_OWNER) != IntPtr.Zero || ((long)Native.GetWindowLongPtr(w, GWL_EXSTYLE) & Native.WS_EX_TOOLWINDOW) != 0) return false;
+            if (!Takes(IsWindowVisible(w), IsWindowEnabled(w), GetWindow(w, GW_OWNER) != IntPtr.Zero, ((long)Native.GetWindowLongPtr(w, GWL_EXSTYLE) & Native.WS_EX_TOOLWINDOW) != 0)) return false;
             int pid;
             GetWindowThreadProcessId(w, out pid);
             if (pids.Contains(pid)) return true;
@@ -463,7 +477,7 @@ namespace BetterNotifications
             using (var h = new Handle(OpenProcess(QueryLimited | Terminate, false, id.Pid)))
             {
                 if (!h.Ok) return !Same(id);
-                if (StartOf(h.H) != id.Start) return true;       // it has ended by itself; this is another
+                if (StartOf(h.H) != id.Start || Over(h.H)) return true;       // it has ended by itself; this is another, or what is left of it
                 return Allowed(h.H, PathOf(h.H), id.Pid) && (TerminateProcess(h.H, 1) || Over(h.H));
             }
         }
@@ -526,6 +540,7 @@ namespace BetterNotifications
         [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int what, out int value, int size, out int got);
         [DllImport("user32.dll")] static extern bool EnumWindows(EnumProc proc, IntPtr p);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindowEnabled(IntPtr h);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr h, int cmd);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out int pid);
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder s, int max);
