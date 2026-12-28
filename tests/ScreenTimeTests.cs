@@ -13,7 +13,7 @@ namespace BetterNotifications
         {
             Step("time counting", TimeCounting); Step("time idle", TimeIdle); Step("time days", TimeDays); Step("time clock", TimeClock);
             Step("time file", TimeFile); Step("time damaged", TimeDamaged); Step("time held", TimeHeld); Step("time off", TimeOff);
-            Step("time page", TimePage); Step("time table", TimeTable); Step("time wrong clock", TimeWrongClock); Step("time world", TimeWorld);
+            Step("time page", TimePage); Step("time table", TimeTable); Step("time wrong clock", TimeWrongClock); Step("time restarts", TimeRestarts); Step("time world", TimeWorld);
             Step("time fits", () => PageFits(() => new ScreenTimePanel(), "far too long", "uzun ad", "طويل"));
         }
 
@@ -219,7 +219,7 @@ namespace BetterNotifications
                     var aside = Directory.GetFiles(dir, "*.broken-*");
                     Eq(true, aside.Length == 1 && File.ReadAllBytes(aside[0]).SequenceEqual(bytes), "a damaged file is set aside as it is, " + bytes.Length);
                     Eq(true, Plain(dir).Contains("game"), "and a new one begun");
-                    File.SetLastWriteTimeUtc(aside[0], DateTime.UtcNow.AddDays(-31));
+                    File.SetLastWriteTime(aside[0], w.Clock.AddDays(-31));
                     var f = new FakeScreen();
                     using (var t = Counter(dir, f)) { t.Switch(false); f.Pass(2 * 24 * 60); }
                     Eq(0, Directory.GetFiles(dir, "*.broken-*").Length, "it goes after thirty days as well");
@@ -387,7 +387,7 @@ namespace BetterNotifications
                 var w = new FakeScreen();
                 using (var t = Counter(dir, w)) { w.Turn("game"); t.Switch(true); w.Pass(10); }
                 string aside = Path.Combine(dir, ScreenTime.FileName + ".broken-1");
-                File.WriteAllText(aside, "x");
+                File.WriteAllText(aside, "x"); File.SetLastWriteTime(aside, w.Clock);
                 foreach (bool on in new[] { true, true, false })
                 {
                     var ahead = new FakeScreen { Clock = w.Clock.AddYears(1) };
@@ -403,6 +403,85 @@ namespace BetterNotifications
                 var later = new FakeScreen { Clock = w.Clock.AddYears(2) };
                 using (var t = Counter(dir, later)) { t.Switch(true); later.Pass(25 * 60); }
                 Eq(false, File.Exists(Path.Combine(dir, ScreenTime.FileName)) && Plain(dir).Contains("2030-03-14"), "old days still go");
+            });
+        }
+
+        /// <summary>A PC that is shut down every night: the thirty days are kept without any midnight.</summary>
+        static void TimeRestarts()
+        {
+            var first = new DateTime(2030, 3, 14, 9, 0, 0);
+            // One start on that day of the calendar; 14 hours, over before midnight
+            Action<string, int, bool> start = (dir, day, on) =>
+            {
+                var f = new FakeScreen { Clock = first.AddDays(day) };
+                f.Turn("day" + day);
+                using (var t = Counter(dir, f)) { t.Switch(on); f.Pass(14 * 60); }
+            };
+            Func<string, bool> kept = dir => File.Exists(Path.Combine(dir, ScreenTime.FileName)) && Plain(dir).Contains("2030-03-14");
+            Func<string, int> files = dir => Directory.GetFiles(dir).Length;
+
+            WithFolder(dir =>
+            {
+                start(dir, 0, true);
+                for (int i = 1; i <= 29; i++) start(dir, i, false);
+                Eq(true, kept(dir), "off, started every day: kept for its thirty days");
+                byte[] before = File.ReadAllBytes(Path.Combine(dir, ScreenTime.FileName));
+                start(dir, 29, false);
+                Eq(true, before.SequenceEqual(File.ReadAllBytes(Path.Combine(dir, ScreenTime.FileName))), "written once a day at the most");
+                start(dir, 31, false);
+                Eq(0, files(dir), "not started on the thirtieth: gone on the next, nothing left behind");
+                start(dir, 32, false);
+                Eq(0, files(dir), "and nothing comes back");
+            });
+            foreach (bool on in new[] { true, false })
+                WithFolder(dir =>
+                {
+                    File.WriteAllText(Path.Combine(dir, ScreenTime.FileName), "damaged");
+                    start(dir, 0, on);
+                    Func<int> asides = () => Directory.GetFiles(dir, "*.broken-*").Length;
+                    for (int i = 1; i <= 29; i++) if (i % 7 != 0) start(dir, i, on);
+                    Eq(1, asides(), "a damaged file stays for thirty days, " + on);
+                    start(dir, 31, on);
+                    Eq(0, asides(), "and goes without any midnight, " + on);
+                    if (!on) Eq(0, files(dir), "nothing else is left");
+                });
+            foreach (bool on in new[] { true, false })
+                WithFolder(dir =>
+                {
+                    start(dir, 0, true); start(dir, 1, on);
+                    start(dir, 366, on); start(dir, 366, on); start(dir, 366, on);
+                    Eq(true, kept(dir), "three starts on one day a year ahead delete nothing, " + on);
+                    start(dir, 2, on); start(dir, 3, on);
+                    Eq(true, kept(dir), "nor do the right days after it");
+                    start(dir, 366, on);
+                    Eq(true, kept(dir), "nor one more wrong day later on");
+                    start(dir, 4, on); start(dir, 33, on);
+                    Eq(false, kept(dir), "and the thirty days are kept all the same");
+                });
+            foreach (bool on in new[] { true, false })
+                WithFolder(dir =>
+                {
+                    start(dir, 0, true);
+                    start(dir, 60, on);
+                    Eq(true, kept(dir), "sixty days away: one start alone could be a wrong clock, " + on);
+                    start(dir, 61, on);
+                    Eq(false, kept(dir), "the second day agrees: gone");
+                    if (!on) Eq(0, files(dir), "all of it");
+                });
+            // Without the date, as it was written before
+            WithFolder(dir =>
+            {
+                string file = Path.Combine(dir, ScreenTime.FileName);
+                Action write = () => File.WriteAllBytes(file, System.Security.Cryptography.ProtectedData.Protect(Encoding.UTF8.GetBytes("{\"version\":1,\"apps\":{\"a\":\"game\"},\"days\":{\"2030-03-14\":{\"a\":600000}}}"), Encoding.UTF8.GetBytes("BetterNotifications ScreenTime 1"), System.Security.Cryptography.DataProtectionScope.CurrentUser));
+                write();
+                var f = new FakeScreen { Clock = first };
+                using (var t = Counter(dir, f)) { t.Switch(true); Eq("game:10", Told(t), "an older file is read"); }
+                Eq(0, Directory.GetFiles(dir, "*.broken-*").Length, "and not taken for a damaged one");
+                write();
+                start(dir, 40, false);
+                Eq(true, kept(dir), "an older file, one start much later: kept");
+                start(dir, 41, false);
+                Eq(0, files(dir), "and gone on the second");
             });
         }
 

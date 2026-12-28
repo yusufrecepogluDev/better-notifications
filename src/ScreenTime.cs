@@ -76,6 +76,9 @@ namespace BetterNotifications
         long from, savedAt;
         DateTime fromLocal, dayLocal;
         long dayUp;                // when dayLocal was read
+        // The last day the app ran on, by a clock that could be trusted; and one that did not fit to it. Without them old days
+        // would stay for ever on a PC that is off every midnight, or a wrong clock would delete everything
+        DateTime seen, doubted;
 
         /// <summary>For the page, on the UI thread: saving or deleting works again, or does not; the file has been read.</summary>
         public event Action Changed;
@@ -135,8 +138,8 @@ namespace BetterNotifications
             if (Loading) Load();
             var app = world.Front();
             Step(at, true, app);
-            Save(false);
             Sweep();
+            Save(false);
         }
 
         /// <summary>Switched off: one look a day while anything is stored, so that old days go.</summary>
@@ -145,8 +148,8 @@ namespace BetterNotifications
             lock (gate) if (on || disposed) return;
             if (Loading) { Load(); return; }          // comes back here
             lock (gate) if (!on) Turn(world.Local);
-            Save(true);
             bool left = Sweep();
+            Save(true);
             // Within the gate: switched on meanwhile, its own look must not be overwritten
             lock (gate) if (!on && !disposed) world.Later(left || days.Count > 0 ? RestLook : -1, () => world.Run(Rest));
         }
@@ -157,13 +160,21 @@ namespace BetterNotifications
         {
             bool go;
             lock (gate) { if (on && !aged) return false; go = aged; aged = false; }
-            bool left = false;
+            bool left = false, gone = false;
+            var now = world.Local;
             try
             {
-                foreach (var f in Ours().Where(f => f.IndexOf(".broken-", StringComparison.Ordinal) > 0))
-                    if (go && File.GetLastWriteTimeUtc(f) < DateTime.UtcNow.AddDays(-KeepDays)) File.Delete(f); else left = true;
+                foreach (var f in Damaged())
+                {
+                    var at = File.GetLastWriteTime(f);
+                    if (go && at < now.AddDays(-KeepDays)) { File.Delete(f); gone = true; continue; }
+                    left = true;
+                    if (go && at > now.AddDays(1)) File.SetLastWriteTime(f, now);       // set aside under a wrong clock: its days count from now
+                }
             }
             catch (Exception ex) { Log.Write("Screen time could not be tidied up: " + ex.GetType().Name); left = true; }
+            // The file may have been there for its date alone
+            if (gone) lock (gate) dirty = true;
             return left;
         }
 
@@ -232,8 +243,22 @@ namespace BetterNotifications
             long up = world.Up;
             bool honest = Math.Abs((local - dayLocal).TotalMilliseconds - (up - dayUp)) < 90 * 60000;       // summer time is no trick
             if (honest && local.Date == dayLocal.Date) return;
-            if (honest) { Prune(local.Date); aged = true; }
+            if (honest) { seen = local.Date; doubted = DateTime.MinValue; dirty = true; Prune(local.Date); aged = true; }
             dayLocal = local; dayUp = up;
+        }
+
+        /// <summary>
+        /// May this day be believed, so that old ones can go? If it is up to 30 days after the last one that was; or, after a long
+        /// time away, once a second day fits to the first. The same wrong day twice proves nothing. With the gate held.
+        /// </summary>
+        bool Believe(DateTime today)
+        {
+            var last = seen != DateTime.MinValue ? seen : days.Keys.LastOrDefault(d => d < today);       // older files have no date
+            bool fits = last != DateTime.MinValue && today >= last && today <= last.AddDays(KeepDays)
+                || doubted != DateTime.MinValue && today > doubted && today <= doubted.AddDays(KeepDays);
+            DateTime s = fits ? today : seen, d2 = fits ? DateTime.MinValue : today;
+            if (s != seen || d2 != doubted) { seen = s; doubted = d2; dirty = true; }
+            return fits;
         }
 
         /// <summary>Time that ended at "end", over midnight if need be.</summary>
@@ -338,7 +363,9 @@ namespace BetterNotifications
         {
             bool clean;
             byte[] bytes;
-            lock (gate) { clean = wipe; bytes = days.Count == 0 ? null : Encode(); }
+            // Without any days it is only there for the date, and that only while a damaged file waits for its end
+            bool waits = Damaged().Length > 0;
+            lock (gate) { clean = wipe; bytes = days.Count == 0 && (clean || !waits) ? null : Encode(); }
             if (clean)
             {
                 var steps = new Saver.Steps();
@@ -353,6 +380,8 @@ namespace BetterNotifications
         /// <summary>The file, what is left of a write that was cut off, and damaged ones.</summary>
         string[] Ours() { return Directory.Exists(folder) ? Directory.GetFiles(folder, FileName + "*") : new string[0]; }
 
+        string[] Damaged() { return Ours().Where(f => f.IndexOf(".broken-", StringComparison.Ordinal) > 0).ToArray(); }
+
         void Load()
         {
             lock (gate) if (loaded) return;
@@ -365,9 +394,10 @@ namespace BetterNotifications
 
             SortedDictionary<DateTime, Dictionary<string, long>> old = null;
             var names = new List<ScreenApp>();
+            DateTime s = DateTime.MinValue, d2 = DateTime.MinValue;
             if (raw != null)
             {
-                old = Decode(raw, names);
+                old = Decode(raw, names, out s, out d2);
                 if (old == null)
                 {
                     // Not ours to destroy: moved out of the way as it is. If even that fails, all of this is tried again
@@ -375,7 +405,7 @@ namespace BetterNotifications
                     {
                         string to = In(FileName) + ".broken-" + JsonFile.Stamp();
                         File.Move(In(FileName), to);
-                        File.SetLastWriteTimeUtc(to, DateTime.UtcNow);       // its 30 days count from now
+                        File.SetLastWriteTime(to, world.Local);       // its 30 days count from now
                     }
                     catch (Exception ex) { Later(ex); return; }
                     Log.Write("Screen time could not be understood and was set aside.");
@@ -391,9 +421,8 @@ namespace BetterNotifications
                     foreach (var d in old)
                         foreach (var kv in d.Value) Add(d.Key, apps[kv.Key], kv.Value);
                 dirty = had;
-                // Nothing in the days before today: the PC was off, or its clock is wrong. The next midnight that comes by itself tells
-                var today = world.Local.Date;
-                if (days.Keys.Any(d => d < today && d >= today.AddDays(-KeepDays))) Prune(today);
+                seen = s; doubted = d2;
+                if (Believe(world.Local.Date)) { Prune(world.Local.Date); aged = true; }
             }
             Save(true);
             Tell();
@@ -411,11 +440,21 @@ namespace BetterNotifications
 
         const string DayFormat = "yyyy-MM-dd";
 
+        static string Day(DateTime d) { return d == DateTime.MinValue ? "" : d.ToString(DayFormat, CultureInfo.InvariantCulture); }
+        /// <returns>MinValue if there is none</returns>
+        static DateTime Day(object data, string key)
+        {
+            DateTime d;
+            return DateTime.TryParseExact(Json.At(data, key) as string, DayFormat, CultureInfo.InvariantCulture, DateTimeStyles.None, out d) ? d : DateTime.MinValue;
+        }
+
         byte[] Encode()
         {
             var text = Json.Write(new Dictionary<string, object>
             {
                 { "version", 1 },
+                { "seen", Day(seen) },
+                { "doubted", Day(doubted) },
                 { "apps", apps.Values.ToDictionary(a => a.Id, a => (object)a.Name) },
                 { "days", days.ToDictionary(d => d.Key.ToString(DayFormat, CultureInfo.InvariantCulture), d => (object)d.Value) }
             });
@@ -423,8 +462,9 @@ namespace BetterNotifications
         }
 
         /// <returns>null if it is not what Encode writes</returns>
-        static SortedDictionary<DateTime, Dictionary<string, long>> Decode(byte[] raw, List<ScreenApp> names)
+        static SortedDictionary<DateTime, Dictionary<string, long>> Decode(byte[] raw, List<ScreenApp> names, out DateTime seen, out DateTime doubted)
         {
+            seen = doubted = DateTime.MinValue;
             try
             {
                 var data = Json.Parse(Encoding.UTF8.GetString(ProtectedData.Unprotect(raw, Entropy, DataProtectionScope.CurrentUser)));
@@ -439,6 +479,7 @@ namespace BetterNotifications
                     if (times.Any(t => t.Value < 0 || !known.Contains(t.Key))) return null;
                     list[day] = times;
                 }
+                seen = Day(data, "seen"); doubted = Day(data, "doubted");
                 return list;
             }
             catch (Exception) { return null; }
