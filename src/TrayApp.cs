@@ -440,6 +440,8 @@ namespace BetterNotifications
             m.Add(Lang.T("tray.test"), null, delegate { Test(); });
             m.Add(Lang.T("tray.testcall"), null, delegate { TestCall(); });
             m.Add(paused ? new ToolStripMenuItem(Lang.T("tray.resume"), null, delegate { TogglePause(); }) : PauseMenu());
+            var awake = AwakeItem(quick, DateTime.Now);
+            if (awake != null) m.Add(awake);
             if (pending > 0) m.Add(Lang.T("tray.clear"), null, delegate { watcher.DismissAll(); });
             if (watcher != null && watcher.State == WatcherState.NoPermission) m.Add(Lang.T("tray.permission"), null, delegate { OpenPermission(); });
             m.Add(new ToolStripSeparator());

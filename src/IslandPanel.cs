@@ -119,6 +119,8 @@ namespace BetterNotifications
         public abstract float Build(PanelLayout l);
         public abstract void Draw(IslandCanvas c, PanelLayout l);
 
+        /// <summary>The mouse button went down on an enabled item that is not dragged; Click follows if it is let go there.</summary>
+        public virtual void Press(Item it) { }
         /// <summary>A click on an enabled item (not on a text field, which gets the keyboard by itself).</summary>
         public virtual void Click(Item it) { }
         /// <param name="it">what is under the mouse, or null</param>

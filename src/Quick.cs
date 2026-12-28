@@ -10,7 +10,8 @@ namespace BetterNotifications
     /// <summary>A kind of radio as Windows has it now.</summary>
     struct RadioNow { public bool Present, On, Disabled, Denied; }
     struct ThemeNow { public bool Present, AppsDark, WindowsDark; }
-    struct ScreenNow { public int Level; }         // percent
+    /// <summary>Level: percent. Id: this very screen, whatever others come or go. Step: percent between two of its levels, 0 when not known.</summary>
+    struct ScreenNow { public int Level, Step; public string Id; }
 
     // What the quick page needs of the computer. All of it is replaced by fakes in tests.
     // Read, Set and Watch come one after another on a lane of their own, never on the UI thread.
@@ -31,9 +32,11 @@ namespace BetterNotifications
     interface IQuickScreens
     {
         ScreenNow[] Read();
-        bool Set(int index, int percent);
+        /// <returns>false also when that screen is gone; no other one is touched then</returns>
+        bool Set(string id, int percent);
+        /// <param name="heard">the screen's Id and its level</param>
         /// <returns>null when changes made elsewhere cannot be heard</returns>
-        IDisposable Watch(Action<int> heard);
+        IDisposable Watch(Action<string, int> heard);
     }
 
     interface IQuickSystem
@@ -58,10 +61,14 @@ namespace BetterNotifications
     sealed class QuickLevel
     {
         public bool Known, Present, Fresh, Muted;
+        public bool Unread;                  // the last try to read it failed: Read is from before
+        public string Id;                    // of a screen
+        public int Step;
+        public IDisposable Again;            // a second look before it counts as failed
         public float Read, Last;             // Last: asked for last, shown until it has been answered
         public float? Want;
         public bool Sending, Dragging;
-        public float Shown { get { return Dragging || Sending || Want != null ? Last : Read; } }
+        public float Shown { get { return Dragging || Sending || Want != null || Again != null ? Last : Read; } }
     }
 
     /// <summary>
@@ -75,7 +82,7 @@ namespace BetterNotifications
 
         public const int Volume = -1, MicLevel = -2;       // targets of the sliders; 0 and up are screens,
         public const int Outer = 100;                      // those on a cable from here, so one never takes another's number
-        public const int FailMs = 3000;
+        public const int FailMs = 3000, AgainMs = 700, StuckMs = 60000;
 
         readonly Action<Action> post;
         readonly IQuickRadios radios;
@@ -93,7 +100,7 @@ namespace BetterNotifications
 
         // What is known. "Known" stays from one opening to the next, so the page is arranged right at once; "Fresh" is this opening's.
         internal RadioNow Wifi, Bluetooth;
-        internal bool RadiosKnown, RadiosFresh, WifiBusy, BluetoothBusy;
+        internal bool RadiosKnown, RadiosFresh, RadiosUnread, WifiBusy, BluetoothBusy;
         internal ThemeNow Theme;
         internal bool ThemeFresh, ThemeBusy, MicBusy;
         internal readonly QuickLevel Out = new QuickLevel(), Mic = new QuickLevel();
@@ -110,7 +117,8 @@ namespace BetterNotifications
         int awake;                                         // minutes chosen; -1: until switched off
         TimeSpan awakeEnd;
         IDisposable awakeTimer;
-        bool allowed = true;
+        bool ending;                                       // switched off, but Windows has not taken it yet
+        bool allowed = true, disposed;
 
         public event Action Changed;
 
@@ -179,7 +187,8 @@ namespace BetterNotifications
         // ------------------------------------------------------------------ failures, said shortly
 
         void Fail(string what) { failed[what] = uptime(); }
-        public bool Failed(string what) { return FailLeft(what) > TimeSpan.Zero; }
+        /// <summary>For a moment after a change that did not work; for as long as it lasts when the state cannot be read.</summary>
+        public bool Failed(string what) { return FailLeft(what) > TimeSpan.Zero || RadiosUnread && (what == "wifi" || what == "bluetooth"); }
         internal void FakeFail(string what) { failed[what] = TimeSpan.Zero; }
         TimeSpan FailLeft(string what)
         {
@@ -213,20 +222,24 @@ namespace BetterNotifications
             foreach (var l in AllLevels()) { l.Fresh = l.Sending = l.Dragging = false; l.Want = null; }
             if (app != null) app.Changed += Raise;
 
+            // Several openings may wait behind a slow answer: only the one that is still open asks anything
             radioLane(() =>
             {
+                if (mine != gen) return;
                 try { radioWatch = radios.Watch(() => post(delegate { if (mine == gen) radioLane(() => ReadRadios(mine)); })); }
                 catch (Exception ex) { Log.Write("Radio changes cannot be watched: " + ex.GetType().Name); }
                 ReadRadios(mine);
             });
             themeLane(() =>
             {
+                if (mine != gen) return;
                 try { themeWatch = theme.Watch(() => post(delegate { if (mine == gen) themeLane(() => ReadTheme(mine)); })); }
                 catch (Exception ex) { Log.Write("Theme changes cannot be watched: " + ex.GetType().Name); }
                 ReadTheme(mine);
             });
             soundLane(() =>
             {
+                if (mine != gen) return;
                 try
                 {
                     sound = makeSound();
@@ -241,7 +254,8 @@ namespace BetterNotifications
                 screenLane[i](() =>
                 {
                     ReadScreens(mine, which);
-                    try { screenWatch[which] = screens[which].Watch(p => Back(mine, delegate { Heard(which, p); })); }
+                    if (mine != gen) return;
+                    try { screenWatch[which] = screens[which].Watch((id, p) => Back(mine, delegate { Heard(which, id, p); })); }
                     catch (Exception ex) { Log.Write("Brightness changes cannot be watched: " + ex.GetType().Name); }
                 });
             }
@@ -258,6 +272,7 @@ namespace BetterNotifications
                 var l = Level(t);
                 if (l.Want != null) Write(t, l.Want.Value, -1);
                 l.Want = null; l.Sending = l.Dragging = false;
+                NoAgain(l);
             }
             gen++;
             if (app != null) app.Changed -= Raise;
@@ -277,7 +292,14 @@ namespace BetterNotifications
         }
 
         /// <summary>The app ends.</summary>
-        public void Dispose() { Close(); StopAwake(); }
+        public void Dispose()
+        {
+            Close();
+            disposed = true;
+            StopAwake();
+            if (awakeTimer != null) awakeTimer.Dispose();
+            awakeTimer = null;
+        }
 
         /// <summary>Whether the page can be reached at all. Without it, nothing may be left running: there would be no way to stop it.</summary>
         public void Allow(bool on) { allowed = on; if (!on) StopAwake(); }
@@ -286,25 +308,40 @@ namespace BetterNotifications
 
         void ReadRadios(int mine)
         {
-            RadioNow w = new RadioNow(), b = new RadioNow();
-            try { radios.Read(out w, out b); }
-            catch (Exception ex) { Log.Write("Radios cannot be read: " + ex.GetType().Name); }
-            Back(mine, delegate
-            {
-                RadiosKnown = RadiosFresh = true;
-                if (!WifiBusy) Wifi = w;
-                if (!BluetoothBusy) Bluetooth = b;
-            });
+            if (mine != gen) return;
+            RadioNow w, b;
+            bool read = RadiosNow(out w, out b);
+            Back(mine, delegate { TakeRadios(read, w, b); });
+        }
+
+        bool RadiosNow(out RadioNow w, out RadioNow b)
+        {
+            w = b = new RadioNow();
+            try { radios.Read(out w, out b); return true; }
+            catch (Exception ex) { Log.Write("Radios cannot be read: " + ex.GetType().Name); return false; }
+        }
+
+        /// <summary>No answer is not "no radio": what was known stays, marked, until it can be read again.</summary>
+        void TakeRadios(bool read, RadioNow w, RadioNow b)
+        {
+            RadiosFresh = true;
+            RadiosUnread = !read;
+            if (!read) return;
+            RadiosKnown = true;
+            if (!WifiBusy) Wifi = w;
+            if (!BluetoothBusy) Bluetooth = b;
         }
 
         void ReadTheme(int mine)
         {
+            if (mine != gen) return;
             var now = Try(() => theme.Read(), new ThemeNow(), "theme");
             Back(mine, delegate { if (!ThemeBusy) { Theme = now; ThemeFresh = true; } });
         }
 
         void OpenSound(int mine, int flow)
         {
+            if (mine != gen) return;
             if (device[flow] != null) try { device[flow].Dispose(); } catch (Exception) { }
             device[flow] = null;
             if (sound == null) { TellSound(mine, flow, false, 0, false); return; }
@@ -333,18 +370,25 @@ namespace BetterNotifications
 
         void ReadScreens(int mine, int which)
         {
-            var now = Try(() => screens[which].Read(), null, "brightness") ?? new ScreenNow[0];
+            if (mine != gen) return;
+            var now = Try(() => screens[which].Read(), null, "brightness");
             Back(mine, delegate
             {
                 var list = Lights[which];
+                LightsKnown[which] = true;
+                if (now == null) { foreach (var l in list) l.Fresh = l.Unread = true; return; }       // the ones known stay, marked
                 while (list.Count > now.Length) list.RemoveAt(list.Count - 1);
                 while (list.Count < now.Length) list.Add(new QuickLevel());
-                for (int i = 0; i < now.Length; i++) { list[i].Present = list[i].Fresh = true; list[i].Read = now[i].Level / 100f; }
-                LightsKnown[which] = true;
+                for (int i = 0; i < now.Length; i++) { list[i].Present = list[i].Fresh = true; list[i].Id = now[i].Id; Take(list[i], now[i]); }
             });
         }
 
-        void Heard(int which, int percent) { if (Lights[which].Count > 0) Lights[which][0].Read = percent / 100f; }
+        static void Take(QuickLevel l, ScreenNow now) { l.Read = now.Level / 100f; l.Step = now.Step; l.Unread = false; }
+
+        void Heard(int which, string id, int percent)
+        {
+            foreach (var l in Lights[which]) if (l.Id == id) { l.Read = percent / 100f; l.Unread = false; }
+        }
 
         // ------------------------------------------------------------------ sliders
 
@@ -368,7 +412,7 @@ namespace BetterNotifications
         }
 
         static string Name(int target) { return target == Volume ? "volume" : target == MicLevel ? "miclevel" : "screen" + target; }
-        public bool Failed(int target) { return Failed(Name(target)); }
+        public bool Failed(int target) { var l = Level(target); return l != null && l.Unread || Failed(Name(target)); }
 
         /// <summary>Writes follow each other: while one is on its way only the latest wish is kept.</summary>
         public void SetLevel(int target, float v, bool dragging)
@@ -392,9 +436,11 @@ namespace BetterNotifications
             float v = l.Want.Value;
             l.Want = null;
             l.Sending = true;
+            NoAgain(l);
             Write(target, v, gen);
         }
 
+        /// <param name="mine">-1: the page is being left, nobody waits for the answer</param>
         void Write(int target, float v, int mine)
         {
             if (target < 0)
@@ -402,32 +448,63 @@ namespace BetterNotifications
                 int flow = target == Volume ? 0 : 1;
                 soundLane(() =>
                 {
-                    float level = 0; bool muted = false, read = false;
-                    try { if (device[flow] != null) { device[flow].SetLevel(v); read = device[flow].ReadNow(out level, out muted); } }
+                    bool ok = false;
+                    try { if (device[flow] != null) { device[flow].SetLevel(v); ok = true; } }
                     catch (Exception ex) { Log.Write("A level could not be set: " + ex.GetType().Name); }
-                    Back(mine, delegate { Written(target, v, read ? level : (float?)null, true); });
+                    LookAt(target, null, v, mine, ok, false);
                 });
                 return;
             }
-            int which = target / Outer, index = target % Outer;
+            int which = target / Outer;
+            string id = Level(target).Id;
             screenLane[which](() =>
             {
-                bool ok = Try(() => screens[which].Set(index, (int)Math.Round(v * 100)), false, "brightness");
-                var now = Try(() => screens[which].Read(), null, "brightness");
-                Back(mine, delegate { Written(target, v, now != null && index < now.Length ? now[index].Level / 100f : (float?)null, ok); });
+                bool ok = Try(() => screens[which].Set(id, (int)Math.Round(v * 100)), false, "brightness");
+                LookAt(target, id, v, mine, ok, false);
             });
         }
 
-        void Written(int target, float asked, float? read, bool ok)
+        /// <summary>On the lane of the target: what became of a change.</summary>
+        void LookAt(int target, string id, float asked, int mine, bool ok, bool last)
+        {
+            if (mine != gen) return;
+            float? level = null;
+            int step = 0;
+            if (target < 0)
+            {
+                float now = 0; bool muted;
+                var d = device[target == Volume ? 0 : 1];
+                try { if (d != null && d.ReadNow(out now, out muted)) level = now; }
+                catch (Exception ex) { Log.Write("A level could not be read: " + ex.GetType().Name); }
+            }
+            else foreach (var s in Try(() => screens[target / Outer].Read(), null, "brightness") ?? new ScreenNow[0])
+                if (s.Id == id) { level = s.Level / 100f; step = s.Step; }
+            Back(mine, delegate { Written(target, asked, level, step, ok, last); });
+        }
+
+        void Written(int target, float asked, float? read, int step, bool ok, bool last)
         {
             var l = Level(target);
-            if (l == null) return;
+            if (l == null || last && l.Again == null) return;      // a newer wish is on its way
             l.Sending = false;
+            NoAgain(l);
             if (read != null) l.Read = read.Value;
+            l.Unread = read == null;
             if (l.Want != null) { Send(target); return; }
-            // screens round to their own steps
-            if (!ok || read == null || Math.Abs(read.Value - asked) > .025f) Fail(Name(target));
+            // Screens round to their own steps, up or down
+            bool there = read != null && Math.Abs(read.Value - asked) <= Math.Max(.025f, step / 100f + .006f);
+            if (ok && there) return;
+            if (!ok || last) { Fail(Name(target)); return; }
+            // Some take a moment to follow: looked at once more before it counts as failed
+            int mine = gen;
+            string id = l.Id;
+            l.Again = after(AgainMs, delegate
+            {
+                if (mine == gen) (target < 0 ? soundLane : screenLane[target / Outer])(() => LookAt(target, id, asked, mine, true, true));
+            });
         }
+
+        static void NoAgain(QuickLevel l) { if (l.Again != null) l.Again.Dispose(); l.Again = null; }
 
         // ------------------------------------------------------------------ switches
 
@@ -444,14 +521,15 @@ namespace BetterNotifications
             radioLane(() =>
             {
                 bool ok = Try(() => radios.Set(wifi, to), false, "radio");
-                RadioNow w = new RadioNow(), b = new RadioNow();
-                try { radios.Read(out w, out b); }
-                catch (Exception ex) { Log.Write("Radios cannot be read: " + ex.GetType().Name); ok = false; }
+                if (mine != gen) return;
+                RadioNow w, b;
+                bool read = RadiosNow(out w, out b);
                 Back(mine, delegate
                 {
-                    var read = wifi ? w : b;
-                    if (wifi) { WifiBusy = false; Wifi = read; } else { BluetoothBusy = false; Bluetooth = read; }
-                    if (!ok || read.On != to) Fail(name);
+                    if (wifi) WifiBusy = false; else BluetoothBusy = false;
+                    TakeRadios(read, w, b);
+                    var state = wifi ? w : b;
+                    if (read && !state.Denied && (!ok || state.On != to)) Fail(name);       // "not allowed" says more than "failed"
                 });
             });
             Raise();
@@ -469,6 +547,7 @@ namespace BetterNotifications
             themeLane(() =>
             {
                 bool ok = Try(() => theme.Set(to), false, "theme");
+                if (mine != gen) return;
                 var now = Try(() => theme.Read(), new ThemeNow(), "theme");
                 Back(mine, delegate
                 {
@@ -489,7 +568,7 @@ namespace BetterNotifications
             soundLane(() =>
             {
                 float level = 0; bool muted = false, read = false;
-                try { if (device[1] != null) { device[1].SetMuted(to); read = device[1].ReadNow(out level, out muted); } }
+                try { if (device[1] != null) { device[1].SetMuted(to); read = mine == gen && device[1].ReadNow(out level, out muted); } }
                 catch (Exception ex) { Log.Write("The microphone could not be muted: " + ex.GetType().Name); }
                 Back(mine, delegate
                 {
@@ -517,7 +596,15 @@ namespace BetterNotifications
         {
             if (system == null || !allowed && minutes != 0) return;
             failed.Remove("awake");
-            if (!Try(() => system.Awake(minutes != 0), false, "keep awake")) { Fail("awake"); Raise(); return; }
+            if (!Try(() => system.Awake(minutes != 0), false, "keep awake"))
+            {
+                Fail("awake");
+                // Still awake, and perhaps nobody looks: tried again until it is over
+                if (minutes == 0 && awake != 0 && !disposed) { ending = true; WaitAwake(StuckMs); }
+                Raise();
+                return;
+            }
+            ending = false;
             awake = minutes;
             awakeEnd = uptime() + TimeSpan.FromMinutes(Math.Max(0, minutes));
             Check();
@@ -531,10 +618,15 @@ namespace BetterNotifications
         {
             if (awakeTimer != null) awakeTimer.Dispose();
             awakeTimer = null;
-            if (awake <= 0) return;
-            var left = awakeEnd - uptime();
-            if (left <= TimeSpan.Zero) { SetAwake(0); return; }
-            awakeTimer = after((int)Math.Min(60000, Math.Ceiling(left.TotalMilliseconds)), delegate { awakeTimer = null; Check(); Raise(); });
+            if (awake == 0) return;
+            if (ending || awake > 0 && awakeEnd <= uptime()) { SetAwake(0); return; }
+            if (awake > 0) WaitAwake((int)Math.Min(60000, Math.Ceiling((awakeEnd - uptime()).TotalMilliseconds)));
+        }
+
+        void WaitAwake(int ms)
+        {
+            if (awakeTimer != null) awakeTimer.Dispose();
+            awakeTimer = after(ms, delegate { awakeTimer = null; Check(); Raise(); });
         }
 
         // ------------------------------------------------------------------ buttons and links

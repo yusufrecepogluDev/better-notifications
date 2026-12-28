@@ -35,7 +35,8 @@ namespace BetterNotifications
         readonly string[] said = new string[5];
         readonly TimeSpan[] changed = new TimeSpan[5];
         QuickAct? armed;
-        TimeSpan armedAt;
+        TimeSpan armedAt;               // the last click or press on the key that asks
+        bool counts;                    // the press now held came after a full pause
         int? dragged;                   // the slider that is held
         PanelLayout last;
 
@@ -62,7 +63,7 @@ namespace BetterNotifications
 
         public override void Closed()
         {
-            armed = null; dragged = null; shape = null; mouseOver = false; last = null;
+            armed = null; counts = false; dragged = null; shape = null; mouseOver = false; last = null;
             ForgetTimes();
             if (source != null) source.Close();
         }
@@ -84,7 +85,7 @@ namespace BetterNotifications
                 if (!IsOpen || source == null) return 0;
                 int ms = source.FailWait();
                 Action<TimeSpan> also = t => { int m = (int)Math.Ceiling(t.TotalMilliseconds); if (m > 0 && (ms == 0 || m < ms)) ms = m; };
-                if (armed != null) also(Settled(armedAt) ? armedAt + ArmedFor - Now : armedAt + SettleTime - Now);
+                if (armed != null) also(armedAt + ArmedFor - Now);
                 if (source.AwakeMinutes > 0) also(TimeSpan.FromSeconds(30));
                 return ms;
             }
@@ -240,11 +241,8 @@ namespace BetterNotifications
             for (int i = 3 - keys; i < 3; i++)
             {
                 var it = l.Add(PowerKey, i, (i - (3 - keys)) * (kw + Gap), y, kw, 44);
-                bool mine = armed == (QuickAct)((int)QuickAct.Sleep + i);
-                bool ready = mine && Settled(armedAt);
-                // a press made before it could count does not count at its release either
-                it.Tag = !mine ? 0 : ready ? 2 : 1;
-                it.Enabled = !mine || ready;
+                // Never disabled while it waits: an impatient click has to be seen, for it starts the wait again
+                it.Tag = armed == (QuickAct)((int)QuickAct.Sleep + i);
             }
             return y + 44;
         }
@@ -381,10 +379,21 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ input
 
+        /// <summary>The second click counts by when it was pressed, and only after a full pause without any.</summary>
+        public override void Press(Item it)
+        {
+            if (source == null) return;
+            bool again = it.Id == PowerKey && armed == (QuickAct)((int)QuickAct.Sleep + it.Index);
+            counts = again && Settled(armedAt) && Settled(moved);
+            if (again && !counts) armedAt = Now;
+        }
+
         public override void Click(Item it)
         {
             if (it == null || source == null) return;
             var was = armed;
+            bool sure = counts;
+            counts = false;
             if (it.Id != PowerKey) armed = null;
             if (!Settled(moved)) { OnChanged(); return; }       // what is there has only just come
             switch (it.Id)
@@ -410,8 +419,8 @@ namespace BetterNotifications
                     break;
                 case PowerKey:
                     var act = (QuickAct)((int)QuickAct.Sleep + it.Index);
-                    if (was != act || Now - armedAt >= ArmedFor) { armed = act; armedAt = Now; }
-                    else if (Settled(armedAt)) { armed = null; source.Run(act); }
+                    if (was == act && sure && Now - armedAt < ArmedFor) { armed = null; source.Run(act); }
+                    else { armed = act; armedAt = Now; }
                     break;
             }
             OnChanged();

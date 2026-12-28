@@ -24,10 +24,13 @@ namespace BetterNotifications
             return op.GetResults();
         }
 
-        static List<Radio> Of(RadioKind kind)
+        // Windows is only asked for the right when something is to be changed: looking needs none
+        readonly RadioRight right = new RadioRight(() => Wait(Radio.RequestAccessAsync()) == RadioAccessStatus.Allowed);
+
+        static List<Radio> Of(IEnumerable<Radio> all, RadioKind kind)
         {
             var list = new List<Radio>();
-            foreach (var r in Wait(Radio.GetRadiosAsync())) if (r.Kind == kind) list.Add(r);
+            foreach (var r in all) if (r.Kind == kind) list.Add(r);
             return list;
         }
 
@@ -45,32 +48,50 @@ namespace BetterNotifications
 
         public void Read(out RadioNow wifi, out RadioNow bluetooth)
         {
-            var w = Of(RadioKind.WiFi);
-            var b = Of(RadioKind.Bluetooth);
-            // Asked only where there is a radio; a desktop program gets no prompt, only the answer of the privacy settings
-            bool denied = false;
-            try { denied = w.Count + b.Count > 0 && Wait(Radio.RequestAccessAsync()) != RadioAccessStatus.Allowed; }
-            catch (Exception ex) { Log.Write("Radio access cannot be asked: " + ex.GetType().Name); }      // then a change tells
-            wifi = Now(w, denied); bluetooth = Now(b, denied);
+            var all = Wait(Radio.GetRadiosAsync());
+            wifi = Now(Of(all, RadioKind.WiFi), right.Refused);
+            bluetooth = Now(Of(all, RadioKind.Bluetooth), right.Refused);
         }
 
         public bool Set(bool wifi, bool on)
         {
-            if (Wait(Radio.RequestAccessAsync()) != RadioAccessStatus.Allowed) return false;
-            var list = Of(wifi ? RadioKind.WiFi : RadioKind.Bluetooth);
+            if (!right.Ask()) return false;
+            var list = Of(Wait(Radio.GetRadiosAsync()), wifi ? RadioKind.WiFi : RadioKind.Bluetooth);
             bool ok = list.Count > 0;
-            foreach (var r in list) ok &= Wait(r.SetStateAsync(on ? RadioState.On : RadioState.Off)) == RadioAccessStatus.Allowed;
+            foreach (var r in list)
+            {
+                var answer = Wait(r.SetStateAsync(on ? RadioState.On : RadioState.Off));
+                if (answer == RadioAccessStatus.DeniedByUser) right.TakenBack();
+                ok &= answer == RadioAccessStatus.Allowed;
+            }
             return ok;
         }
 
         public IDisposable Watch(Action changed)
         {
-            var list = new List<Radio>(Of(RadioKind.WiFi));
-            list.AddRange(Of(RadioKind.Bluetooth));
+            right.Opened();
+            var all = Wait(Radio.GetRadiosAsync());
+            var list = Of(all, RadioKind.WiFi);
+            list.AddRange(Of(all, RadioKind.Bluetooth));
             TypedEventHandler<Radio, object> heard = (r, o) => changed();
             foreach (var r in list) r.StateChanged += heard;
             return new Unwatch(() => { foreach (var r in list) r.StateChanged -= heard; });
         }
+    }
+
+    /// <summary>
+    /// The right to switch radios: asked for at the first change and then remembered. A desktop program gets no prompt, only
+    /// the answer of the privacy settings. A refusal is forgotten at the next opening, for the user may have been there since.
+    /// </summary>
+    sealed class RadioRight
+    {
+        readonly Func<bool> ask;
+        bool? answer;
+        public RadioRight(Func<bool> ask) { this.ask = ask; }
+        public bool Refused { get { return answer == false; } }
+        public bool Ask() { if (answer == null) answer = ask(); return answer.Value; }
+        public void TakenBack() { answer = false; }
+        public void Opened() { if (Refused) answer = null; }
     }
 
     sealed class Unwatch : IDisposable
@@ -120,35 +141,43 @@ namespace BetterNotifications
     /// <summary>Screens built into the computer, through WMI. A class of its own, so System.Management is only loaded when used.</summary>
     sealed class BuiltInScreens : IQuickScreens
     {
-        static List<KeyValuePair<string, int>> Find()
+        public ScreenNow[] Read()
         {
-            var list = new List<KeyValuePair<string, int>>();
-            using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
+            var list = new List<ScreenNow>();
+            using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT InstanceName, CurrentBrightness, Level, Levels FROM WmiMonitorBrightness WHERE Active=TRUE"))
                 try
                 {
                     using (var all = q.Get())
                         foreach (System.Management.ManagementObject o in all)
-                            using (o) list.Add(new KeyValuePair<string, int>(Convert.ToString(o["InstanceName"]), Convert.ToInt32(o["CurrentBrightness"])));
+                            using (o) list.Add(new ScreenNow { Id = Convert.ToString(o["InstanceName"]), Level = Convert.ToInt32(o["CurrentBrightness"]), Step = StepOf(o["Level"] as byte[], Convert.ToInt32(o["Levels"])) });
                 }
-                catch (System.Management.ManagementException) { }       // "not supported": no such screen
-            return list;
+                catch (System.Management.ManagementException ex) { if (ex.ErrorCode != System.Management.ManagementStatus.NotSupported) throw; }       // no such screen
+            return list.ToArray();
         }
 
-        public ScreenNow[] Read() { return Find().ConvertAll(p => new ScreenNow { Level = p.Value }).ToArray(); }
-
-        public bool Set(int index, int percent)
+        /// <summary>The widest gap between two levels the screen knows; the list may be longer than what is used of it.</summary>
+        internal static int StepOf(byte[] levels, int used)
         {
-            var found = Find();
-            if (index >= found.Count) return false;
+            if (levels == null) return 0;
+            var known = new List<byte>(levels);
+            if (used > 0 && used < known.Count) known.RemoveRange(used, known.Count - used);
+            known.Sort();
+            int step = 0;
+            for (int i = 1; i < known.Count; i++) step = Math.Max(step, known[i] - known[i - 1]);
+            return step;
+        }
+
+        public bool Set(string id, int percent)
+        {
             using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE"))
             using (var all = q.Get())
                 foreach (System.Management.ManagementObject o in all)
                     using (o)
-                        if (Convert.ToString(o["InstanceName"]) == found[index].Key) { o.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)percent }); return true; }
+                        if (Convert.ToString(o["InstanceName"]) == id) { o.InvokeMethod("WmiSetBrightness", new object[] { (uint)1, (byte)percent }); return true; }
             return false;
         }
 
-        public IDisposable Watch(Action<int> heard) { return StatusWatch.BrightnessEvents.Open(heard); }
+        public IDisposable Watch(Action<string, int> heard) { return StatusWatch.BrightnessEvents.Open(heard); }
     }
 
     /// <summary>Screens on a cable that answer DDC/CI, through dxva2. Each call may take long or fail.</summary>
@@ -161,35 +190,41 @@ namespace BetterNotifications
             [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string Description;
         }
 
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct MonitorInfo
+        {
+            public int Size, Left, Top, Right, Bottom, WorkLeft, WorkTop, WorkRight, WorkBottom, Flags;
+            [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
+        }
+
         delegate bool MonitorProc(IntPtr monitor, IntPtr dc, IntPtr rect, IntPtr data);
         [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonitorProc each, IntPtr data);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool GetMonitorInfo(IntPtr monitor, ref MonitorInfo info);
         [DllImport("dxva2.dll")] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr monitor, out uint count);
         [DllImport("dxva2.dll", CharSet = CharSet.Unicode)] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr monitor, uint count, [Out] Physical[] monitors);
         [DllImport("dxva2.dll")] static extern bool DestroyPhysicalMonitors(uint count, Physical[] monitors);
         [DllImport("dxva2.dll")] static extern bool GetMonitorBrightness(IntPtr monitor, out uint min, out uint now, out uint max);
         [DllImport("dxva2.dll")] static extern bool SetMonitorBrightness(IntPtr monitor, uint value);
 
-        /// <summary>Every screen that tells its brightness, in Windows' order. each returns false to stop.</summary>
-        static void ForEach(Func<int, IntPtr, uint, uint, uint, bool> each)
+        /// <summary>
+        /// Every screen on a cable, by Windows' name of its connection and its place there, not by its number among those that
+        /// answer: one that stays silent once would hand its number to the next. each returns false to stop.
+        /// </summary>
+        static void ForEach(Func<string, IntPtr, bool> each)
         {
             var monitors = new List<IntPtr>();
             MonitorProc add = (m, dc, r, d) => { monitors.Add(m); return true; };
             EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, add, IntPtr.Zero);
-            int index = 0;
             foreach (var m in monitors)
             {
+                var info = new MonitorInfo { Size = Marshal.SizeOf(typeof(MonitorInfo)) };
                 uint count;
-                if (!GetNumberOfPhysicalMonitorsFromHMONITOR(m, out count) || count == 0) continue;
+                if (!GetMonitorInfo(m, ref info) || !GetNumberOfPhysicalMonitorsFromHMONITOR(m, out count) || count == 0) continue;
                 var list = new Physical[count];
                 if (!GetPhysicalMonitorsFromHMONITOR(m, count, list)) continue;
                 try
                 {
-                    foreach (var p in list)
-                    {
-                        uint min, now, max;
-                        if (!GetMonitorBrightness(p.Handle, out min, out now, out max) || max <= min) continue;
-                        if (!each(index++, p.Handle, min, now, max)) return;
-                    }
+                    for (int i = 0; i < list.Length; i++) if (!each(info.Device + "|" + i + "|" + list[i].Description, list[i].Handle)) return;
                 }
                 finally { DestroyPhysicalMonitors(count, list); }
             }
@@ -198,23 +233,30 @@ namespace BetterNotifications
         public ScreenNow[] Read()
         {
             var found = new List<ScreenNow>();
-            ForEach((i, handle, min, now, max) => { found.Add(new ScreenNow { Level = (int)Math.Round((Math.Max(min, now) - min) * 100.0 / (max - min)) }); return true; });
+            ForEach((id, handle) =>
+            {
+                uint min, now, max;
+                if (GetMonitorBrightness(handle, out min, out now, out max) && max > min)
+                    found.Add(new ScreenNow { Id = id, Level = (int)Math.Round((Math.Max(min, now) - min) * 100.0 / (max - min)), Step = (int)Math.Ceiling(100.0 / (max - min)) });
+                return true;
+            });
             return found.ToArray();
         }
 
-        public bool Set(int index, int percent)
+        public bool Set(string id, int percent)
         {
             bool ok = false;
-            ForEach((i, handle, min, now, max) =>
+            ForEach((which, handle) =>
             {
-                if (i != index) return true;
-                ok = SetMonitorBrightness(handle, min + (uint)Math.Round((max - min) * percent / 100.0));
+                if (which != id) return true;
+                uint min, now, max;
+                ok = GetMonitorBrightness(handle, out min, out now, out max) && max > min && SetMonitorBrightness(handle, min + (uint)Math.Round((max - min) * percent / 100.0));
                 return false;
             });
             return ok;
         }
 
-        public IDisposable Watch(Action<int> heard) { return null; }       // DDC/CI has no events
+        public IDisposable Watch(Action<string, int> heard) { return null; }       // DDC/CI has no events
     }
 
     /// <summary>Lock, sleep, restart and the like. Nothing is forced: programs may object, as from the Start menu.</summary>
@@ -225,7 +267,7 @@ namespace BetterNotifications
         [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
         [DllImport("user32.dll")] static extern bool LockWorkStation();
         [DllImport("user32.dll", SetLastError = true)] static extern bool ExitWindowsEx(uint flags, uint reason);
-        [DllImport("powrprof.dll")] static extern bool GetPwrCapabilities(byte[] capabilities);
+        [DllImport("powrprof.dll")] [return: MarshalAs(UnmanagedType.U1)] static extern bool GetPwrCapabilities([Out] byte[] capabilities);
         [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
         [DllImport("advapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool LookupPrivilegeValue(string system, string name, out long luid);
         [StructLayout(LayoutKind.Sequential, Pack = 4)]
@@ -264,25 +306,28 @@ namespace BetterNotifications
                 case QuickAct.Lock: return LockWorkStation();
                 case QuickAct.Screenshot: return Open("ms-screenclip:");
                 case QuickAct.Tasks: return Open("taskmgr.exe");
-                case QuickAct.Sleep: return System.Windows.Forms.Application.SetSuspendState(System.Windows.Forms.PowerState.Suspend, false, false);
-                case QuickAct.Restart: return End(2);                 // EWX_REBOOT
-                case QuickAct.ShutDown: return End(1 | 8);            // EWX_SHUTDOWN | EWX_POWEROFF
+                case QuickAct.Sleep: return MayEnd() && System.Windows.Forms.Application.SetSuspendState(System.Windows.Forms.PowerState.Suspend, false, false);
+                case QuickAct.Restart: return MayEnd() && ExitWindowsEx(2, Planned);                 // EWX_REBOOT
+                case QuickAct.ShutDown: return MayEnd() && ExitWindowsEx(1 | 8, Planned);            // EWX_SHUTDOWN | EWX_POWEROFF
                 default: return false;
             }
         }
 
-        /// <summary>Every user may shut down their own computer, but the right has to be switched on first.</summary>
-        static bool End(uint flags)
+        const uint Planned = 0x80000000;       // SHTDN_REASON_FLAG_PLANNED
+
+        /// <summary>Every user may shut down their own computer or put it to sleep, but the right has to be switched on first.</summary>
+        static bool MayEnd()
         {
             IntPtr token;
             if (!OpenProcessToken(GetCurrentProcess(), 0x28, out token)) return false;
             try
             {
                 var p = new Privilege { Count = 1, Attributes = 2 };
-                if (!LookupPrivilegeValue(null, "SeShutdownPrivilege", out p.Luid) || !AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero)) return false;
+                // It also "succeeds" when the right is not there to be switched on; only the error code tells
+                return LookupPrivilegeValue(null, "SeShutdownPrivilege", out p.Luid) && AdjustTokenPrivileges(token, false, ref p, 0, IntPtr.Zero, IntPtr.Zero)
+                    && Marshal.GetLastWin32Error() == 0;
             }
             finally { CloseHandle(token); }
-            return ExitWindowsEx(flags, 0x80000000);       // planned
         }
 
         public bool Open(string uri)

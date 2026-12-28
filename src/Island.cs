@@ -1876,6 +1876,7 @@ namespace BetterNotifications
                 Draw();
                 return;
             }
+            if (it != null && it.Enabled && it.Kind == Kind.Panel && panel != null) Ask(panel, "Press", () => panel.Press(it));
             if (it != null && it.Enabled && (it.Kind == Kind.VolApp || it.Kind == Kind.VolPc || it.Kind == Kind.Seek) && !(it.Kind == Kind.VolApp && !appOk))
             {
                 dragging = it.Kind;

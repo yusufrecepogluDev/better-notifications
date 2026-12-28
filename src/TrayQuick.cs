@@ -1,4 +1,5 @@
 using System;
+using System.Windows.Forms;
 
 namespace BetterNotifications
 {
@@ -26,6 +27,17 @@ namespace BetterNotifications
             quickPause = new QuickPause(this);
             quick = QuickService.Current = new QuickService(OnUi, quickPause);
             ApplyQuick();
+        }
+
+        /// <summary>For the tray's menu, as the page may be closed for hours: what keeps the computer awake, and a click that ends it.</summary>
+        /// <returns>null while nothing does</returns>
+        internal static ToolStripMenuItem AwakeItem(QuickService quick, DateTime now)
+        {
+            if (quick == null) return null;
+            quick.Check();        // the computer may have slept past its end
+            if (quick.AwakeMinutes == 0) return null;
+            string text = quick.AwakeMinutes < 0 ? Lang.T("tray.awake") : Lang.T("tray.awake.until", (now + quick.AwakeLeft).ToShortTimeString());
+            return new ToolStripMenuItem(text, null, delegate { quick.StopAwake(); });
         }
 
         void ApplyQuick() { quick.Allow(Settings.Island != IslandMode.Off && Settings.PageOn(IslandPanels.Find("quick"))); }

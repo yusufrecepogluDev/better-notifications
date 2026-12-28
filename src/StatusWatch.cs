@@ -459,7 +459,7 @@ namespace BetterNotifications
         // Power and brightness as Windows tells them; tests tell their own
         internal Func<bool> Battery = HasBattery;
         internal Func<PowerNow> State = WindowsPower;
-        internal Func<Action<int>, IDisposable> OpenBrightness = heard => BrightnessEvents.Open(heard);      // in a lambda: WMI is loaded only when it runs
+        internal Func<Action<int>, IDisposable> OpenBrightness = heard => BrightnessEvents.Open((screen, level) => heard(level));      // in a lambda: WMI is loaded only when it runs
 
         /// <summary>Which sources are opened at all; may change while running.</summary>
         public void Want(bool output, bool microphone, bool power, bool light)
@@ -824,25 +824,27 @@ namespace BetterNotifications
         {
             System.Management.ManagementEventWatcher watcher;
 
+            /// <param name="heard">the screen's InstanceName and its level</param>
             /// <returns>null when this PC has no screen whose brightness Windows sets</returns>
-            public static IDisposable Open(Action<int> heard)
+            public static IDisposable Open(Action<string, int> heard)
             {
                 int now = -1;
-                using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
+                string screen = null;
+                using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
                     try
                     {
                         using (var all = q.Get())
-                            foreach (System.Management.ManagementObject o in all) using (o) now = Convert.ToInt32(o["CurrentBrightness"]);
+                            foreach (System.Management.ManagementObject o in all) using (o) { screen = Convert.ToString(o["InstanceName"]); now = Convert.ToInt32(o["CurrentBrightness"]); }
                     }
                     catch (System.Management.ManagementException) { }       // "not supported": no such screen
                 if (now < 0) return null;
                 var w = new System.Management.ManagementEventWatcher("root\\wmi", "SELECT * FROM WmiMonitorBrightnessEvent");
                 w.EventArrived += (s, e) =>
                 {
-                    try { heard(Convert.ToInt32(e.NewEvent["Brightness"])); } catch (Exception) { }
+                    try { heard(Convert.ToString(e.NewEvent["InstanceName"]), Convert.ToInt32(e.NewEvent["Brightness"])); } catch (Exception) { }
                 };
                 w.Start();
-                heard(now);
+                heard(screen, now);
                 return new BrightnessEvents { watcher = w };
             }
 
