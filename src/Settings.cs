@@ -80,6 +80,7 @@ namespace BetterNotifications
         public string DiscordId = "";          // the user's own Discord application; not a secret (the secret is in DiscordVault, never here)
         public bool Internet = true;           // off: nothing goes online, see Net
         public bool InternetDamaged = false;   // it is off because the file was damaged: said in the settings until the switch is touched
+        public UpdateMode Updates = UpdateMode.Tell;     // new versions of the app
         public string WeatherName = "", WeatherArea = "", WeatherLat = "", WeatherLon = "";      // the place of the weather page; never to the log
 
         /// <summary>null: none chosen.</summary>
@@ -347,6 +348,7 @@ namespace BetterNotifications
                 case "islandbattery": IslandBattery = Bool(v, IslandBattery); break;
                 case "islandbrightness": IslandBrightness = Bool(v, IslandBrightness); break;
                 case "internet": Internet = Bool(v, Internet); break;
+                case "updates": Updates = Enum_(v, Updates); break;
                 case "internetdamaged": InternetDamaged = Bool(v, InternetDamaged); break;
                 case "weatherplace": WeatherName = v; break;
                 case "weatherarea": WeatherArea = v; break;
@@ -422,6 +424,7 @@ namespace BetterNotifications
             sb.AppendLine("IslandBrightness=" + B(IslandBrightness));
             sb.AppendLine("DiscordId=" + DiscordId);
             sb.AppendLine("Internet=" + B(Internet));
+            sb.AppendLine("Updates=" + Updates);
             if (InternetDamaged) sb.AppendLine("InternetDamaged=1");
             if (Weather != null)
             {
@@ -562,6 +565,8 @@ namespace BetterNotifications
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "BetterNotifications";
 
+        internal static string RunCommand(string self) { return "\"" + UpdateFiles.RealExe(self) + "\""; }
+
         public static bool Autostart
         {
             get
@@ -575,7 +580,7 @@ namespace BetterNotifications
                 {
                     using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
                     {
-                        if (value) k.SetValue(RunName, "\"" + System.Windows.Forms.Application.ExecutablePath + "\"");
+                        if (value) k.SetValue(RunName, RunCommand(UpdateFiles.Self));
                         else k.DeleteValue(RunName, false);
                     }
                 }

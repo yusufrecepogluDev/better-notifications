@@ -586,12 +586,14 @@ namespace BetterNotifications
             return new ScreenApp { Id = id.Length > 0 ? id : Path.GetFileName(path).ToLowerInvariant() + "|" + name, Name = name, Path = path };
         }
 
+        static readonly string own = UpdateFiles.Self;
+
         /// <summary>The desktop, the taskbar, the Start menu, the lock screen and this app are nobody's screen time.</summary>
         internal static bool Aside(string path, string windowClass)
         {
             if (Array.IndexOf(Shell, windowClass) >= 0) return true;
             if (path.IndexOf("\\Windows\\SystemApps\\", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            return Path.GetFileName(path).Equals("LogonUI.exe", StringComparison.OrdinalIgnoreCase) || path.Equals(System.Windows.Forms.Application.ExecutablePath, StringComparison.OrdinalIgnoreCase);
+            return Path.GetFileName(path).Equals("LogonUI.exe", StringComparison.OrdinalIgnoreCase) || path.Equals(own, StringComparison.OrdinalIgnoreCase);
         }
 
         static readonly string[] Shell = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow", "NotifyIconOverflowWindow", "TopLevelWindowForOverflowXamlIsland", "ForegroundStaging", "MultitaskingViewFrame" };

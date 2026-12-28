@@ -23,6 +23,7 @@ namespace BetterNotifications
     {
         public int Status;
         public byte[] Body;
+        public string To;       // where a redirect points, which is never followed here
     }
 
     /// <summary>
@@ -150,7 +151,7 @@ namespace BetterNotifications
                 else if (r.Going != null && !r.Going()) throw new OperationCanceledException();
                 using (var rs = (HttpWebResponse)rq.GetResponse())
                 {
-                    var answer = new NetAnswer { Status = (int)rs.StatusCode };
+                    var answer = new NetAnswer { Status = (int)rs.StatusCode, To = rs.Headers["Location"] };
                     using (var s = rs.GetResponseStream()) answer.Body = ReadAll(s, r.MaxBytes);
                     return answer;
                 }

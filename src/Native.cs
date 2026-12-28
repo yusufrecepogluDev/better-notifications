@@ -200,6 +200,17 @@ namespace BetterNotifications
             return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
         }
 
+        [StructLayout(LayoutKind.Sequential)]
+        struct LASTINPUTINFO { public int Size; public int Time; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LASTINPUTINFO i);
+
+        /// <summary>How long nobody has touched the mouse or the keyboard.</summary>
+        public static TimeSpan IdleFor()
+        {
+            var i = new LASTINPUTINFO { Size = 8 };
+            return GetLastInputInfo(ref i) ? TimeSpan.FromMilliseconds(unchecked((uint)(Environment.TickCount - i.Time))) : TimeSpan.Zero;
+        }
+
         /// <summary>The screen for the card and the edge effect: the one with the window in use, or the main one.</summary>
         public static System.Drawing.Rectangle CardScreen(CardScreen choice, out float dpi)
         {

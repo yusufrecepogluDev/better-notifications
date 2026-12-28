@@ -32,6 +32,7 @@ namespace BetterNotifications
         public AlertLevel Alert = AlertLevel.Full;
         public bool Important;          // from someone on the list of important people
         public string Own, OwnAlone;    // a card of the app itself (a reminder): its second line, and the one when no name may be shown
+        public string Page;             // of such a card: the settings page a click opens
 
         /// <summary>The name shown to the user as the source: "WhatsApp", "youtube.com".</summary>
         public string Source
