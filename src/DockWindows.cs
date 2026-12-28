@@ -30,7 +30,7 @@ namespace BetterNotifications
                 if (!steady.TryGetValue(w.Path, out s))
                 {
                     if (steady.Count > 200) steady.Clear();
-                    steady[w.Path] = s = DockRules.Steady(w.Path, File.Exists);
+                    steady[w.Path] = s = DockRules.Steady(Long(w.Path), File.Exists);
                 }
                 w.Path = s;
             }
@@ -95,7 +95,8 @@ namespace BetterNotifications
 
         // For the tests, which start nothing
         internal Func<DockPin, int, DockInfo> Finder = Find;
-        internal Func<DockPin, DockStart> Runner = Run;
+        internal DockRunner Runner = Run;
+        internal delegate DockStart DockRunner(DockPin what, out DockProc proc);
 
         // ------------------------------------------------------------------ icon and name
 
@@ -163,14 +164,15 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ start
 
-        public void Start(DockPin what, Action<DockStart> done)
+        public void Start(DockPin what, Action<DockStart, DockProc> done)
         {
             Native.AllowSetForegroundWindow(-1);       // the click was ours, so we may pass the right on
             Now_(() =>
             {
                 var how = DockStart.Failed;
-                try { how = Runner(what); } catch (Exception ex) { Log.Write("Dock: an app could not be started: " + ex.GetType().Name); }
-                post(() => done(how));
+                DockProc proc = null;
+                try { how = Runner(what, out proc); } catch (Exception ex) { Log.Write("Dock: an app could not be started: " + ex.GetType().Name); }
+                post(() => done(how, proc));
             });
         }
 
@@ -188,20 +190,22 @@ namespace BetterNotifications
         }
 
         /// <summary>With the rights the user has: if we run as administrator, the desktop starts it, and it takes no arguments from us.</summary>
-        static DockStart Run(DockPin what)
+        static DockStart Run(DockPin what, out DockProc proc)
         {
+            proc = null;
+            DockProc other;       // Explorer or an updater, not the app
             string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
             bool installed = Installed(what) != null;
             if (installed || DockRules.ById(what.AppId, what.Path))
             {
                 if (!installed) return DockStart.Failed;       // asking for an app that Windows does not know would open a folder window instead
                 if (what.AppId.IndexOf('!') > 0) { Opener.StartApp(what.AppId, null); return DockStart.Done; }
-                return Did(Launch(explorer, "\"shell:AppsFolder\\" + what.AppId + "\"", ""));
+                return Did(Launch(explorer, "\"shell:AppsFolder\\" + what.AppId + "\"", "", out other));
             }
             string file = RealPath(what.Path), folder, program;
             if (!File.Exists(file)) return DockStart.Failed;
-            if (Elevated) return !Launch(explorer, "\"" + file + "\"", "") ? DockStart.Failed : what.Args.Length > 0 || what.Dir.Length > 0 ? DockStart.WithoutArgs : DockStart.Done;
-            return DockRules.SplitSteady(what.Path, out folder, out program) ? Did(Launch(folder + @"\Update.exe", "--processStart \"" + program + "\"", "")) : Did(Launch(file, what.Args, what.Dir));
+            if (Elevated) return !Launch(explorer, "\"" + file + "\"", "", out other) ? DockStart.Failed : what.Args.Length > 0 || what.Dir.Length > 0 ? DockStart.WithoutArgs : DockStart.Done;
+            return DockRules.SplitSteady(what.Path, out folder, out program) ? Did(Launch(folder + @"\Update.exe", "--processStart \"" + program + "\"", "", out other)) : Did(Launch(file, what.Args, what.Dir, out proc));
         }
 
         static DockStart Did(bool ok) { return ok ? DockStart.Done : DockStart.Failed; }
@@ -213,8 +217,49 @@ namespace BetterNotifications
             return dir.Length > 0 && Directory.Exists(dir) ? dir : Path.GetDirectoryName(file);
         }
 
-        static bool Launch(string file, string args, string start)
+        [StructLayout(LayoutKind.Sequential)] struct PROCESS_BASIC_INFORMATION { public IntPtr Exit, Peb, Affinity, Priority, Pid, Parent; }
+        [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int what, ref PROCESS_BASIC_INFORMATION info, int size, out int need);
+        [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int what, IntPtr info, int size, out int need);
+        [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+        [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr h, out int code);
+        [DllImport("kernel32.dll")] static extern bool GetProcessTimes(IntPtr h, out long start, out long end, out long kernel, out long user);
+
+        public DockProc Process(int pid)
         {
+            const uint AskLittle = 0x1000;
+            const int Running = 259;
+            IntPtr h = OpenProcess(AskLittle, false, pid);
+            if (h == IntPtr.Zero) return null;
+            int code;
+            try { return GetExitCodeProcess(h, out code) && code == Running ? About(h, pid) : null; }
+            finally { CloseHandle(h); }
+        }
+
+        static DockProc About(IntPtr h, int pid)
+        {
+            long start, end, kernel, user;
+            if (!GetProcessTimes(h, out start, out end, out kernel, out user)) return null;
+            var p = new DockProc { Pid = pid, Since = start };
+            int need;
+            var basic = new PROCESS_BASIC_INFORMATION();
+            if (NtQueryInformationProcess(h, 0, ref basic, Marshal.SizeOf(basic), out need) == 0) p.Parent = (int)(long)basic.Parent;
+            const int CommandLine = 60;       // a UNICODE_STRING and its text behind it
+            NtQueryInformationProcess(h, CommandLine, IntPtr.Zero, 0, out need);
+            if (need <= 0 || need > 1 << 17) return p;
+            IntPtr at = Marshal.AllocHGlobal(need);
+            try
+            {
+                if (NtQueryInformationProcess(h, CommandLine, at, need, out need) == 0)
+                    p.Args = DockRules.ArgsOf(Marshal.PtrToStringUni(Marshal.ReadIntPtr(at, IntPtr.Size), (ushort)Marshal.ReadInt16(at) / 2));
+            }
+            finally { Marshal.FreeHGlobal(at); }
+            return p;
+        }
+
+        /// <param name="proc">what was started, null if Windows does not say</param>
+        internal static bool Launch(string file, string args, string start, out DockProc proc)
+        {
+            proc = null;
             // We run below normal, see Program.GameFirst. A program started the easy way would inherit that, a game too.
             const uint Normal = 0x20;
             const int NeedsElevation = 740;
@@ -224,12 +269,14 @@ namespace BetterNotifications
             PROCESS_INFORMATION pi;
             if (CreateProcess(file, new StringBuilder("\"" + file + "\"" + (args.Length > 0 ? " " + args : "")), IntPtr.Zero, IntPtr.Zero, false, Normal, IntPtr.Zero, dir, ref si, out pi))
             {
+                proc = About(pi.Process, pi.Pid);       // before the handle goes: until then the number is its own
                 CloseHandle(pi.Thread); CloseHandle(pi.Process);
                 return true;
             }
             int error = Marshal.GetLastWin32Error();
             if (error != NeedsElevation) { Log.Write("Dock: an app could not be started: " + error); return false; }
-            using (Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true, WorkingDirectory = dir })) { }      // Windows asks the user first
+            using (var p = System.Diagnostics.Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true, WorkingDirectory = dir }))      // Windows asks the user first
+                try { if (p != null) proc = About(p.Handle, p.Id); } catch (Exception) { }       // it runs, only its windows are not known as the pin's
             return true;
         }
 
@@ -285,7 +332,7 @@ namespace BetterNotifications
                 string target = Taken(item.GetString(ref key, out text), text);
                 key = new PropertyKey { Format = new Guid("436F2667-14E2-4FEB-B30A-146C53B5B674"), Id = 100 };
                 string args = Taken(item.GetString(ref key, out text), text);
-                return DockRules.FromTarget(target, args, id, name, File.Exists) ?? new DockPin { AppId = id, Name = name };
+                return DockRules.FromTarget(Long(target), args, id, name, File.Exists) ?? new DockPin { AppId = id, Name = name };
             }
             finally { if (o != null) Marshal.ReleaseComObject(o); Marshal.FreeCoTaskMem(list); }
         }
@@ -302,11 +349,22 @@ namespace BetterNotifications
             });
         }
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetLongPathName(string path, StringBuilder to, int size);
+
+        /// <summary>Without the short names of old (RUNNER~1), or one program would be two.</summary>
+        internal static string Long(string path)
+        {
+            if ((path ?? "").IndexOf('~') < 0) return path;
+            var to = new StringBuilder(1024);
+            int n = GetLongPathName(path, to, to.Capacity);
+            return n > 0 && n < to.Capacity ? to.ToString() : path;
+        }
+
         /// <summary>What is pinned is what the shortcut leads to, so the shortcut itself may go.</summary>
         internal static DockPin ReadOne(string file)
         {
             if (!DockRules.CanPin(file) || !File.Exists(file)) return null;
-            if (!file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return DockRules.FromTarget(file, "", "", Title(file), File.Exists);
+            if (!file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return DockRules.FromTarget(Long(file), "", "", Title(file), File.Exists);
             object o = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
             try
             {
@@ -317,7 +375,7 @@ namespace BetterNotifications
                 link.GetArguments(args, args.Capacity);
                 link.GetWorkingDirectory(dir, dir.Capacity);
                 string name = Path.GetFileNameWithoutExtension(file);
-                return DockRules.FromTarget(path.ToString(), args.ToString(), WindowList.AppIdIn(o), name, File.Exists, dir.ToString()) ?? (path.Length == 0 ? FromApps(link, name) : null);
+                return DockRules.FromTarget(Long(path.ToString()), args.ToString(), WindowList.AppIdIn(o), name, File.Exists, Long(dir.ToString())) ?? (path.Length == 0 ? FromApps(link, name) : null);
             }
             finally { Marshal.ReleaseComObject(o); }
         }

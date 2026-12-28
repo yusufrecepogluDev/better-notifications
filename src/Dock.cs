@@ -17,7 +17,9 @@ namespace BetterNotifications
         public string Dir = "";
 
         public string Key { get { return DockRules.Key(AppId, Path); } }
-        public bool Same(DockPin o) { return o != null && Key == o.Key && Args == o.Args; }
+        public bool Same(DockPin o) { return o != null && Id == o.Id; }
+        /// <summary>Two pins of one program with different arguments, or started in different folders, are two icons.</summary>
+        public string Id { get { return Key + "\n" + Args + (Dir.Length > 0 ? "\n" + Dir.ToLowerInvariant() : ""); } }
 
         /// <summary>One line of the settings file. A path cannot hold a "|", the other parts are freed of it.</summary>
         public string Line() { return Part(AppId) + "|" + Part(Path) + "|" + Part(Args) + "|" + Part(Name) + (Dir.Length > 0 ? "|" + Part(Dir) : ""); }
@@ -41,11 +43,12 @@ namespace BetterNotifications
         public DockPin Pin;                 // null: it only runs
         public string Key = "", AppId = "", Path = "";
         public readonly List<TopWindow> Windows = new List<TopWindow>();
+        /// <summary>Some of them are the pin's only by the look of it: the program ran before we could know who started it.</summary>
+        public bool Guess;
 
         /// <summary>What to start, or to pin.</summary>
         public DockPin Target { get { return Pin ?? new DockPin { AppId = AppId, Path = Path }; } }
-        /// <summary>Two pins of one program with different arguments are two icons.</summary>
-        public string Id { get { return Key + "\n" + (Pin == null ? "" : Pin.Args); } }
+        public string Id { get { return Pin == null ? Key + "\n" : Pin.Id; } }
     }
 
     /// <summary>What is known about an app after a look at the disk.</summary>
@@ -96,7 +99,8 @@ namespace BetterNotifications
         }
 
         /// <summary>Pins in the user's order, then what else runs in the order it came. "order" and "seen" are the memory for that, front to back order changes all the time.</summary>
-        public static List<DockApp> Build(IList<DockPin> pins, IList<TopWindow> windows, List<string> order, List<IntPtr> seen)
+        /// <param name="owner">the pin with arguments that a window belongs to, null for none</param>
+        public static List<DockApp> Build(IList<DockPin> pins, IList<TopWindow> windows, List<string> order, List<IntPtr> seen, Func<TopWindow, DockPin> owner = null)
         {
             var list = new List<DockApp>();
             var by = new Dictionary<string, DockApp>(StringComparer.Ordinal);
@@ -123,7 +127,9 @@ namespace BetterNotifications
                 string key = Key(w.AppId, w.Path);
                 if (key.Length == 0) continue;
                 DockApp a;
-                if ((w.AppId.Length == 0 || !ids.TryGetValue(w.AppId, out a)) && !by.TryGetValue(key, out a))
+                var mine = owner == null ? null : owner(w);
+                if (mine != null) a = list.Find(x => x.Pin == mine);
+                else if ((w.AppId.Length == 0 || !ids.TryGetValue(w.AppId, out a)) && !by.TryGetValue(key, out a))
                 {
                     by[key] = running[key] = a = new DockApp { Key = key, AppId = w.AppId, Path = w.Path };
                     if (!order.Contains(key)) order.Add(key);
@@ -142,6 +148,9 @@ namespace BetterNotifications
             bool along = taskbar.Width >= screen.Width / 2 && taskbar.Left < screen.Right && taskbar.Right > screen.Left;
             return along && taskbar.Top > screen.Top + screen.Height / 2 && taskbar.Top < floor - 4 && taskbar.Bottom >= screen.Bottom - 4 ? taskbar.Top : floor;
         }
+
+        /// <summary>A command line without the program in front.</summary>
+        public static string ArgsOf(string line) { return Regex.Replace(line ?? "", "^\\s*(?:\"[^\"]*\"|.*?\\.exe(?=\\s|$)|\\S+)", "", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Trim(); }
 
         /// <summary>Programs and shortcuts can be dropped on the dock, nothing else.</summary>
         public static bool CanPin(string file)
@@ -190,6 +199,15 @@ namespace BetterNotifications
 
     enum DockStart { Failed, Done, WithoutArgs }
 
+    /// <summary>A running process. Its number is used again after it, so the time it was started belongs to it.</summary>
+    sealed class DockProc
+    {
+        public int Pid, Parent;
+        public long Since;            // as Windows counts it, 100 ns
+        public string Args;           // null: not known
+        public bool Same(DockProc o) { return o != null && Pid == o.Pid && Since == o.Since; }
+    }
+
     /// <summary>What the dock needs of Windows. The tests have one of their own.</summary>
     interface IDockWorld
     {
@@ -199,7 +217,9 @@ namespace BetterNotifications
         void Minimize(IntPtr h);
         void Close(TopWindow w);
         /// <summary>Not on this thread; the answers come back on it.</summary>
-        void Start(DockPin what, Action<DockStart> done);
+        void Start(DockPin what, Action<DockStart, DockProc> done);
+        /// <summary>null if it is gone or may not be asked.</summary>
+        DockProc Process(int pid);
         /// <param name="px">size of the icon, 0: only whether the app is still there</param>
         void Look(DockPin what, int px, Action<DockInfo> done);
         /// <summary>One answer for each file, null for what cannot be pinned.</summary>
@@ -223,6 +243,8 @@ namespace BetterNotifications
         readonly Dictionary<string, DockInfo> infos = new Dictionary<string, DockInfo>(StringComparer.Ordinal);
         readonly HashSet<string> asked = new HashSet<string>(StringComparer.Ordinal);
         readonly Dictionary<string, long> starting = new Dictionary<string, long>(StringComparer.Ordinal);
+        readonly Dictionary<string, List<Run>> runs = new Dictionary<string, List<Run>>(StringComparer.Ordinal);
+        readonly HashSet<IntPtr> guessed = new HashSet<IntPtr>();
         readonly HashSet<string> launching = new HashSet<string>(StringComparer.Ordinal);
         string lastClick = "", shape = "";
         long lastAt = long.MinValue / 2, looked;
@@ -232,8 +254,8 @@ namespace BetterNotifications
         public List<DockApp> Apps { get; private set; }
         /// <summary>Icons, order or marks are others now.</summary>
         public event Action Changed;
-        /// <summary>Something the user has to know, the key of a text.</summary>
-        public event Action<string> Says;
+        /// <summary>Something the user has to know: the key of a text, and the icon it is about, or null.</summary>
+        public event Action<string, string> Says;
 
         public DockService(IDockWorld world, Action<List<DockPin>> save) { this.world = world; this.save = save; Apps = new List<DockApp>(); looked = world.Now; }
 
@@ -264,7 +286,10 @@ namespace BetterNotifications
         public void Refresh()
         {
             if (over) return;
-            Apps = DockRules.Build(pins, world.Windows(), order, seen);
+            guessed.Clear();
+            Apps = DockRules.Build(pins, world.Windows(), order, seen, OwnerOf);
+            foreach (var a in Apps) a.Guess = a.Windows.Exists(w => guessed.Contains(w.Handle));
+            Forget();
             var now = new System.Text.StringBuilder();
             foreach (var a in Apps)
             {
@@ -281,6 +306,66 @@ namespace BetterNotifications
         }
 
         void Tell() { if (Changed != null) Changed(); }
+
+        // ------------------------------------------------------------------ whose windows
+
+        /// <summary>A process that a pin with arguments has started, or one that took over from it.</summary>
+        sealed class Run { public DockProc Proc; public long At; public bool Shown; }
+        const int HandOverMs = 60000;
+
+        /// <summary>
+        /// A program that runs may be anything, so a pin with arguments gets the windows of what it has started. What ran before us, or
+        /// was started elsewhere, is taken for it if its arguments are the same, or not known, and no other pin could be meant.
+        /// </summary>
+        DockPin OwnerOf(TopWindow w)
+        {
+            DockPin only = null;
+            int all = 0;
+            bool plain = false;
+            string key = DockRules.Key(w.AppId, w.Path);
+            foreach (var p in pins)
+            {
+                if (p.Key != key) continue;
+                all++;
+                if (p.Args.Length == 0) plain = true; else only = p;
+            }
+            if (only == null) return null;
+            var proc = world.Process(w.Pid);
+            foreach (var p in pins)
+            {
+                List<Run> mine;
+                if (proc == null || p.Key != key || !Fits(p, w) || !runs.TryGetValue(p.Id, out mine)) continue;
+                foreach (var r in mine)
+                {
+                    if (r.Proc.Same(proc)) { r.Shown = true; return p; }
+                    // The number of one that has ended may be another's by now, so a child counts only soon after
+                    long after = proc.Since - r.Proc.Since;
+                    if (proc.Parent != r.Proc.Pid || after < 0 || after > HandOverMs * 10000L) continue;
+                    mine.Add(new Run { Proc = proc, At = world.Now, Shown = true });
+                    return p;
+                }
+            }
+            if (all > 1 || plain || !Fits(only, w) || proc != null && proc.Args != null && proc.Args != only.Args) return null;
+            guessed.Add(w.Handle);
+            return only;
+        }
+
+        static bool Fits(DockPin p, TopWindow w) { return p.AppId.Length == 0 || w.AppId.Length == 0 || p.AppId.Equals(w.AppId, StringComparison.OrdinalIgnoreCase); }
+
+        bool Alive(Run r) { return r.Proc.Same(world.Process(r.Proc.Pid)); }
+
+        void Forget()
+        {
+            foreach (var id in new List<string>(runs.Keys))
+            {
+                if (!pins.Exists(p => p.Id == id)) { runs.Remove(id); continue; }
+                runs[id].RemoveAll(r => world.Now - r.At > HandOverMs && !Alive(r));
+                if (runs[id].Count == 0) runs.Remove(id);
+            }
+        }
+
+        /// <summary>It was started and still runs, but has not had a window. One that had, and has none now, hides: starting it again brings it back.</summary>
+        bool Coming(DockApp a) { List<Run> mine; return runs.TryGetValue(a.Id, out mine) && mine.Exists(r => !r.Shown && Alive(r)); }
 
         // ------------------------------------------------------------------ icons and names
 
@@ -372,7 +457,7 @@ namespace BetterNotifications
         public DockAct Click(DockApp a)
         {
             if (Again("l" + a.Id)) return DockAct.Nothing;
-            if (a.Windows.Count == 0) return Start(a);
+            if (a.Windows.Count == 0) return Coming(a) ? DockAct.Nothing : Start(a);       // the menu starts it all the same
             if (a.Windows.Count > 1) return DockAct.Choose;
             var w = a.Windows[0];
             if (world.Front == w.Handle) world.Minimize(w.Handle); else world.Raise(w.Handle);
@@ -388,12 +473,21 @@ namespace BetterNotifications
             string id = a.Id;
             starting[id] = world.Now + StartingMs;       // it may take a while until its window is there
             launching.Add(id);                           // and longer until Windows has started it, from a drive that does not answer
-            world.Start(a.Target, how =>
+            world.Start(a.Target, (how, proc) =>
             {
                 if (over) return;
                 launching.Remove(id);
-                if (how == DockStart.WithoutArgs && Says != null) Says("dock.noargs");
-                if (how != DockStart.Failed) { if (starting.ContainsKey(id)) starting[id] = world.Now + StartingMs; return; }
+                if (how == DockStart.WithoutArgs && Says != null) Says("dock.noargs", id);
+                if (how != DockStart.Failed)
+                {
+                    if (starting.ContainsKey(id)) starting[id] = world.Now + StartingMs;
+                    if (proc == null || !pins.Exists(p => p.Id == id && p.Args.Length > 0)) return;
+                    List<Run> mine;
+                    if (!runs.TryGetValue(id, out mine)) runs[id] = mine = new List<Run>();
+                    mine.Add(new Run { Proc = proc, At = world.Now });
+                    Refresh();       // its window may have been faster
+                    return;
+                }
                 starting.Remove(id);
                 foreach (var x in Apps) if (x.Id == id && x.Pin != null) LookAgain(x);
             });
@@ -433,7 +527,7 @@ namespace BetterNotifications
             Saved();
         }
 
-        public void Drop(string[] files, int at) { world.Read(files, found => { if (!over && !Add(found, at) && Says != null) Says("dock.cannot"); }); }
+        public void Drop(string[] files, int at) { world.Read(files, found => { if (!over && !Add(found, at) && Says != null) Says("dock.cannot", null); }); }
 
         /// <returns>false if something could not be pinned</returns>
         bool Add(List<DockPin> more, int at)

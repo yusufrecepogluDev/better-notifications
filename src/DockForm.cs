@@ -279,6 +279,8 @@ namespace BetterNotifications
         readonly Func<bool> game;
         readonly Func<Point> mouse;
         internal Func<bool> Pressed = () => Native.MouseDown;
+        internal Func<long> Clock = Recent.Ticks;
+        internal bool Wanted { get { return wanted; } }
 
         DockMode mode;
         int size;
@@ -288,6 +290,7 @@ namespace BetterNotifications
         Surface pic;
         bool wanted, inFront, inside, stale = true, dropping, left;       // left: it went while the mouse may still be at the edge
         int press;
+        string saidOn;       // the icon that the message is about
         float now, from;                                  // how much of it is out, 0 to 1
         long slideStart, restStart, quiet;
         int hot = -1;
@@ -309,8 +312,8 @@ namespace BetterNotifications
             apps.Changed += OnApps;
             apps.Says += Say;
             away.Tick += delegate { if (!StripAt().Contains(this.mouse())) Arm(); };
-            said.Tick += delegate { said.Stop(); label.Off(); };
-            strip.Touched += delegate { restStart = Recent.Ticks(); rest.Start(); };
+            said.Tick += delegate { said.Stop(); if (Up && hot >= 0 && !menu.Up && !dragging && !slide.Enabled) Name_(); else label.Off(); };
+            strip.Touched += delegate { restStart = Clock(); rest.Start(); };
             menu.MouseHere += delegate { leave.Stop(); };
             menu.MouseGone += Leaving;
             slide.Tick += delegate { Step(); };
@@ -404,7 +407,7 @@ namespace BetterNotifications
             if (!inFront && where(watch.Taskbar).Floor != place.Floor)       // a taskbar that hides itself slides
             {
                 place = where(watch.Taskbar);
-                if (Up) { label.Off(); menu.Off(); Show_(); } else Arm();
+                if (Up) { Hush(); menu.Off(); Show_(); } else Arm();
             }
             apps.Refresh();
         }
@@ -446,8 +449,8 @@ namespace BetterNotifications
         {
             if (!strip.Zone.Contains(mouse()) || inFront) { rest.Stop(); Arm(); return; }
             // A click at the edge, or a window or scroll bar dragged there, is no wish for the dock
-            if (Pressed() && !strip.Dragged) { restStart = Recent.Ticks(); return; }
-            if (Recent.Ticks() - restStart < RestMs) return;
+            if (Pressed() && !strip.Dragged) { restStart = Clock(); return; }
+            if (Clock() - restStart < RestMs) return;
             rest.Stop();
             Come();
         }
@@ -463,12 +466,12 @@ namespace BetterNotifications
             if (mode == DockMode.Auto) { leave.Stop(); leave.Start(); }       // in case the mouse never gets onto it
         }
 
-        void Go() { wanted = false; left = true; menu.Off(); label.Off(); SetHot(-1); Slide(); }
+        void Go() { wanted = false; left = true; menu.Off(); Hush(); SetHot(-1); Slide(); }
 
         void Slide()
         {
             from = now;
-            slideStart = Recent.Ticks();
+            slideStart = Clock();
             quiet = slideStart + SlideMs + SettleMs / 2;
             if (!IslandMotion.Wanted) { now = wanted ? 1 : 0; Landed(); return; }
             slide.Start();
@@ -477,12 +480,12 @@ namespace BetterNotifications
 
         void Step()
         {
-            float t = Math.Min(1, (Recent.Ticks() - slideStart) / (float)SlideMs);
+            float t = Math.Min(1, (Clock() - slideStart) / (float)SlideMs);
             now = from + ((wanted ? 1 : 0) - from) * IslandMotion.Ease(t);
             if (t >= 1) { slide.Stop(); Landed(); } else if (Seen > 0) Show_();
         }
 
-        void Landed() { if (wanted) { Show_(); if (hot >= 0 && !menu.Up && !dragging) Name_(); } else { Hide_(); Arm(); } }
+        void Landed() { if (wanted) { Show_(); if (hot >= 0 && !menu.Up && !dragging && !said.Enabled) Name_(); } else { Hide_(); Arm(); } }
 
         void Hide_()
         {
@@ -537,9 +540,10 @@ namespace BetterNotifications
             stale = true;
             if (moved)
             {
-                quiet = Math.Max(quiet, Recent.Ticks() + SettleMs);      // a click that was meant for what was there before
+                quiet = Math.Max(quiet, Clock() + SettleMs);      // a click that was meant for what was there before
                 down = null;
-                label.Off(); hot = -1;
+                if (!said.Enabled) label.Off();
+                hot = -1;
                 if (inside && Up) SetHot(layout.At(PointToDock(mouse())));
             }
             apps.IconSize(l.Icon);
@@ -567,8 +571,9 @@ namespace BetterNotifications
         {
             if (n == hot) return;
             hot = n;
-            if (n >= 0) said.Stop();
-            if (n < 0 || menu.Up || dragging) { if (!said.Enabled) label.Off(); }
+            if (n >= 0 && shown[n].Id != saidOn) said.Stop();
+            if (said.Enabled) { }       // still to be read
+            else if (n < 0 || menu.Up || dragging) label.Off();
             else if (!slide.Enabled) Name_();
             Again();
         }
@@ -581,16 +586,19 @@ namespace BetterNotifications
             label.Say(apps.NameOf(a) + (apps.Gone(a) ? " \u00B7 " + Lang.T("dock.gone") : ""), bar.X + c.X + c.Width / 2, bar.Y - IslandLayout.S(6, place.K), place);
         }
 
-        /// <summary>A line above the dock, for a few seconds or until the mouse is on an icon.</summary>
-        void Say(string key)
+        /// <summary>A line above the dock, for a few seconds or until the mouse is on another icon.</summary>
+        void Say(string key, string about)
         {
             if (inFront) return;
             menu.Off();
-            hot = -1;
+            int n = layout.At(PointToDock(mouse()));
+            saidOn = about ?? (n >= 0 ? shown[n].Id : null);
             label.Say(Lang.T(key), (place.Left + place.Right) / 2, place.Floor - layout.Size.Height - IslandLayout.S(6, place.K), place);
             said.Stop(); said.Start();
             Again();
         }
+
+        void Hush() { said.Stop(); label.Off(); }
 
         // ------------------------------------------------------------------ mouse
 
@@ -601,7 +609,7 @@ namespace BetterNotifications
             leave.Stop();
             if (!wanted && !inFront) { wanted = true; Slide(); }       // back on it while it slides away
             if (down != null && downWith == MouseButtons.Left && (keys & 1) == 0) { if (dragging) EndDrag(false); down = null; }       // let go where we did not hear of it
-            if (down != null && downWith == MouseButtons.Left && down.Pin != null && !dragging && Math.Abs(e.X - downAt.X) > IslandLayout.S(6, place.K)) { dragging = true; menu.Off(); label.Off(); }
+            if (down != null && downWith == MouseButtons.Left && down.Pin != null && !dragging && Math.Abs(e.X - downAt.X) > IslandLayout.S(6, place.K)) { dragging = true; menu.Off(); Hush(); }
             if (dragging) { dragX = e.X; Order(); Again(); return; }
             SetHot(layout.At(e.Location));
         }
@@ -617,7 +625,7 @@ namespace BetterNotifications
         protected override void OnMouseDown(MouseEventArgs e)
         {
             int n = layout.At(e.Location);
-            down = !Up || n < 0 || Recent.Ticks() < quiet ? null : shown[n];
+            down = !Up || n < 0 || Clock() < quiet ? null : shown[n];
             downAt = e.Location; downWith = e.Button; press++;
         }
 
@@ -675,7 +683,7 @@ namespace BetterNotifications
             if (keep && a != null) apps.Move(a.Pin, to);
             apps.Refresh();       // what came meanwhile
             Lay(); Again();
-            quiet = Recent.Ticks() + SettleMs;
+            quiet = Clock() + SettleMs;
             Leaving();
         }
 
@@ -683,16 +691,17 @@ namespace BetterNotifications
         {
             var c = layout.Cells[n];
             var bar = Area;
-            label.Off();
+            Hush();
             menu.Off();
             menu.Open(shown[n].Id, rows, bar.X + c.X + c.Width / 2, bar.Y - IslandLayout.S(6, place.K), place);
             Leaving();
         }
 
-        List<DockRow> WindowRows(DockApp a)
+        /// <param name="others">rows that the menu has besides</param>
+        List<DockRow> WindowRows(DockApp a, int others = 0)
         {
             var rows = new List<DockRow>();
-            int fit = DockMenu.Fit(place, Area.Y);
+            int fit = Math.Max(2, DockMenu.Fit(place, Area.Y) - others);
             foreach (var x in a.Windows)
             {
                 if (rows.Count == fit - 1 && a.Windows.Count > fit) { rows.Add(new DockRow { Text = Lang.T("dock.more", a.Windows.Count - rows.Count) }); break; }
@@ -713,6 +722,7 @@ namespace BetterNotifications
             if (a.Windows.Count > 0)
             {
                 rows.Add(new DockRow { Line = true });
+                if (a.Guess) rows.AddRange(WindowRows(a, rows.Count + 1));       // they may not be the pin's, so it is said which would be closed
                 rows.Add(new DockRow { Text = a.Windows.Count == 1 ? Lang.T("dock.close") : Lang.T("dock.closeall", a.Windows.Count), Do = () => with(apps.Close) });
             }
             return rows;
@@ -834,7 +844,10 @@ namespace BetterNotifications
         public void Raise(IntPtr h) { Did.Add("raise " + h); Front = h; }
         public void Minimize(IntPtr h) { Did.Add("minimize " + h); Front = IntPtr.Zero; }
         public void Close(TopWindow w) { Did.Add("close " + w.Handle); }
-        public void Start(DockPin what, Action<DockStart> done) { Did.Add("start " + (what.AppId.Length > 0 ? what.AppId : what.Path)); Post(() => done(!Starts ? DockStart.Failed : Plain ? DockStart.WithoutArgs : DockStart.Done)); }
+        public Func<DockPin, DockProc> Runs = p => null;
+        public readonly Dictionary<int, DockProc> Procs = new Dictionary<int, DockProc>();
+        public DockProc Process(int pid) { DockProc p; return Procs.TryGetValue(pid, out p) ? p : Open.Exists(w => w.Pid == pid) ? new DockProc { Pid = pid, Since = 1, Args = "" } : null; }
+        public void Start(DockPin what, Action<DockStart, DockProc> done) { Did.Add("start " + (what.AppId.Length > 0 ? what.AppId : what.Path)); var run = Runs(what); Post(() => done(!Starts ? DockStart.Failed : Plain ? DockStart.WithoutArgs : DockStart.Done, run)); }
         public void Look(DockPin what, int px, Action<DockInfo> done) { Post(() => done(new DockInfo { Gone = Missing.Contains(what.Path), Name = what.Name, Icon = px > 0 ? Icon(what, px) : null })); }
         public void Read(string[] files, Action<List<DockPin>> done) { Post(() => done(Shortcuts(files))); }
         public long Now { get { return Time; } }

@@ -4,6 +4,7 @@ using System.Drawing;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace BetterNotifications
@@ -17,7 +18,7 @@ namespace BetterNotifications
             try
             {
                 Lang.Use("en");
-                DockKeys(); DockCounting(); DockOrder(); DockPlaces(); DockCovered(); DockStartsAlone(); DockFolders(); DockSettingsKept(); DockClicks(); DockPinning(); DockIcons(); DockEdges(); DockShortcuts(); DockStoreShortcut(); DockTexts(); DockPage();
+                DockKeys(); DockCounting(); DockOrder(); DockPlaces(); DockCovered(); DockStartsAlone(); DockFolders(); DockSettingsKept(); DockClicks(); DockRuns(); DockProcesses(); DockLongNames(); DockPinning(); DockIcons(); DockEdges(); DockShortcuts(); DockStoreShortcut(); DockTexts(); DockPage();
                 Unseen(DockWindowSteps);
                 Unseen(DockWindowMore);
                 Eq(0, DockWatch.Hooks, "no hook is left");
@@ -154,10 +155,10 @@ namespace BetterNotifications
             using (var slow = new System.Threading.ManualResetEvent(false))
             {
                 int ran = 0;
-                var w = new DockWorld(posted.Add) { Finder = (p, px) => { stuck.WaitOne(8000); return new DockInfo(); }, Runner = p => { System.Threading.Interlocked.Increment(ref ran); return DockStart.Done; } };
+                var w = new DockWorld(posted.Add) { Finder = (p, px) => { stuck.WaitOne(8000); return new DockInfo(); }, Runner = (DockPin p, out DockProc proc) => { proc = null; System.Threading.Interlocked.Increment(ref ran); return DockStart.Done; } };
                 w.Look(PinOf(@"C:\a.exe"), 32, i => { });
                 bool done = false;
-                w.Start(PinOf(@"C:\b.exe"), how => done = how == DockStart.Done);
+                w.Start(PinOf(@"C:\b.exe"), (how, proc) => done = how == DockStart.Done);
                 Action a;
                 if (posted.TryTake(out a, 3000)) a();
                 Eq("True 1", done + " " + ran, "started while the lookup hangs");
@@ -190,7 +191,7 @@ namespace BetterNotifications
             Eq(p2.Dir + "|x|B", DockPin.Parse(p2.Line()).Dir + "|" + DockPin.Parse(p2.Line()).Args + "|" + DockPin.Parse(p2.Line()).Name, "through the settings");
             Eq(@"C:\B\b.exe|x|", Show(DockPin.Parse(@"|C:\B\b.exe|x|B")), "lines from before still count");
             string temp = Path.GetTempPath().TrimEnd('\\');
-            Eq(temp, DockWorld.Folder(@"C:\B\b.exe", "%TEMP%").TrimEnd('\\'), "with the names Windows has for folders");
+            Eq(temp, Path.GetFullPath(DockWorld.Folder(@"C:\B\b.exe", "%TEMP%")).TrimEnd('\\'), "with the names Windows has for folders");
             Eq(@"C:\B", DockWorld.Folder(@"C:\B\b.exe", @"C:\none " + Guid.NewGuid()), "a folder that is gone: the program's own");
         }
 
@@ -247,6 +248,115 @@ namespace BetterNotifications
                 w.Starts = false; w.Time += 600; s.Click(s.Apps[0]);
                 Eq(false, s.Starting(s.Apps[0]), "a start that failed can be tried again");
             }
+        }
+
+        /// <summary>What a pin with arguments has started is its own, whatever else of the program runs.</summary>
+        static void DockRuns()
+        {
+            Func<string, string, DockPin> pin = (args, dir) => new DockPin { Path = @"C:\g.exe", Args = args, Dir = dir, Name = "g" };
+            var w = new DockFake();
+            var game = new DockProc { Pid = 7, Since = 5000 };
+            w.Runs = p => w.Procs[game.Pid] = game;
+            Func<int, string, TopWindow> open = (pid, title) => { var x = w.Add(@"C:\g.exe", title); x.Pid = pid; return x; };
+            Func<DockPin[], DockService> use = pins => { var x = new DockService(w, p => { }); x.Use(pins); return x; };
+            using (var s = use(new[] { pin("-windowed", ""), PinOf(@"C:\g.exe") }))
+            {
+                s.Click(s.Apps[0]); w.Time += 60000; s.Click(s.Apps[0]);
+                Eq(1, w.Did.Count, "it runs but has no window yet: a click does not start another");
+                var runs = w.Runs; w.Runs = p => null;
+                s.New(s.Apps[0]);
+                Eq(2, w.Did.Count, "the menu does");
+                w.Runs = runs;
+                w.Did.Clear();
+                var mine = open(7, "game"); s.Refresh();
+                Eq("*g1 *g0", Ids(s), "its window is the pin's, not the plain one's");
+                w.Time += 9000; s.Click(s.Apps[0]);
+                Eq("raise " + mine.Handle, string.Join(",", w.Did), "and a click raises it");
+                w.Did.Clear();
+                open(8, "another"); s.Refresh();
+                Eq("*g1 *g1", Ids(s), "one started elsewhere is not");
+                w.Open.Clear(); s.Refresh(); w.Time += 9000; s.Click(s.Apps[0]);
+                Eq(1, w.Did.Count, "it had a window and went to the tray: a click starts, that brings it back");
+            }
+            w.Open.Clear(); w.Procs.Clear(); w.Did.Clear();
+            using (var s = use(new[] { pin("-a", ""), pin("-b", "") }))
+            {
+                s.Click(s.Apps[0]); w.Procs.Clear();
+                open(9, "child"); w.Procs[9] = new DockProc { Pid = 9, Parent = 7, Since = 5000 + 10000000, Args = "" }; s.Refresh();
+                Eq("*g1 *g0", Ids(s), "it handed over to a second process of the same program and left");
+                w.Procs[10] = new DockProc { Pid = 10, Parent = 9, Since = 5000 + 20000000, Args = "" }; open(10, "grandchild"); s.Refresh();
+                Eq("*g2 *g0", Ids(s), "and that to a third");
+                w.Open.Clear(); s.Refresh();
+                open(7, "reused"); w.Procs[7] = new DockProc { Pid = 7, Since = 9000, Args = "" }; s.Refresh();
+                Eq("*g0 *g0 g1", Ids(s), "the same number, but another process");
+                w.Open.Clear(); open(11, "late"); w.Procs[11] = new DockProc { Pid = 11, Parent = 7, Since = 5000 + 9000000000, Args = "" }; s.Refresh();
+                Eq("*g0 *g0 g1", Ids(s), "a child much later: of another process with that number");
+            }
+            w.Open.Clear(); w.Procs.Clear();
+            var late = new List<Action>(); w.Post = late.Add;
+            using (var s = use(new[] { pin("-a", ""), pin("-b", "") }))
+            {
+                s.Click(s.Apps[1]); open(7, "quick"); s.Refresh();
+                Eq("*g0 *g0 g1", Ids(s), "its window was faster than the word from Windows");
+                foreach (var a in late.ToArray()) a();
+                Eq("*g0 *g1", Ids(s), "then it is the pin's");
+            }
+            w.Post = a => a();
+
+            // After a restart of ours nobody knows who started it
+            w.Open.Clear(); w.Procs.Clear();
+            open(20, "One"); open(20, "Two"); w.Procs[20] = new DockProc { Pid = 20, Since = 5, Args = "-windowed" };
+            using (var s = use(new[] { pin("-windowed", "") }))
+            {
+                Eq("*g2 True", Ids(s) + " " + s.Apps[0].Guess, "running with just these arguments: the pin's");
+                w.Procs[20].Args = "-other"; s.Refresh();
+                Eq("*g0 g2", Ids(s), "with others it is not");
+                w.Procs[20].Args = null; s.Refresh();
+                Eq("*g2", Ids(s), "not known, and no other pin could be meant");
+                s.Use(new[] { pin("-windowed", ""), pin("-b", "") });
+                Eq("*g0 *g0 g2", Ids(s), "two could be");
+                s.Use(new[] { pin("-windowed", ""), PinOf(@"C:\g.exe") });
+                Eq("*g0 *g2", Ids(s), "the plain one has them");
+                w.Open.Clear(); s.Use(new[] { pin("-a", @"C:\1"), pin("-a", @"C:\2") }); w.Time += 9000; s.Click(s.Apps[1]);
+                open(7, "x"); s.Refresh();
+                Eq("*g0 *g1", Ids(s), "the folder tells two pins apart");
+                Eq(2, s.Apps.Select(a => a.Id).Distinct().Count(), "in everything");
+            }
+            Eq("False True", pin("-a", @"C:\1").Same(pin("-a", @"C:\2")) + " " + pin("-a", @"C:\1").Same(pin("-a", @"c:\1")), "the same only with the same folder");
+        }
+
+        static void DockProcesses()
+        {
+            Eq("-a \"b c\"", DockRules.ArgsOf("\"C:\\Program Files\\g.exe\"  -a \"b c\" "), "arguments");
+            Eq("-a", DockRules.ArgsOf(@"C:\Program Files\g.exe -a"), "without quotes");
+            Eq("x", DockRules.ArgsOf("g x"), "only a name");
+            Eq("", DockRules.ArgsOf(null), "nothing");
+            var w = new DockWorld(a => a());
+            using (var me = System.Diagnostics.Process.GetCurrentProcess())
+            {
+                var p = w.Process(me.Id);
+                Eq(me.StartTime.ToFileTimeUtc() + " True", p.Since + " " + (p.Parent > 0), "this process");
+                Eq(DockRules.ArgsOf(Environment.CommandLine), p.Args, "and what it was started with");
+                // Without arguments it ends at once and shows nothing
+                DockProc run;
+                Eq(true, DockWorld.Launch(Path.Combine(Environment.SystemDirectory, "rundll32.exe"), "", "", out run), "started");
+                Eq(me.Id + " True ", run.Parent + " " + (run.Since > p.Since) + " " + run.Args, "known from the start");
+                Eq(true, WeatherWindow.WaitFor(() => w.Process(run.Pid) == null || !w.Process(run.Pid).Same(run), 10000), "and that it is gone");
+            }
+        }
+
+        static void DockLongNames()
+        {
+            OnSta(() => WithFolder(dir =>
+            {
+                string file = Path.Combine(dir, "A long program name.exe");
+                File.WriteAllText(file, "");
+                var b = new StringBuilder(1024);
+                GetShortPathName(file, b, 1024);
+                if (b.ToString().IndexOf('~') < 0) { Console.WriteLine("(no short names on this drive)"); return; }
+                Eq(file, DockWorld.ReadOne(b.ToString()).Path, "a short name is the same program");
+                Eq(@"C:\no~1\x.exe", DockWorld.Long(@"C:\no~1\x.exe"), "one that is not there stays");
+            }));
         }
 
         static void DockPinning()
@@ -390,7 +500,7 @@ namespace BetterNotifications
                 Application.AddMessageFilter(quietMouse);      // this thread's only
                 World.Add(@"C:\a.exe", "a"); World.Add(@"C:\b.exe", "b1"); World.Add(@"C:\b.exe", "b2");
                 Apps = new DockService(World, p => Saved = string.Join(",", p.Select(x => x.Name)));
-                Form = new DockForm(Apps, r => Place, () => Game, () => Mouse) { Pressed = () => Pressed };
+                Form = new DockForm(Apps, r => Place, () => Game, () => Mouse) { Pressed = () => Pressed, Clock = Clock };
                 Apps.Use(new[] { PinOf(@"C:\x.exe"), PinOf(@"C:\y.exe"), PinOf(@"C:\z.exe") });
                 Eq(false, Form.Up || Form.Strip.Up, "nothing is shown before it is told how");
                 Form.Use(mode, 1, true);
@@ -404,7 +514,13 @@ namespace BetterNotifications
             public void Leave() { Mouse = new Point(5, 5); PostInput(Form.Handle, 0x2A3, (IntPtr)1, IntPtr.Zero); PostInput(Form.Menu_.Handle, 0x2A3, (IntPtr)1, IntPtr.Zero); Application.DoEvents(); }
             /// <summary>The mouse on the strip at the edge.</summary>
             public void Edge() { var z = Form.Strip.Zone; Mouse = new Point(z.X + z.Width / 2, z.Bottom - 1); Post(Form.Strip, 0x200, 0, new Point(z.Width / 2, z.Height - 1)); }
-            public bool Is(float to, int ms = 2000) { return WeatherWindow.WaitFor(() => Form.Out == to, ms); }
+            long held = -1, ahead;
+            /// <summary>From now on the dock's clock moves only by Skip, so that a slow PC sees the same as a fast one.</summary>
+            public void Hold() { held = Recent.Ticks() + ahead; }
+            public void Skip(int ms) { held += ms; }
+            public void Release() { ahead = held - Recent.Ticks(); held = -1; }
+            long Clock() { return held >= 0 ? held : Recent.Ticks() + ahead; }
+            public bool Is(float to, int ms = 10000) { return WeatherWindow.WaitFor(() => Form.Out == to, ms); }
             public string Did() { string s = string.Join(",", World.Did); World.Did.Clear(); return s; }
             readonly NoRealMouse quietMouse = new NoRealMouse();
             public void Dispose() { Form.Dispose(); Apps.Dispose(); Application.RemoveMessageFilter(quietMouse); }
@@ -433,16 +549,24 @@ namespace BetterNotifications
                 }
                 Eq(1, came, "a mouse that is left at the edge calls the dock once");
                 d.Mouse = new Point(5, 5);
-                Eq(true, WeatherWindow.WaitFor(() => d.Form.Strip.Up && !d.Form.Ticking, 1500), "once it has been away the strip waits again");
+                Eq(true, WeatherWindow.WaitFor(() => d.Form.Strip.Up && !d.Form.Ticking, 10000), "once it has been away the strip waits again");
                 d.Edge();
                 Eq(true, d.Is(1), "and works");
                 d.MoveTo(d.Icon(0)); WeatherWindow.Wait(300);
-                d.Leave();
-                WeatherWindow.WaitFor(() => d.Form.Out < .8f);
-                d.MoveTo(new Point(d.Icon(0).X, 2));
-                Eq(true, d.Is(1, 600), "back on it while it slides away: it stays");
-                WeatherWindow.Wait(300);
-                Eq(1f, d.Form.Out, "for good");
+                foreach (int at in new[] { 20, 90, DockForm.SlideMs - 1 })       // the last is its last frame
+                {
+                    d.Hold();
+                    d.Leave();
+                    Eq(true, WeatherWindow.WaitFor(() => !d.Form.Wanted, 5000), "it leaves");
+                    d.Skip(at);
+                    Eq(true, WeatherWindow.WaitFor(() => d.Form.Out < 1, 5000) && d.Form.Out > 0, "on its way, " + at);
+                    d.MoveTo(new Point(d.Icon(0).X, 2));
+                    d.Skip(DockForm.SlideMs);
+                    Eq(true, d.Is(1, 5000), "back on it while it slides away: it stays, " + at);
+                    d.Release();
+                    WeatherWindow.Wait(700);
+                    Eq("1 False", d.Form.Out + " " + d.Form.Ticking, "for good, " + at);
+                }
             }
             using (var d = new DockWindow(DockMode.Always))
             {
@@ -467,6 +591,19 @@ namespace BetterNotifications
                 Eq(Lang.T("dock.cannot"), d.Form.Label_, "what cannot be pinned is said");
                 d.World.Plain = true; WeatherWindow.Wait(400); d.Apps.New(d.Apps.Apps[0]);
                 Eq(Lang.T("dock.noargs"), d.Form.Label_, "arguments that were left out are said");
+                d.MoveTo(d.Icon(0)); d.MoveTo(new Point(d.Icon(0).X + 3, d.Icon(0).Y)); d.Leave(); d.MoveTo(d.Icon(0));
+                Eq(Lang.T("dock.noargs"), d.Form.Label_, "and stay while the mouse is on the same icon");
+                d.MoveTo(d.Icon(1));
+                Eq("y", d.Form.Label_, "another one: its name");
+                WeatherWindow.Wait(400); d.World.Time += 9000; d.Click(d.Icon(1), 0x207);
+                Eq(Lang.T("dock.noargs"), d.Form.Label_, "said while the mouse is on it");
+                Eq(true, WeatherWindow.WaitFor(() => d.Form.Label_ == "y", 8000), "after its time the name is back");
+
+                // Windows that may only be the pin's: closing says which
+                d.World.Open.Clear();
+                var g = d.World.Add(@"C:\g.exe", "Level 3"); d.World.Procs[g.Pid] = new DockProc { Pid = g.Pid, Since = 1, Args = "-w" };
+                d.Apps.Use(new[] { PinOf(@"C:\g.exe", "-w") });
+                Eq(Lang.T("dock.new") + "," + Lang.T("dock.unpin") + ",,Level 3," + Lang.T("dock.close"), string.Join(",", d.Form.MenuRows(d.Apps.Apps[0]).Select(r => r.Text)), "the menu names what it closes");
             }
         }
 
@@ -511,20 +648,21 @@ namespace BetterNotifications
                 Eq("0 True", d.Form.Out + " " + d.Form.Strip.Up, "it hides by itself");
                 Eq(true, d.Form.Strip.Zone.Bottom == 720 && d.Form.Strip.Zone.Height <= 2, "all that is there is a strip at the edge");
                 foreach (var f in new Form[] { d.Form, d.Form.Strip }) Eq(true, (WindowLong(f.Handle, -20) & 0x08000080) == 0x08000080, "never active, not in Alt+Tab");
-                d.Edge(); d.Mouse = new Point(5, 5); WeatherWindow.Wait(400);
+                d.Edge(); d.Mouse = new Point(5, 5); WeatherWindow.Wait(400); WeatherWindow.WaitFor(() => !d.Form.Ticking, 5000);
                 Eq("0 False", d.Form.Out + " " + d.Form.Ticking, "the mouse only passed by");
                 d.Pressed = true; d.Edge(); WeatherWindow.Wait(400);
                 Eq(0f, d.Form.Out, "nor while a button is down there");
-                d.Pressed = false;
-                Eq(true, d.Is(1), "it rests: the dock comes");
+                d.Hold(); d.Pressed = false; d.Skip(DockForm.RestMs);
+                WeatherWindow.WaitFor(() => d.Form.Wanted, 5000); d.Skip(DockForm.SlideMs);
+                Eq(true, d.Is(1, 5000), "it rests: the dock comes");
                 Eq(false, d.Form.Strip.Up, "the strip is gone meanwhile");
                 Eq(720, d.Form.Area.Bottom, "it stands on the edge");
                 d.Click(d.Icon(0));
                 Eq("", d.Did(), "a click right when it came is not taken");
-                WeatherWindow.Wait(400);
+                d.Skip(DockForm.SettleMs); d.Release();
                 d.MoveTo(d.Icon(1));
                 Eq("y", d.Form.Label_, "the name of the one under the mouse");
-                WeatherWindow.Wait(800);
+                WeatherWindow.Wait(800); WeatherWindow.WaitFor(() => !d.Form.Ticking, 5000);
                 Eq("1 False", d.Form.Out + " " + d.Form.Ticking, "it stays while the mouse is on it, with no timer");
                 d.Click(d.Icon(0)); d.Click(d.Icon(0));
                 Eq(@"start C:\x.exe", d.Did(), "a double click starts once");
@@ -577,7 +715,7 @@ namespace BetterNotifications
                 WeatherWindow.WaitFor(() => d.Form.Area.Bottom == 672);
                 Eq("672 60", d.Form.Area.Bottom + " " + d.Form.Layout_.Icon, "Explorer started again: another place and scale");
                 Eq(d.Form.Area, RealArea(d.Form), "the window ends with the dock");
-                d.Leave(); WeatherWindow.Wait(700);
+                d.Leave(); WeatherWindow.WaitFor(() => !d.Form.Ticking, 5000);
                 Eq("1 False", d.Form.Out + " " + d.Form.Ticking, "it stays, and nothing runs");
                 d.Form.Use(DockMode.Auto, 1, true);
                 Eq(true, d.Is(0), "switched to the other way it goes");
