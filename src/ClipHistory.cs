@@ -14,6 +14,8 @@ namespace BetterNotifications
         public string Text;
         public byte[] Png, Bmp;
         public string[] Files;
+        /// <summary>For writing: marked so that clipboard histories, Windows' and ours, leave it out.</summary>
+        public bool Secret;
 
         public static ClipData OfText(string text) { return new ClipData { Kind = ClipKind.Text, Text = text }; }
         public static ClipData OfPicture(byte[] png) { return new ClipData { Kind = ClipKind.Picture, Png = png }; }

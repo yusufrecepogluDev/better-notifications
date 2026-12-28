@@ -26,6 +26,7 @@ namespace BetterNotifications
         {
             new PanelInfo("media", IslandPage.Media, Glyph.Note),
             new PanelInfo("lyrics", false, () => new LyricsPanel()),
+            new PanelInfo("search", true, () => new SearchPanel()),
             new PanelInfo("notifications", true, () => new RecentPanel()),
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
@@ -33,6 +34,7 @@ namespace BetterNotifications
             new PanelInfo("reminders", true, () => new ReminderPanel()),
             new PanelInfo("notes", true, () => new NotesPanel()),
             new PanelInfo("calendar", true, () => new CalendarPanel()),
+            new PanelInfo("tools", false, () => new ToolsPanel()),
             new PanelInfo("clipboard", false, () => new ClipPanel()),
             new PanelInfo("shelf", true, () => new ShelfPanel()),
             new PanelInfo("weather", true, () => new WeatherPanel()),
