@@ -495,12 +495,12 @@ namespace BetterNotifications
             public Point Mouse = new Point(5, 5);
             public string Saved = "";
 
-            public DockWindow(DockMode mode)
+            public DockWindow(DockMode mode, bool moves = true)
             {
                 Application.AddMessageFilter(quietMouse);      // this thread's only
                 World.Add(@"C:\a.exe", "a"); World.Add(@"C:\b.exe", "b1"); World.Add(@"C:\b.exe", "b2");
                 Apps = new DockService(World, p => Saved = string.Join(",", p.Select(x => x.Name)));
-                Form = new DockForm(Apps, r => Place, () => Game, () => Mouse) { Pressed = () => Pressed, Clock = Clock };
+                Form = new DockForm(Apps, r => Place, () => Game, () => Mouse) { Pressed = () => Pressed, Clock = Clock, Moves = () => moves };
                 Apps.Use(new[] { PinOf(@"C:\x.exe"), PinOf(@"C:\y.exe"), PinOf(@"C:\z.exe") });
                 Eq(false, Form.Up || Form.Strip.Up, "nothing is shown before it is told how");
                 Form.Use(mode, 1, true);
@@ -531,6 +531,14 @@ namespace BetterNotifications
         /// <summary>Found by the critic.</summary>
         static void DockWindowMore()
         {
+            using (var d = new DockWindow(DockMode.Auto, false))       // Windows set to show no animations
+            {
+                d.Edge();
+                Eq(true, d.Is(1), "without animations it is there at once");
+                d.MoveTo(d.Icon(0)); d.Hold(); d.Leave();
+                Eq(true, d.Is(0, 5000), "and gone at once: the clock stands still");
+                d.Release();
+            }
             using (var d = new DockWindow(DockMode.Auto))
             {
                 // Beside the dock but on the strip, and it stays there

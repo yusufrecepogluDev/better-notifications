@@ -468,12 +468,15 @@ namespace BetterNotifications
 
         void Go() { wanted = false; left = true; menu.Off(); Hush(); SetHot(-1); Slide(); }
 
+        /// <summary>Does it slide, or just come and go? As Windows is set; tests say it themselves.</summary>
+        internal Func<bool> Moves = () => IslandMotion.Wanted;
+
         void Slide()
         {
             from = now;
             slideStart = Clock();
             quiet = slideStart + SlideMs + SettleMs / 2;
-            if (!IslandMotion.Wanted) { now = wanted ? 1 : 0; Landed(); return; }
+            if (!Moves()) { now = wanted ? 1 : 0; Landed(); return; }
             slide.Start();
             Step();
         }
