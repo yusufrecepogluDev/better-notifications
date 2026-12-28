@@ -76,6 +76,8 @@ namespace BetterNotifications
             if (part == "" || part == "notespage") NotesPageTests();
             if (part == "" || part == "calendar") CalendarPageTests();
             if (part == "" || part == "dock") DockTests();
+            if (part == "" || part == "tasks") TasksTests();
+            if (part == "" || part == "time") ScreenTimeTests();
             if (part == "" || part == "search") SearchTests();
             if (part == "" || part == "tools") ToolsTests();
             int link;

@@ -823,8 +823,11 @@ report friday 10am => 01-01 10:00
             // saved without Dispose, shortly after the change
             var live = new NoteStore(dir);
             live.Note = "debounced";
-            for (int i = 0; i < 100 && !File.ReadAllText(main).Contains("debounced"); i++) Thread.Sleep(30);
-            Eq(true, File.ReadAllText(main).Contains("debounced"), "saved by itself");
+            // while Windows swaps the files there is none for a moment; the store itself then takes the one before
+            Func<bool> saved = () => { try { return File.ReadAllText(main).Contains("debounced"); } catch (IOException) { return false; } };
+            bool there = false;
+            for (int i = 0; i < 100 && !(there = saved()); i++) Thread.Sleep(30);
+            Eq(true, there, "saved by itself");
             live.Dispose();
 
             var rem = Path.Combine(dir, "reminders.json");

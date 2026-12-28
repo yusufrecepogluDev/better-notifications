@@ -231,7 +231,7 @@ namespace BetterNotifications
         }
 
         /// <summary>The window's own AppUserModelID, if it set one (as a browser's web app does), else "".</summary>
-        static string AppIdOf(IntPtr h) { string again; return AppIdOf(h, out again); }
+        internal static string AppIdOf(IntPtr h) { string again; return AppIdOf(h, out again); }
 
         /// <param name="again">how the window wants its app to be started when it is pinned, or ""</param>
         static string AppIdOf(IntPtr h, out string again)
