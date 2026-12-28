@@ -175,25 +175,28 @@ namespace BetterNotifications
             var box = c.Lead(it.Rect, 26, 50, out text);
             c.Fill(box, IslandCanvas.White(e.Missing ? 8 : 18), 7);
             if (e.IsFolder) Folder(c, box, 14, e.Missing ? 70 : 190);
-            else
-            {
-                var m = c.Middle(box, 14);
-                using (var pen = new Pen(IslandCanvas.White(e.Missing ? 70 : 190), Math.Max(1.2f, 1.3f * c.K)) { LineJoin = LineJoin.Round })
-                {
-                    var mode = c.G.SmoothingMode;
-                    c.G.SmoothingMode = SmoothingMode.AntiAlias;
-                    float x = m.X + m.Width * .14f, right = m.Right - m.Width * .14f, fold = m.Width * .26f;
-                    c.G.DrawPolygon(pen, new[] { new PointF(x, m.Y), new PointF(right - fold, m.Y), new PointF(right, m.Y + fold), new PointF(right, m.Bottom), new PointF(x, m.Bottom) });
-                    c.G.SmoothingMode = mode;
-                }
-            }
+            else Sheet(c, box, 14, e.Missing ? 70 : 190);
             string where = e.Missing ? Lang.T("island.shelf.missing") : FileNames.Clean(Path.GetDirectoryName(e.Path) ?? e.Path);
             string name = FileNames.Fit(FileNames.Clean(e.Name), s => IslandCanvas.TextWidth(s, IslandCanvas.Body, false, c.K) <= text.Width - 1);
             c.Label(name, new Rectangle(text.X, it.Rect.Y + c.S(3), text.Width, c.S(18)), IslandCanvas.Body, false, e.Missing ? 110 : 240);
             c.Label(where, new Rectangle(text.X, it.Rect.Y + c.S(20), text.Width, c.S(16)), IslandCanvas.Small, false, e.Missing ? 150 : 130);
         }
 
-        static void Folder(IslandCanvas c, Rectangle box, float size, int alpha)
+        /// <summary>A file.</summary>
+        internal static void Sheet(IslandCanvas c, Rectangle box, float size, int alpha)
+        {
+            var m = c.Middle(box, size);
+            using (var pen = new Pen(IslandCanvas.White(alpha), Math.Max(1.2f, 1.3f * c.K)) { LineJoin = LineJoin.Round })
+            {
+                var mode = c.G.SmoothingMode;
+                c.G.SmoothingMode = SmoothingMode.AntiAlias;
+                float x = m.X + m.Width * .14f, right = m.Right - m.Width * .14f, fold = m.Width * .26f;
+                c.G.DrawPolygon(pen, new[] { new PointF(x, m.Y), new PointF(right - fold, m.Y), new PointF(right, m.Y + fold), new PointF(right, m.Bottom), new PointF(x, m.Bottom) });
+                c.G.SmoothingMode = mode;
+            }
+        }
+
+        internal static void Folder(IslandCanvas c, Rectangle box, float size, int alpha)
         {
             var m = c.Middle(box, size);
             var mode = c.G.SmoothingMode;
