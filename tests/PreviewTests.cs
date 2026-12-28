@@ -37,6 +37,14 @@ namespace BetterNotifications
             File.WriteAllBytes(path, b.Take(2).Concat(exif).Concat(b.Skip(2)).ToArray());
         }
 
+        /// <summary>A virus scanner may look at a file that was just written; what this program itself held would never be let go.</summary>
+        static void Rewrite(string path, byte[] bytes)
+        {
+            for (int i = 0; ; i++)
+                try { File.WriteAllBytes(path, bytes); return; }
+                catch (IOException) { if (i == 50) throw; System.Threading.Thread.Sleep(100); }
+        }
+
         static void PreviewPictures()
         {
             WithFolder(dir =>
@@ -59,13 +67,13 @@ namespace BetterNotifications
                 TwoHalves(huge, 8, 8, ImageFormat.Bmp);
                 var raw = File.ReadAllBytes(huge);
                 BitConverter.GetBytes(50000).CopyTo(raw, 18); BitConverter.GetBytes(40000).CopyTo(raw, 22);
-                File.WriteAllBytes(huge, raw);
+                Rewrite(huge, raw);
                 Eq(true, PictureReader.Load(huge, 100, 100, false, out full) == null, "a huge one is not decoded");
                 Eq(true, !PictureReader.SizeAllowed(50000, 40000) && !PictureReader.SizeAllowed(100000, 10) && !PictureReader.SizeAllowed(0, 5) && PictureReader.SizeAllowed(12000, 9000), "by its size");
                 string bad = Path.Combine(dir, "bad.png");
                 foreach (var bytes in new[] { new byte[0], new byte[] { 0x89, 0x50, 0x4E, 0x47, 1, 2, 3 }, Encoding.ASCII.GetBytes("no picture") })
                 {
-                    File.WriteAllBytes(bad, bytes);
+                    Rewrite(bad, bytes);
                     Eq(true, PictureReader.Load(bad, 100, 100, true, out full) == null, "broken: no picture, no error");
                     Eq(PreviewKind.Nothing, PreviewReader.Read(bad, 100, 100, 50).Kind, "and said so");
                 }
