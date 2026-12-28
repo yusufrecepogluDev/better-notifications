@@ -25,12 +25,13 @@ namespace BetterNotifications
         {
             clips.Apply(Settings.PageOn(IslandPanels.Find("clipboard")), Settings.ClipboardKeep, Settings.Island != IslandMode.Off, !Settings.Unread && !Settings.KeepStored);
             SettleClips();
+            ApplyWallpaper();
             // Read only once the page is wanted; switched off again it stays, as what is on it does
             if (shelf == null && Settings.PageOn(IslandPanels.Find("shelf"))) shelf = ShelfService.Current = new ShelfService(new FileShelf(Settings.Dir), OnUi);
         }
 
-        void FlushPages() { clips.Flush(); if (shelf != null) shelf.Flush(); }
+        void FlushPages() { clips.Flush(); if (shelf != null) shelf.Flush(); if (walls != null) walls.Flush(); }
 
-        void StopPages() { clips.Dispose(); if (shelf != null) shelf.Dispose(); }
+        void StopPages() { clips.Dispose(); if (shelf != null) shelf.Dispose(); if (walls != null) walls.Dispose(); }
     }
 }
