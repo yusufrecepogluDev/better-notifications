@@ -309,7 +309,7 @@ namespace BetterNotifications
             if (visible && !inside) armed = true;
             // A press that began on the card has to end there
             if (!(Clickable && visible && inside))
-                SetHover((cfg.ClickOpens || toast.Buttons) && toast.AppId.Length > 0 && CanClick(visible, inside, Native.MouseDown, armed, (DateTime.Now - shownAt).TotalSeconds));
+                SetHover((cfg.ClickOpens || toast.Buttons) && (toast.AppId.Length > 0 || toast.Page != null) && CanClick(visible, inside, Native.MouseDown, armed, (DateTime.Now - shownAt).TotalSeconds));
             int over = Clickable && toast.Buttons && visible && inside ? ButtonAt(p) : 0;
             if (over != hot) { hot = over; RenderCard(1, 1); }
         }

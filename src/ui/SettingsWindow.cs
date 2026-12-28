@@ -34,6 +34,9 @@ namespace BetterNotifications.Ui
         void DiscordConnect(string secret);
         void DiscordDisconnect();
         event Action DiscordChanged;
+        UpdateView Updates { get; }
+        void DoUpdate(string what);        // look, install, page, skip
+        event Action UpdatesChanged;
     }
 
     /// <summary>
@@ -84,8 +87,9 @@ namespace BetterNotifications.Ui
             app.SettingsReplaced += Rebuild;
             app.SoundFailed += OnFileFailed;
             app.DiscordChanged += OnDiscordChanged;
+            app.UpdatesChanged += OnUpdates;
             Closing += delegate { Commit(); };
-            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SettingsReplaced -= Rebuild; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; };
+            Closed += delegate { app.StatusChanged -= UpdateStatus; app.AppsChanged -= OnAppsChanged; app.SettingsReplaced -= Rebuild; app.SoundFailed -= OnFileFailed; app.DiscordChanged -= OnDiscordChanged; app.UpdatesChanged -= OnUpdates; };
             Build();
         }
 
@@ -192,6 +196,7 @@ namespace BetterNotifications.Ui
         internal bool Editable { get { return column.IsEnabled; } }
         internal string StoredIn = Settings.Dir;      // the tests look elsewhere
         internal bool Says(string text) { return Under(column).OfType<TextBlock>().Any(t => t.Text == text); }
+        internal Button Press(string text) { return Under(column).OfType<Button>().FirstOrDefault(b => text.Equals(b.Content) && b.Visibility == Visibility.Visible && ((FrameworkElement)b.Parent).Visibility == Visibility.Visible); }
         internal CheckBox Box(string title) { return Under(column).OfType<CheckBox>().First(b => AutomationProperties.GetName(b) == title); }
         internal Button Offers(string text) { return Under(column).OfType<Button>().FirstOrDefault(b => text.Equals(b.Content)); }
         static IEnumerable<DependencyObject> Under(DependencyObject o)
@@ -288,7 +293,13 @@ namespace BetterNotifications.Ui
 
         // ------------------------------------------------------------------ building blocks
 
-        public void ShowPage(string p) { page = p; Build(); }
+        /// <param name="p">a page, or "updates": their rows at the end of the general one</param>
+        public void ShowPage(string p)
+        {
+            page = p == "updates" ? "general" : p;
+            Build();
+            if (p == "updates") Dispatcher.BeginInvoke(new Action(scroll.ScrollToEnd), System.Windows.Threading.DispatcherPriority.Loaded);
+        }
         public void OpenForScreenshot(string appId) { openApp = appId; Open(page); }
 
         void Open(string p, double offset = 0)
@@ -297,7 +308,7 @@ namespace BetterNotifications.Ui
             commits.Clear();
             page = p;
             previews.Clear();
-            pauseBox = null; group = null; fileHelp = null; linkHelp = secretHelp = null;
+            pauseBox = null; group = null; fileHelp = null; linkHelp = secretHelp = updateHelp = null;
             column.Children.Clear();
             header.Child = null;
             switch (p)
@@ -882,7 +893,50 @@ namespace BetterNotifications.Ui
                 Rebuild();
                 return null;
             });
+            UpdateRows();
         }
+
+        TextBlock updateHelp;
+        Button lookButton, installButton, skipButton;
+        StackPanel offer;
+
+        /// <summary>Last on the page: a row that comes with an answer from the internet then moves nothing under the mouse.</summary>
+        void UpdateRows()
+        {
+            Group(null);
+            Choice("general.updates", Options("general.updates", "tell", "install", "off"), () => (int)S.Updates, n => S.Updates = (UpdateMode)n);
+            lookButton = UpdateButton("look");
+            updateHelp = Row(Lang.T("about.version", TrayApp.Version), app.Updates.Say(), lookButton);
+            AutomationProperties.SetName(lookButton, Lang.T("upd.look"));
+            offer = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(14, 0, 14, 12) };
+            installButton = UpdateButton("install");
+            skipButton = UpdateButton("skip");
+            foreach (var b in new[] { installButton, UpdateButton("page"), skipButton }) { b.Margin = new Thickness(0, 0, 8, 0); offer.Children.Add(b); }
+            group.Children.Add(offer);
+            ShowUpdates();
+        }
+
+        Button UpdateButton(string what)
+        {
+            var b = new Button { Content = Lang.T("upd." + what) };
+            b.Click += delegate { app.DoUpdate(what); };
+            return b;
+        }
+
+        void ShowUpdates()
+        {
+            if (updateHelp == null) return;
+            var v = app.Updates;
+            updateHelp.Text = v.Say();
+            AutomationProperties.SetHelpText(lookButton, updateHelp.Text);
+            lookButton.IsEnabled = !v.Working && v.Step != UpdateStep.Ready;
+            skipButton.IsEnabled = !v.Working;
+            offer.Visibility = v.Offer ? Visibility.Visible : Visibility.Collapsed;
+            installButton.Visibility = v.CanInstall ? Visibility.Visible : Visibility.Collapsed;
+            installButton.IsEnabled = !v.Working;
+        }
+
+        void OnUpdates() { Dispatcher.BeginInvoke(new Action(ShowUpdates)); }
 
         /// <summary>Beside the clipboard switches: something is stored that they do not ask for.</summary>
         void StoredLine()

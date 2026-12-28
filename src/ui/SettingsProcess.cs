@@ -22,7 +22,8 @@ namespace BetterNotifications.Ui
         public bool Paused { get { return paused; } }
         public DiscordStatus Discord { get; private set; }
         public bool DiscordSecret { get; private set; }
-        public event Action StatusChanged, AppsChanged, SettingsReplaced, SoundFailed, DiscordChanged;
+        public UpdateView Updates { get; private set; }
+        public event Action StatusChanged, AppsChanged, SettingsReplaced, SoundFailed, DiscordChanged, UpdatesChanged;
 
         // ------------------------------------------------------------------ start
 
@@ -49,7 +50,7 @@ namespace BetterNotifications.Ui
             app.link.Dispose();
         }
 
-        SettingsProcess(IntPtr tray) { this.tray = tray; link = new Link(Got); }
+        SettingsProcess(IntPtr tray) { this.tray = tray; link = new Link(Got); Updates = new UpdateView(); }
 
         // ------------------------------------------------------------------ from the tray
 
@@ -80,6 +81,7 @@ namespace BetterNotifications.Ui
                     Discord = (DiscordStatus)int.Parse(d[0]); DiscordSecret = d[1] == "1";
                     Later(() => DiscordChanged);
                     break;
+                case Note.Updates: Updates = UpdateView.Parse(text); Later(() => UpdatesChanged); break;
                 case Note.Show:
                     if (window == null) break;
                     if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
@@ -131,6 +133,8 @@ namespace BetterNotifications.Ui
         public void DiscordConnect(string secret) { Tell(Note.DiscordConnect, secret ?? ""); }
         public void DiscordDisconnect() { Tell(Note.DiscordDisconnect, ""); }
 
+        public void DoUpdate(string what) { Tell(Note.Updates, what); }
+
         public void ResetSettings()
         {
             if (Settings.Unread) return;
@@ -140,8 +144,8 @@ namespace BetterNotifications.Ui
             Apply();
         }
 
-        /// <summary>The defaults. The internet switch and the weather place are not undone by this: nothing would say so.</summary>
-        internal static Settings Reset(Settings old) { return new Settings { Internet = old.Internet, InternetDamaged = old.InternetDamaged, Weather = old.Weather }; }
+        /// <summary>The defaults. The internet switch, the updates and the weather place are not undone by this: nothing would say so.</summary>
+        internal static Settings Reset(Settings old) { return new Settings { Internet = old.Internet, InternetDamaged = old.InternetDamaged, Updates = old.Updates, Weather = old.Weather }; }
 
         /// <summary>Adds apps that Windows knows have sent notifications before.</summary>
         void AddKnownApps()

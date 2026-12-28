@@ -70,7 +70,8 @@ namespace BetterNotifications
             watcher.Arrived += t => OnUi(() => Show(t));
             overlay.Clicked += t =>
             {
-                if (t.FromWindow) calls.Reveal(t.Id);       // there is nothing to open: the call is in WhatsApp's own window
+                if (t.Page != null) OpenSettings(t.Page);
+                else if (t.FromWindow) calls.Reveal(t.Id);       // there is nothing to open: the call is in WhatsApp's own window
                 else Recent.Shared.Open(t);
             };
             overlay.BadgeClicked += OpenCenter;
@@ -109,10 +110,12 @@ namespace BetterNotifications
             StartNotes();
             StartPages();
             StartWeather();
+            StartTasks();
             StartQuick();
             island.Update(Settings.Clone());
             popups.Update(Settings);
             tray.Visible = true;
+            StartUpdates();
             Status();
             Log.Write("Started, version " + Version + ". Hidden from capture: " + overlay.CaptureProtected);
             if (firstRun) OpenSettings();
@@ -218,7 +221,7 @@ namespace BetterNotifications
             overlay.SetPending(allowed ? pending : 0);
         }
 
-        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); notes.Flush(); FlushPages(); }
+        void OnSessionEnding(object sender, Microsoft.Win32.SessionEndingEventArgs e) { Settings.Save(); reminders.Flush(); notes.Flush(); FlushPages(); screenTime.Flush(); }
 
         void Alert(Toast t, Settings test)
         {
@@ -270,8 +273,10 @@ namespace BetterNotifications
             ApplyReminders();
             ApplyNotes();
             ApplyPages();
+            ApplyTasks();
             bool back = c.Internet && !Net.Enabled;
             Net.Switch(c.Internet);
+            if (updates != null) updates.Mode = c.Updates;
             weather.Use(c);
             ApplyQuick();
             island.Update(c);
@@ -309,7 +314,7 @@ namespace BetterNotifications
             }
             if (ui != null) ui.Dispose();
             uiLink = IntPtr.Zero;
-            try { ui = Process.Start(new ProcessStartInfo(Application.ExecutablePath, Ui.SettingsProcess.ArgumentsFor(link, page)) { UseShellExecute = false }); }
+            try { ui = Process.Start(new ProcessStartInfo(UpdateFiles.Self, Ui.SettingsProcess.ArgumentsFor(link, page)) { UseShellExecute = false }); }
             catch (Exception ex) { ui = null; Log.Write("Settings could not be opened: " + ex.GetType().Name); }
         }
 
@@ -326,7 +331,9 @@ namespace BetterNotifications
                     Tell(Note.Settings, Settings.ForWindow());
                     TellStatus();
                     TellDiscord();
+                    Tell(Note.Updates, updates.View.Text());
                     break;
+                case Note.Updates: OnUi(() => DoUpdate(text)); break;      // the window waits for our answer
                 case Note.Change:
                     var taken = Settings.Take(Settings, text);
                     if (taken == null)      // made to stand-ins: the window gets what holds instead
@@ -435,6 +442,7 @@ namespace BetterNotifications
             m.Clear();
             foreach (var i in old) i.Dispose();       // Clear alone leaves them to the garbage collector
             if (watcher != null) m.Add(new ToolStripMenuItem(StatusText(Settings, paused, pauseEnd, watcher.State, pending, DateTime.Now)) { Enabled = false });
+            AddUpdateMenu(m);
             m.Add(new ToolStripSeparator());
             m.Add(Lang.T("tray.settings"), null, delegate { OpenSettings(); });
             m.Add(Lang.T("tray.test"), null, delegate { Test(); });
@@ -491,6 +499,7 @@ namespace BetterNotifications
             if (saveTimer.Enabled) { saveTimer.Stop(); Settings.Save(); }
             Microsoft.Win32.SystemEvents.SessionEnding -= OnSessionEnding;
             badgeTimer.Stop();
+            updates.Dispose();
             testCall.Dispose();
             ringWatch.Dispose();
             afterCall.Dispose();
@@ -504,6 +513,7 @@ namespace BetterNotifications
             reminders.Dispose();
             notes.Dispose();
             StopPages();
+            screenTime.Dispose();
             overlay.HideNow();
             overlay.Dispose();
             haze.Dispose();

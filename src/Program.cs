@@ -24,6 +24,12 @@ namespace BetterNotifications
         {
             AppDomain.CurrentDomain.UnhandledException += (s, e) => { CallWindow.RestoreHeld(); Log.Write("Crash: " + Log.Describe(e.ExceptionObject as Exception)); };
             if (args.Length >= 2 && args[0].StartsWith("--make-", StringComparison.Ordinal)) { DevTools.Run(args); return; }
+            if (args.Length > 0 && args[0] == UpdateFiles.GuardArgument)
+            {
+                UpdateFiles.Report = Log.Write;
+                Environment.ExitCode = UpdateFiles.Guard(UpdateFiles.Self, Settings.Dir, args, Running);
+                return;
+            }
             if (Ui.SettingsProcess.IsFor(args)) { Ui.SettingsProcess.Run(args); return; }
 
             bool created;
@@ -43,6 +49,15 @@ namespace BetterNotifications
                 reg.Unregister(null);
                 GC.KeepAlive(mutex);
             }
+        }
+
+        /// <summary>Whether a copy of the app runs in this Windows session.</summary>
+        static bool Running()
+        {
+            Mutex m;
+            if (!Mutex.TryOpenExisting(@"Local\BetterNotifications", out m)) return false;
+            m.Dispose();
+            return true;
         }
 
         /// <summary>When the processor is full, the game goes first. Only the thread that draws the cards keeps its normal turn, so they stay smooth.</summary>
@@ -147,6 +162,9 @@ namespace BetterNotifications
             public bool DiscordSecret { get { return false; } }
             public void DiscordConnect(string secret) { } public void DiscordDisconnect() { }
             public event Action DiscordChanged { add { } remove { } }
+            public UpdateView Updates { get { return new UpdateView { Step = UpdateStep.Found, Version = "9.9.9", Offer = true, CanInstall = true }; } }
+            public void DoUpdate(string what) { }
+            public event Action UpdatesChanged { add { } remove { } }
         }
 
         static void Window(string path, string page, string open, string theme, string size)

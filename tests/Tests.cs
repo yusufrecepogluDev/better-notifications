@@ -72,9 +72,12 @@ namespace BetterNotifications
             if (part == "" || part == "wallpaper") WallpaperTests();
             if (part == "" || part == "preview") PreviewTests();
             if (part == "" || part == "lyrics") LyricsTests();
+            if (part == "" || part == "update") UpdateTests(args.Length > 0 ? args[0] : "src\\lang");
             if (part == "" || part == "quick") QuickTests();
             if (part == "" || part == "notespage") NotesPageTests();
             if (part == "" || part == "calendar") CalendarPageTests();
+            if (part == "" || part == "tasks") TasksTests();
+            if (part == "" || part == "time") ScreenTimeTests();
             if (part == "" || part == "search") SearchTests();
             if (part == "" || part == "tools") ToolsTests();
             int link;

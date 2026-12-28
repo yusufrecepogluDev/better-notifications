@@ -441,6 +441,12 @@ namespace BetterNotifications
             public bool DiscordSecret { get { return false; } }
             public void DiscordConnect(string secret) { } public void DiscordDisconnect() { }
             public event Action DiscordChanged { add { } remove { } }
+            public UpdateView News = new UpdateView();
+            public UpdateView Updates { get { return News; } }
+            public string Asked = "";
+            public void DoUpdate(string what) { Asked += what + " "; }
+            public event Action UpdatesChanged;
+            public void Say(UpdateView v) { News = v; UpdatesChanged(); }
         }
 
         static void ClearSlowly()
