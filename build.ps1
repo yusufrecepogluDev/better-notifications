@@ -14,10 +14,10 @@ $exe = Join-Path $out 'BetterNotifications.exe'
 New-Item -ItemType Directory -Force $out | Out-Null
 
 $refs = @(
-  "$fw\System.Runtime.dll", "$fw\System.Management.dll", "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Xaml.dll",
+  "$fw\System.Runtime.dll", "$fw\System.Management.dll", "$fw\System.Data.dll", "$fw\System.Windows.Forms.dll", "$fw\System.Drawing.dll", "$fw\System.Xaml.dll",
   "$fw\WPF\PresentationFramework.dll", "$fw\WPF\PresentationCore.dll", "$fw\WPF\WindowsBase.dll",
   "$fw\WPF\WindowsFormsIntegration.dll", "$fw\WPF\UIAutomationProvider.dll", "$fw\WPF\UIAutomationTypes.dll", "$fw\WPF\UIAutomationClient.dll",
-  "$wm\Windows.Foundation.winmd", "$wm\Windows.UI.winmd", "$wm\Windows.ApplicationModel.winmd", "$wm\Windows.Media.winmd", "$wm\Windows.Storage.winmd",
+  "$wm\Windows.Foundation.winmd", "$wm\Windows.UI.winmd", "$wm\Windows.ApplicationModel.winmd", "$wm\Windows.Media.winmd", "$wm\Windows.Storage.winmd", "$wm\Windows.Devices.winmd",
   "$fw\System.Runtime.WindowsRuntime.dll", "$fw\System.Runtime.InteropServices.WindowsRuntime.dll"
 ) | ForEach-Object { "/r:$_" }
 $src = Get-ChildItem (Join-Path $root 'src') -Filter *.cs -Recurse | ForEach-Object { $_.FullName }
@@ -42,7 +42,7 @@ if ($Test) {
   $tests = Get-ChildItem (Join-Path $root 'tests') -Filter *Tests.cs | ForEach-Object { $_.FullName }
   Invoke-Compiler ($common + @('/target:exe', "/out:$testExe", '/main:BetterNotifications.Tests') + $src + $tests)
   # The parts share nothing (see Main in tests\Tests.cs), so they run at the same time
-  $parts = @('cards', 'ring', 'island', 'toprow', 'status', 'popups', 'reminders', 'reminderpage', 'clip', 'recent', 'notespage', 'calendar', 'clippage', 'shelfpage', 'net', 'weather', 'weatherwindow', 'lyrics', 'tasks', 'time') + (0..([int](& $testExe '-' count) - 1) | ForEach-Object { "link$_" })
+  $parts = @('cards', 'ring', 'island', 'toprow', 'status', 'popups', 'reminders', 'reminderpage', 'clip', 'recent', 'notespage', 'calendar', 'clippage', 'shelfpage', 'net', 'weather', 'weatherwindow', 'lyrics', 'tasks', 'time', 'search', 'tools', 'quick') + (0..([int](& $testExe '-' count) - 1) | ForEach-Object { "link$_" })
   $runs = foreach ($part in $parts) {
     $log = Join-Path $out "Tests-$part.log"
     $p = Start-Process $testExe -ArgumentList "`"$root\src\lang`"", $part -PassThru -NoNewWindow -RedirectStandardOutput $log

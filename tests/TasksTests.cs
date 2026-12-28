@@ -245,7 +245,7 @@ namespace BetterNotifications
 
         static void TaskPageHolds()
         {
-            Eq("hub tasks time", string.Join(" ", IslandPanels.All.SkipWhile(p => p.Key != "hub").Take(3).Select(p => p.Key).ToArray()), "their place");
+            Eq("hub quick tasks time", string.Join(" ", IslandPanels.All.SkipWhile(p => p.Key != "hub").Take(4).Select(p => p.Key).ToArray()), "their place");
             Eq("True False", new Settings().PageOn(IslandPanels.Find("tasks")) + " " + new Settings().PageOn(IslandPanels.Find("time")), "tasks on, screen time off until asked for");
             using (var s = new TaskStage())
             {
