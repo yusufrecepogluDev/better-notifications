@@ -20,9 +20,9 @@ namespace BetterNotifications
                 string src = Path.GetDirectoryName(Path.GetFullPath(langDir));
                 app110 = StandIn(dir, src, "1.1.0"); app120 = StandIn(dir, src, "1.2.0");
             });
-            foreach (var test in new Action[] { UpdateRelease, UpdateAddresses, UpdateStage, UpdatePowerCuts, UpdatePlanted, UpdateGuardChecks, UpdateOneAtATime, UpdateLooks, UpdateTells, UpdateInstalls, UpdateRefuses, UpdateByItself, UpdateSwapped, UpdateChangedMind, UpdateCannot, UpdateSwitchOff, UpdateAfterTrial, UpdateSettings, UpdateWindow, UpdateReminders }) test();
+            foreach (var test in new Action[] { UpdateRelease, UpdateAddresses, UpdateStage, UpdatePowerCuts, UpdatePlanted, UpdateGuardChecks, UpdateOneAtATime, UpdateLooks, UpdateTells, UpdateInstalls, UpdateRefuses, UpdateByItself, UpdateSwapped, UpdateChangedMind, UpdateCannot, UpdateWaits, UpdateAsBackup, UpdateSwitchOff, UpdateAfterTrial, UpdateSettings, UpdateWindow, UpdateReminders }) test();
             // Real processes that mostly wait, each in a folder of its own: side by side
-            var swaps = new Action[] { SwapGood, SwapSlow, () => SwapBack("crash-noplan", "start 1.2.0 crash-noplan"), () => SwapBack("crash-nocopy", "start 1.2.0 crash-nocopy"), SwapStuck, SwapForeignBackup, () => SwapBack("crash", "start 1.2.0 crash"), () => SwapBack("hang", "start 1.2.0 hang"), () => SwapBack("upcrash", "start 1.2.0 upcrash"), SwapQuit, SwapPowerCut, SwapPowerCutThenCrash, SwapChanged, SwapHeld };
+            var swaps = new Action[] { SwapGood, SwapSlow, () => SwapBack("crash-noplan", "start 1.2.0 crash-noplan"), () => SwapBack("crash-nocopy", "start 1.2.0 crash-nocopy"), SwapStuck, SwapGone, SwapShortName, SwapForeignBackup, () => SwapBack("crash", "start 1.2.0 crash"), () => SwapBack("hang", "start 1.2.0 hang"), () => SwapBack("upcrash", "start 1.2.0 upcrash"), SwapQuit, SwapPowerCut, SwapPowerCutThenCrash, SwapChanged, SwapHeld };
             System.Threading.Tasks.Task.WaitAll(swaps.Select(a => System.Threading.Tasks.Task.Factory.StartNew(a, System.Threading.Tasks.TaskCreationOptions.LongRunning)).ToArray());
         }
 
@@ -54,7 +54,7 @@ static class P
                 if (how == ""crash-stuck"") x.Held = n => !n.StartsWith(x.PlanFile) && late();
             });
         }
-        var f = new UpdateFiles(self, data);
+        var f = UpdateFiles.Of(self, data);
         UpdatePlan plan;
         var found = f.Look(out plan, Array.IndexOf(a, UpdateFiles.BackArgument) >= 0);
         Say(""start VERSION "" + how + (how == ""old"" ? "" "" + found : """"));
@@ -373,7 +373,34 @@ static class P
             {
                 File.WriteAllBytes(f.New, app120);
                 RunStandIn(f, "go " + Sha(app120));
-                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 crash-stuck|start 1.1.0 old None", "started all the same");
+                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 crash-stuck|start 1.1.0 old Failed", "started all the same, and it knows why");
+                EqLocked(true, File.Exists(f.Old) && File.Exists(f.PlanFile), "what it runs from and the plan stay");
+            });
+        }
+
+        /// <summary>The exe is moved away while the guard waits: the backup runs instead of nothing.</summary>
+        static void SwapGone()
+        {
+            Swapping("good", (dir, f) =>
+            {
+                Guarded(dir, f, "wait 2500", () => File.Move(f.Exe, Path.Combine(dir, "moved.exe")));
+                Ran(dir, f, "start 1.1.0 old Leftover|guard swap|start 1.1.0 old Failed", "the exe is gone: the backup is started");
+                EqLocked(false, File.Exists(f.Exe), "and nothing is put where the user took it away");
+            });
+        }
+
+        static void SwapShortName()
+        {
+            Swapping("good", (dir, f) =>
+            {
+                var s = new StringBuilder(500);
+                GetShortPathName(f.Exe, s, s.Capacity);
+                if (s.ToString() == f.Exe) { lock (typeof(Tests)) Console.WriteLine("no short names on this drive: not tried"); return; }
+                File.WriteAllBytes(f.New, app120);
+                using (var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(s.ToString(), "go " + Sha(app120)) { UseShellExecute = false })) { p.WaitForExit(30000); EqLocked(0, p.ExitCode, "started by its short name: the guard answers"); }
+                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 good|clean", "a short name");
+                EqLocked("My App.exe 1.2.0", In(dir) + " " + Which(f), "the right file is replaced");
+                EqLocked(f.PlanFile, new UpdateFiles(s.ToString(), Path.Combine(dir, "data")).PlanFile, "one plan and one lock, however the path is written");
             });
         }
 
@@ -484,7 +511,7 @@ static class P
                 U = new Updates(Files, dir, new Version(1, 1, 0, 0), a => { lock (todo) todo.Enqueue(a); }) { Mode = mode };
                 U.Now = () => Now; U.Uptime = () => Up; U.Online = () => { Interlocked.Increment(ref Asked); return Online; }; U.Guard = p => { Did += "guard "; return true; };
                 U.MayTell = () => Tell; U.MayRestart = hand => Restart;
-                U.Tell += (isNew, v) => Did += (isNew ? "new " : "back ") + v + " ";
+                U.Tell += (what, v) => Did += (what == "found" ? "new " : what == "failed" ? "back " : what + " ") + v + " ";
                 U.Leave += () => Did += "leave ";
                 U.Trouble += () => Did += "trouble ";
             }
@@ -752,6 +779,66 @@ static class P
                 b.Serves(app120, "sha256:" + Sha(app120));
                 b.U.Tick(); b.Settled(); b.U.Tick(); b.Settled(); b.U.Tick(); b.U.Tick();
                 Eq("Folder 1 new 1.2.0 ", b.U.View.Step + " " + b.Web.Count + " " + b.Did, "a folder that cannot be written to: told instead, once");
+            });
+        }
+
+        /// <summary>By themselves, but the quiet moment never comes: said once after two days.</summary>
+        static void UpdateWaits()
+        {
+            WithFolder(dir =>
+            {
+                var start = new DateTime(2030, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+                Func<UpdateBench, double, string> after = (b, hours) =>
+                {
+                    b.Up += TimeSpan.FromMinutes(5); b.Now = start.AddHours(hours);
+                    for (int i = 0; i < 3; i++) { b.U.Tick(); b.Settled(); }
+                    return b.Did;
+                };
+                using (var b = new UpdateBench(dir, UpdateMode.Install))
+                {
+                    b.Serves(app120, "sha256:" + Sha(app120)); b.Restart = false;
+                    Eq("", after(b, 0) + after(b, 30), "it waits quietly");
+                }
+                using (var b = new UpdateBench(dir, UpdateMode.Install))
+                {
+                    b.Serves(app120, "sha256:" + Sha(app120)); b.Restart = false; b.Tell = false;
+                    Eq("", after(b, 47) + after(b, 49), "two days, but a game is in front");
+                    b.Tell = true;
+                    Eq("waits 1.2.0 ", after(b, 50), "told, counted across restarts");
+                    Eq("waits 1.2.0 ", after(b, 200), "once");
+                    b.Restart = true;
+                    Eq("waits 1.2.0 guard leave ", after(b, 201), "and still installed when it can be");
+                }
+            });
+            Bench(UpdateMode.Install, b =>
+            {
+                Ready(b);
+                b.Now = b.Now.AddDays(3); b.U.Tick(); b.Settled();
+                Eq("Ready waits 1.2.0 ", b.U.View.Step + " " + b.Did, "also when it is downloaded already");
+            });
+        }
+
+        static void UpdateAsBackup()
+        {
+            Eq("C:\\x\\App.exe C:\\x\\App.exe", UpdateFiles.RealExe("C:\\x\\App.exe") + " " + UpdateFiles.RealExe("C:\\x\\App.update-old.exe"), "the app's own name");
+            Eq("\"C:\\x\\App.exe\"", Settings.RunCommand("C:\\x\\App.update-old.exe"), "what starts with Windows is never the backup");
+            WithFolder(dir =>
+            {
+                var f = Placed(dir, app120);
+                File.WriteAllBytes(f.Old, app110);
+                File.WriteAllText(f.PlanFile, PlanOf(false, false));
+                string did = "";
+                var todo = new System.Collections.Concurrent.ConcurrentQueue<Action>();
+                var up = TimeSpan.Zero;
+                using (var u = new Updates(UpdateFiles.Of(f.Old, Path.Combine(dir, "data")), dir, new Version(1, 1, 0), todo.Enqueue))
+                {
+                    u.Uptime = () => up; u.Tell += (what, v) => did += what + " " + v; u.MayTell = () => true;
+                    u.Begin(true);
+                    Until(() => { Action a; if (todo.TryDequeue(out a)) a(); u.Tick(); return did != ""; }, 3000);
+                    Eq("failed 1.2.0 Failed", did + " " + u.View.Step, "the user is told");
+                    for (int i = 0; i < 10; i++) { up += TimeSpan.FromMinutes(1); u.Tick(); Thread.Sleep(20); Action a; if (todo.TryDequeue(out a)) a(); }
+                    Eq(true, File.Exists(f.Old) && File.ReadAllText(f.PlanFile).Contains("Good=0"), "the broken version is not taken for a good one, and the backup stays");
+                }
             });
         }
 

@@ -94,6 +94,7 @@ namespace BetterNotifications
         public DateTime Checked;        // UTC
         public string Skip = "", Told = "", Failed = "";
         public Release Found;
+        public DateTime Since;          // UTC, when that one was first seen
         readonly string file;
 
         public UpdateMemory(string folder)
@@ -111,6 +112,7 @@ namespace BetterNotifications
                     switch (raw.Substring(0, eq))
                     {
                         case "Checked": long t; if (long.TryParse(x, NumberStyles.None, CultureInfo.InvariantCulture, out t) && t <= DateTime.MaxValue.Ticks) Checked = new DateTime(t, DateTimeKind.Utc); break;
+                        case "Since": if (long.TryParse(x, NumberStyles.None, CultureInfo.InvariantCulture, out t) && t <= DateTime.MaxValue.Ticks) Since = new DateTime(t, DateTimeKind.Utc); break;
                         case "Skip": Skip = x; break;
                         case "Told": Told = x; break;
                         case "Failed": Failed = x; break;
@@ -128,7 +130,7 @@ namespace BetterNotifications
         public void Save()
         {
             var s = "Checked=" + Checked.Ticks.ToString(CultureInfo.InvariantCulture) + "\r\nSkip=" + Skip + "\r\nTold=" + Told + "\r\nFailed=" + Failed + "\r\n";
-            if (Found != null) s += "Version=" + Found.Version + "\r\nSize=" + Found.Size.ToString(CultureInfo.InvariantCulture) + "\r\nSha256=" + Found.Sha256 + "\r\n";
+            if (Found != null) s += "Version=" + Found.Version + "\r\nSize=" + Found.Size.ToString(CultureInfo.InvariantCulture) + "\r\nSha256=" + Found.Sha256 + "\r\nSince=" + Since.Ticks.ToString(CultureInfo.InvariantCulture) + "\r\n";
             try
             {
                 Directory.CreateDirectory(Path.GetDirectoryName(file));
@@ -150,7 +152,7 @@ namespace BetterNotifications
     /// </summary>
     sealed class Updates : IDisposable
     {
-        public static readonly TimeSpan First = TimeSpan.FromMinutes(4), Every = TimeSpan.FromHours(24), Trial = TimeSpan.FromMinutes(1);
+        public static readonly TimeSpan First = TimeSpan.FromMinutes(4), Patience = TimeSpan.FromDays(2), Every = TimeSpan.FromHours(24), Trial = TimeSpan.FromMinutes(1);
         const string Agent = "BetterNotifications";     // GitHub refuses requests without one; no version, nothing about the computer
 
         readonly UpdateFiles files;
@@ -169,8 +171,8 @@ namespace BetterNotifications
         public Func<bool, bool> MayRestart = byHand => false;
 
         public event Action Changed;
-        /// <summary>One notice, about a new version (true) or one that was taken back (false).</summary>
-        public event Action<bool, string> Tell;
+        /// <summary>One notice: "found", "waits" or "failed", as in the texts, and the version.</summary>
+        public event Action<string, string> Tell;
         /// <summary>Everything is ready: the app leaves its normal way now.</summary>
         public event Action Leave;
         /// <summary>Something the user asked for did not work, and the reason is on the settings page.</summary>
@@ -276,7 +278,13 @@ namespace BetterNotifications
         public void Tick()
         {
             Settle();
-            if (failedNow != null && MayTell()) { var v = failedNow; failedNow = null; Say(false, v); }
+            if (failedNow != null && MayTell()) { var v = failedNow; failedNow = null; Say("failed", v); }
+            if (WaitsLong)
+            {
+                memory.Told = Offer.Version.ToString();
+                memory.Save();
+                Say("waits", memory.Told);
+            }
             if (staged != null)
             {
                 if (step != UpdateStep.Ready) return;
@@ -306,7 +314,19 @@ namespace BetterNotifications
             {
                 memory.Told = name;
                 memory.Save();
-                Say(true, name);
+                Say("found", name);
+            }
+        }
+
+        /// <summary>By themselves, but the quiet moment has not come for days, over restarts too: said once, and it goes on waiting.</summary>
+        bool WaitsLong
+        {
+            get
+            {
+                var r = Offer;
+                if (Mode != UpdateMode.Install || Uptime() < First || Working || r == null || !r.CanInstall || Now() - memory.Since < Patience) return false;
+                string name = r.Version.ToString();
+                return memory.Told != name && memory.Failed != name && cannot != name && !MayRestart(false) && MayTell();
             }
         }
 
@@ -315,7 +335,7 @@ namespace BetterNotifications
 
         void Rest() { LetGo(); Go(Resting()); }
 
-        void Say(bool isNew, string version) { var h = Tell; if (h != null) h(isNew, version); }
+        void Say(string what, string version) { var h = Tell; if (h != null) h(what, version); }
 
         /// <summary>A day has passed, or the clock was set back.</summary>
         bool Due { get { var now = Now(); return now - memory.Checked >= Every || memory.Checked > now; } }
@@ -337,7 +357,9 @@ namespace BetterNotifications
                 Release r = null;
                 if (!t.IsFaulted && !t.IsCanceled && t.Result.Status == 200) r = Release.Parse(Encoding.UTF8.GetString(t.Result.Body ?? new byte[0]), out understood);
                 if (!understood) { Go(WhyNot(t)); return; }
+                var before = memory.Found;
                 memory.Found = r != null && r.Version > mine ? r : null;
+                if (memory.Found != null && (before == null || before.Version != r.Version)) memory.Since = Now();
                 if (asked) memory.Skip = "";
                 memory.Save();
                 Go(Resting());

@@ -83,12 +83,36 @@ namespace BetterNotifications
         internal Func<string, bool> Full, Held;
 
         /// <summary>The file this process runs from, as Windows has it. (Application.ExecutablePath reads "%41" in a name as "A".)</summary>
-        public static string Self { get { using (var p = Process.GetCurrentProcess()) return p.MainModule.FileName; } }
+        public static string Self { get { using (var p = Process.GetCurrentProcess()) return Long(p.MainModule.FileName); } }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+        static extern int GetLongPathName(string path, StringBuilder to, int size);
+
+        /// <summary>Without 8.3 names, so that a file has one name for the lock, the plan and the comparison. It need not be there.</summary>
+        static string Long(string path)
+        {
+            var to = new StringBuilder(32768);
+            int n = GetLongPathName(path, to, to.Capacity);
+            if (n > 0 && n < to.Capacity) return to.ToString();
+            string dir = Path.GetDirectoryName(path);
+            return string.IsNullOrEmpty(dir) ? path : Path.Combine(Long(dir), Path.GetFileName(path));
+        }
+
+        /// <summary>The app's own file, also for a backup that runs in its place because nothing could be put back.</summary>
+        public static string RealExe(string self) { return self.EndsWith(OldEnd, StringComparison.OrdinalIgnoreCase) ? self.Substring(0, self.Length - OldEnd.Length) + ".exe" : self; }
+
+        /// <summary>For the running app.</summary>
+        public static UpdateFiles Of(string self, string folder) 
+        {
+            string exe = RealExe(self);
+            return new UpdateFiles(exe, folder) { asBackup = exe != self };
+        }
+        bool asBackup;       // this process is the backup: it is not to be cleaned up, and what lies in the place of the exe is not on trial
 
         /// <param name="folder">the app's data folder, for the plan</param>
         public UpdateFiles(string exe, string folder)
         {
-            Exe = Path.GetFullPath(exe);
+            Exe = Long(Path.GetFullPath(exe));
             string stem = Path.Combine(Path.GetDirectoryName(Exe), Path.GetFileNameWithoutExtension(Exe));
             New = stem + ".update-new.exe";
             Old = stem + OldEnd;
@@ -328,6 +352,7 @@ namespace BetterNotifications
             bool held;
             plan = ReadPlan(out held);
             if (plan == null) return !held && (File.Exists(PlanFile) || File.Exists(PlanFile + ".tmp")) ? UpdateFound.Leftover : UpdateFound.None;
+            if (asBackup) return UpdateFound.Failed;
             if (plan.Good) return UpdateFound.Leftover;
             if (Is(Exe, plan.NewHash)) return UpdateFound.Trial;       // also if it was being taken back when the power went
             return plan.Failed || back ? UpdateFound.Failed : UpdateFound.Leftover;
@@ -359,6 +384,7 @@ namespace BetterNotifications
         /// <summary>For who holds the lock. Without a plan there is nothing of ours.</summary>
         public bool CleanHeld()
         {
+            if (asBackup) return false;
             if (!File.Exists(PlanFile)) return Delete(PlanFile + ".tmp");
             if (!(Delete(New) & Delete(Old) & Delete(PlanFile + ".tmp")) || !Delete(PlanFile)) return false;
             lock (given) { foreach (var e in given) e.Dispose(); given.Clear(); }
@@ -373,7 +399,7 @@ namespace BetterNotifications
         {
             int pid;
             if (args.Length != 3 || !int.TryParse(args[1], out pid) || !self.EndsWith(OldEnd, StringComparison.OrdinalIgnoreCase)) return 2;
-            var f = new UpdateFiles(self.Substring(0, self.Length - OldEnd.Length) + ".exe", folder);
+            var f = new UpdateFiles(RealExe(self), folder);
             if (tune != null) tune(f);
             using (new Mutex(false, @"Global\" + f.name))      // open before the app lets go of it, so nobody gets in between
             using (var app = Find(pid))
@@ -396,7 +422,7 @@ namespace BetterNotifications
             try
             {
                 GC.KeepAlive(p.Handle);       // from here on its number cannot come to mean another process
-                return p.StartTime.ToFileTimeUtc() == began && string.Equals(p.MainModule.FileName, Exe, StringComparison.OrdinalIgnoreCase);
+                return p.StartTime.ToFileTimeUtc() == began && string.Equals(Long(p.MainModule.FileName), Exe, StringComparison.OrdinalIgnoreCase);
             }
             catch (InvalidOperationException) { return false; }     // ended
             catch (System.ComponentModel.Win32Exception) { return false; }      // not ours to look into
@@ -415,7 +441,7 @@ namespace BetterNotifications
                 Delete(New);
                 plan.Failed = true;
                 TryWritePlan(plan);
-                return TryStart(Exe) ? 3 : 4;
+                return TryStart(Exe) || TryStart(Old) ? 3 : 4;       // the exe may be gone: then the backup runs where it is
             }
             if (!Is(Exe, plan.NewHash)) return Back(null, plan);        // changed between the look and the rename
             Process p;
@@ -474,7 +500,7 @@ namespace BetterNotifications
             catch (UnauthorizedAccessException) { }
             if (!back) { Delete(New); back = Replace(Old, Exe, ReplaceMs); }       // no room for a copy: the backup itself, which this process runs from
             Report(back ? "Update: the old version was put back." : "Update: the old version could not be put back; it is started where it is.");
-            return TryStart(back ? Exe : Old) ? 1 : 4;
+            return back && TryStart(Exe) || TryStart(Old) ? 1 : 4;
         }
     }
 }

@@ -552,6 +552,8 @@ namespace BetterNotifications
         const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
         const string RunName = "BetterNotifications";
 
+        internal static string RunCommand(string self) { return "\"" + UpdateFiles.RealExe(self) + "\""; }
+
         public static bool Autostart
         {
             get
@@ -565,7 +567,7 @@ namespace BetterNotifications
                 {
                     using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
                     {
-                        if (value) k.SetValue(RunName, "\"" + UpdateFiles.Self + "\"");
+                        if (value) k.SetValue(RunName, RunCommand(UpdateFiles.Self));
                         else k.DeleteValue(RunName, false);
                     }
                 }

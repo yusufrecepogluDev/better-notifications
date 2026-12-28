@@ -12,7 +12,7 @@ namespace BetterNotifications
 
         void StartUpdates()
         {
-            updates = new Updates(new UpdateFiles(UpdateFiles.Self, Settings.Dir), Settings.Dir, typeof(TrayApp).Assembly.GetName().Version, OnUi) { Mode = Settings.Updates };
+            updates = new Updates(UpdateFiles.Of(UpdateFiles.Self, Settings.Dir), Settings.Dir, typeof(TrayApp).Assembly.GetName().Version, OnUi) { Mode = Settings.Updates };
             UpdateFiles.Report = Log.Write;
             updates.MayTell = () => !paused && !Settings.IsQuiet(DateTime.Now) && !overlay.Up && !SessionLock.Now() && !Native.IsFullscreenForeground();
             updates.MayRestart = MayRestart;
@@ -55,9 +55,9 @@ namespace BetterNotifications
         }
 
         /// <summary>A card like any other, without the effect at the edge. A click on it opens the settings where the buttons are.</summary>
-        void TellUpdate(bool isNew, string version)
+        void TellUpdate(string what, string version)
         {
-            string line = Lang.T(isNew ? "upd.found" : "upd.failed", version);
+            string line = Lang.T("upd." + what, version);
             Alert(new Toast { AppName = "Better Notifications", Title = "Better Notifications", Own = line, OwnAlone = line, Alert = AlertLevel.CardOnly, Page = "updates" }, null);
         }
 
