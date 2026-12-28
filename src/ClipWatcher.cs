@@ -38,6 +38,8 @@ namespace BetterNotifications
     sealed class ClipWatcher : IDisposable
     {
         public const string Excluded = "ExcludeClipboardContentFromMonitorProcessing", History = "CanIncludeInClipboardHistory", ViewerIgnore = "Clipboard Viewer Ignore";
+        /// <summary>What keeps a copy out of clipboard histories and off other computers, each with a DWORD of 0.</summary>
+        internal static readonly string[] SecretMarks = { Excluded, History, ViewerIgnore, "CanUploadToCloudClipboard" };
         internal const int WM_CLIPBOARDUPDATE = 0x031D;
         static readonly int[] Waits = { 20, 50, 100, 200, 400 };
 
@@ -445,6 +447,8 @@ namespace BetterNotifications
         public bool Write(ClipData data)
         {
             var formats = new List<KeyValuePair<uint, byte[]>>();
+            // First: should one of them fail, the text is not put there at all
+            if (data.Secret) foreach (var mark in ClipWatcher.SecretMarks) formats.Add(new KeyValuePair<uint, byte[]>(RegisterClipboardFormat(mark), new byte[4]));
             if (data.Kind == ClipKind.Text) formats.Add(new KeyValuePair<uint, byte[]>(CF_UNICODETEXT, Encoding.Unicode.GetBytes(data.Text + "\0")));
             else if (data.Kind == ClipKind.Files) formats.Add(new KeyValuePair<uint, byte[]>(CF_HDROP, DibImage.DropList(data.Files)));
             else
@@ -457,7 +461,7 @@ namespace BetterNotifications
             bool ok = handles.All(h => h != IntPtr.Zero) && EmptyClipboard();
             for (int i = 0; i < handles.Length; i++)
             {
-                if (ok && SetClipboardData(formats[i].Key, handles[i]) != IntPtr.Zero) continue;      // Windows owns the memory now
+                if (ok && formats[i].Key != 0 && SetClipboardData(formats[i].Key, handles[i]) != IntPtr.Zero) continue;      // Windows owns the memory now
                 ok = false;
                 if (handles[i] != IntPtr.Zero) GlobalFree(handles[i]);
             }
