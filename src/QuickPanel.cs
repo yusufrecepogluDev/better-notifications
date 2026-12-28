@@ -179,7 +179,7 @@ namespace BetterNotifications
         {
             var s = source;
             if (!Usable(tile)) return false;
-            return tile == Wifi ? s.Wifi.On : tile == Bluetooth ? s.Bluetooth.On : tile == Dark ? s.Dark : tile == Mic ? s.Mic.Muted : s.AlertsMuted;
+            return tile == Wifi ? s.Wifi.On && !s.RadiosUnread : tile == Bluetooth ? s.Bluetooth.On && !s.RadiosUnread : tile == Dark ? s.Dark : tile == Mic ? s.Mic.Muted : s.AlertsMuted;
         }
 
         internal float Shown(int target) { var l = source.Level(target); return l == null ? 0 : l.Shown; }
@@ -383,6 +383,13 @@ namespace BetterNotifications
         public override void Press(Item it)
         {
             if (source == null) return;
+            // Pressed elsewhere, or the last press that counted was dragged off its key: the question is off
+            if (counts || it == null || it.Id != PowerKey)
+            {
+                counts = false;
+                if (armed != null) { armed = null; OnChanged(); }
+                if (it == null) return;
+            }
             bool again = it.Id == PowerKey && armed == (QuickAct)((int)QuickAct.Sleep + it.Index);
             counts = again && Settled(armedAt) && Settled(moved);
             if (again && !counts) armedAt = Now;

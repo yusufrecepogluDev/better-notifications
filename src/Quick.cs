@@ -361,12 +361,12 @@ namespace BetterNotifications
             Back(mine, delegate
             {
                 var l = flow == 0 ? Out : Mic;
-                l.Known = l.Fresh = true;
+                l.Known = l.Fresh = true; l.Unread = false;
                 l.Present = there; l.Read = level; l.Muted = muted;
             });
         }
 
-        static void Heard(QuickLevel l, float level, bool muted) { l.Read = level; l.Muted = muted; }
+        static void Heard(QuickLevel l, float level, bool muted) { l.Read = level; l.Muted = muted; l.Unread = false; }
 
         void ReadScreens(int mine, int which)
         {

@@ -581,6 +581,33 @@ namespace BetterNotifications
                 d.Pass(.3); f.Press_(off()); f.Release_(off()); d.Pass(5.1); page.Tick();
                 Eq(true, page.Armed == null, "and still goes back after 5 s");
             });
+            // A click that misses the key, or a press dragged off it, is no second thought either
+            foreach (string between in new[] { "beside", "tile", "dragged off" })
+                foreach (double apart in new[] { .1, .26, .4 })
+                    QuickIsland((d, f, page) =>
+                    {
+                        Func<Item> off = () => f.CurrentLayout.Items.Find(i => i.Id == QuickPanel.PowerKey && i.Index == 2);
+                        Func<Item> gap = () => new Item { Rect = new Rectangle(off().Rect.X - 6, off().Rect.Y, 4, 4) };
+                        Action<Item, Item> click = (down, up) => { f.Press_(down); f.Release_(up); d.Work(); };
+                        click(off(), off());
+                        d.Pass(between == "dragged off" ? .6 : apart);
+                        if (between == "beside") click(gap(), gap());
+                        else if (between == "tile") { var t = f.CurrentLayout.Items.Find(i => i.Id == QuickPanel.Tile && i.Index == QuickPanel.Dark); click(t, t); }
+                        else click(off(), gap());
+                        d.Pass(apart);
+                        click(off(), off());
+                        Eq(false, d.Pc.Did.Contains("ShutDown"), "not after a click " + between + ", " + apart + " s");
+                        d.Pass(.6); click(off(), off());
+                        if (between == "dragged off") { d.Pass(.6); click(off(), off()); }       // cancelled: it asks again from the start
+                        Eq(true, d.Pc.Did.Contains("ShutDown"), "but after a pause, " + between);
+                    });
+            // The sound device goes and another comes while the page is open
+            QuickIsland((d, f, page) =>
+            {
+                d.Service.Out.Unread = true;
+                d.Pc.SoundChanged(0); d.Work();
+                Eq(false, d.Service.Failed(QuickService.Volume), "a level that is read again is not marked as failed any more");
+            });
         }
 
         static void QuickReadFails()

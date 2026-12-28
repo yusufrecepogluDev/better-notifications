@@ -1854,6 +1854,7 @@ namespace BetterNotifications
             bool early = hoverOpened != 0 && unchecked(Environment.TickCount - hoverOpened) < HoverGuardMs;
             hoverOpened = 0;
             var it = expanded && !early ? At(ToLayout(e.Location)) : null;
+            if (expanded && panel != null && (it == null || !it.Enabled || it.Kind != Kind.Panel)) Ask(panel, "Press", () => panel.Press(null));
             // The row has moved since the click that turned the page: a double click must not open what came under the mouse
             if (it != null && it.Kind == Kind.Page && TurnedHere(e.Location)) { spent = true; return; }
             pressedAt = ToLayout(e.Location);
