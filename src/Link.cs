@@ -9,7 +9,9 @@ namespace BetterNotifications
         // from the settings window to the tray
         Hello, Change, Test, TestSound, Pause, DiscordConnect, DiscordDisconnect,
         // from the tray to the settings window
-        Settings, Status, Show, SoundFailed, Close, DiscordState
+        Settings, Status, Show, SoundFailed, Close, DiscordState,
+        // later ones
+        Updates,        // to the window: what is shown of them; to the tray: what was pressed
     }
 
     /// <summary>
