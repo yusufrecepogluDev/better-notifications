@@ -57,6 +57,7 @@ namespace BetterNotifications
             if (part == "" || part == "clip") Clips();
             if (part == "" || part == "reminders") ReminderTests();
             if (part == "" || part == "reminderpage") ReminderPageTests();
+            if (part == "" || part == "toprow") TopRow();
             if (part == "" || part == "status") Status();
             if (part == "" || part == "popups") Popups();
             if (part == "" || part == "recent") RecentTests();
@@ -64,6 +65,7 @@ namespace BetterNotifications
             if (part == "" || part == "shelfpage") ShelfPageTests();
             if (part == "" || part == "net") NetTests(args.Length > 0 ? args[0] : "src\\lang");
             if (part == "" || part == "weather") WeatherTests();
+            if (part == "" || part == "weatherwindow") WeatherWindowTests();
             if (part == "" || part == "lyrics") LyricsTests();
             if (part == "" || part == "quick") QuickTests();
             if (part == "" || part == "notespage") NotesPageTests();
