@@ -28,6 +28,7 @@ The compiler that ships with Windows only knows C# 5, so `?.`, `$""` and similar
 | `OverlayForm.cs` | Draws the card and the badge |
 | `HazeEffect.cs` | Draws the screen edge effect |
 | `TrayApp.cs` | Connects everything, tray icon |
+| `Updates.cs`, `UpdateFiles.cs` | Look for a new version; put it in place, or take it back |
 | `ui/` | Settings window |
 
 Please never put names or message text in the log, and use made-up people in tests and pictures.
