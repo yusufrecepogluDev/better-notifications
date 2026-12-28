@@ -105,9 +105,9 @@ namespace BetterNotifications
             string file = byId ? "" : RealPath(what.Path);
             info.Gone = byId ? known == null : !File.Exists(file);
             if (px <= 0) return info;
-            if (byId) { info.Name = known ?? ""; info.Icon = known == null ? null : AppCatalog.Picture(null, what.AppId, px); }
+            if (byId) { info.Name = known ?? ""; info.Icon = known == null ? null : AppCatalog.Picture("shell:AppsFolder\\" + what.AppId, px); }
             if (info.Icon == null && file.Length == 0 && what.Path.Length > 0) file = RealPath(what.Path);
-            if (info.Icon == null && File.Exists(file)) info.Icon = AppCatalog.Picture(file, null, px);
+            if (info.Icon == null && File.Exists(file)) info.Icon = AppCatalog.Picture(file, px);
             if (info.Name.Length == 0 && file.Length > 0 && File.Exists(file)) info.Name = Title(file);
             return info;
         }

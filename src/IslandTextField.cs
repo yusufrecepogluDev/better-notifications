@@ -25,6 +25,10 @@ namespace BetterNotifications
         /// <summary>Shown while it is empty.</summary>
         public string Hint = "";
         public int MaxLength = 500;
+        /// <summary>The first Esc only empties the box.</summary>
+        public bool EscClears;
+        /// <summary>Pasted line breaks stay in the text; they are drawn as a sign, for the box has one line.</summary>
+        public bool KeepBreaks;
         /// <summary>The text was edited by the user.</summary>
         public event Action Changed;
         /// <summary>Enter. The keyboard stays here, so the next line can follow; IslandPanel.EndTyping gives it back.</summary>
@@ -44,7 +48,7 @@ namespace BetterNotifications
         /// <summary>Where the caret was drawn last, for the window of an input method (Chinese, Japanese, Korean).</summary>
         internal Rectangle CaretAt;
 
-        public string Text { get { return text; } set { text = Clean(value); if (text.Length > MaxLength) text = Cut(text, MaxLength); caret = anchor = text.Length; view = 0; WasCut = false; } }
+        public string Text { get { return text; } set { text = Clean(value); if (text.Length > MaxLength) text = Cut(text, MaxLength); caret = anchor = text.Length; view = 0; WasCut = false; measured = null; widths.Clear(); } }
         /// <summary>What was last put in did not fit, and the rest of it was left out.</summary>
         public bool WasCut { get; private set; }
         public int Caret { get { return caret; } }
@@ -87,7 +91,9 @@ namespace BetterNotifications
                     if (shift && !ctrl) { CopyOut(true); return true; }
                     Delete(true, ctrl); return true;
                 case Keys.Enter: if (Submitted != null) Submitted(); return true;
-                case Keys.Escape: try { if (Cancelled != null) Cancelled(); } finally { if (Leave != null) Leave(); } return true;
+                case Keys.Escape:
+                    if (EscClears && text.Length > 0) { Text = ""; Edited(); return true; }
+                    try { if (Cancelled != null) Cancelled(); } finally { if (Leave != null) Leave(); } return true;
                 case Keys.Insert:
                     if (ctrl) CopyOut(false); else if (shift) PasteIn();
                     return true;
@@ -173,15 +179,16 @@ namespace BetterNotifications
         }
 
         /// <summary>One line: breaks and tabs become spaces, other control characters go.</summary>
-        static string Clean(string s)
+        string Clean(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
             var sb = new System.Text.StringBuilder(s.Length);
-            s = s.Replace("\r\n", " ");
+            s = s.Replace("\r\n", "\n");
             for (int i = 0; i < s.Length; i++)
             {
                 char c = s[i];
-                if (c == '\n' || c == '\r' || c == '\t') sb.Append(' ');
+                if (KeepBreaks && (c == '\n' || c == '\r')) sb.Append('\n');
+                else if (c == '\n' || c == '\r' || c == '\t') sb.Append(' ');
                 else if (char.IsHighSurrogate(c)) { if (i + 1 < s.Length && char.IsLowSurrogate(s[i + 1])) sb.Append(c).Append(s[++i]); }
                 else if (!char.IsLowSurrogate(c) && !char.IsControl(c)) sb.Append(c);       // half an emoji is nothing
             }
@@ -204,13 +211,16 @@ namespace BetterNotifications
             using (var b = EmojiText.Render(t, f.Size, 400, Color.White, 0, out w)) return b == null ? TextRun.Measure(s, f) : w - 2 + TextRun.Measure(s.Substring(t.Length), f);
         }
 
+        /// <summary>Letter for letter the text, with a sign for a break.</summary>
+        string Drawn { get { return KeepBreaks ? text.Replace('\n', '\u21B5') : text; } }
+
         /// <summary>Width of the first letters of the text.</summary>
         float WidthTo(int letters, Font f)
         {
             if (letters <= 0) return 0;
             if (measured != text || measuredSize != f.Size) { widths.Clear(); measured = text; measuredSize = f.Size; }
             float w;
-            if (!widths.TryGetValue(letters, out w)) widths[letters] = w = WidthOf(text.Substring(0, letters), f);
+            if (!widths.TryGetValue(letters, out w)) widths[letters] = w = WidthOf(Drawn.Substring(0, letters), f);
             return w;
         }
 
@@ -258,7 +268,7 @@ namespace BetterNotifications
                 }
                 if (text.Length > 0)
                 {
-                    string s = rtl ? "\u202B" + text + "\u202C" : text;
+                    string s = rtl ? "\u202B" + Drawn + "\u202C" : Drawn;
                     float x = rtl ? place(all) : place(0);
                     if (pictureOf != s || pictureSize != f.Size)
                     {

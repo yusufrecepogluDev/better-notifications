@@ -97,28 +97,13 @@ namespace BetterNotifications
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
         static extern int SHCreateItemFromParsingName(string path, IntPtr ctx, [In] ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object item);
 
-        static object Item(string id) { return Named("shell:AppsFolder\\" + id); }
+        static object Item(string id) { return Shell("shell:AppsFolder\\" + id); }
 
-        static object Named(string name)
+        static object Shell(string path)
         {
             var iid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
             object o;
-            return SHCreateItemFromParsingName(name, IntPtr.Zero, ref iid, out o) == 0 ? o : null;
-        }
-
-        /// <summary>The picture of a program file or of an installed app, for the caller to dispose, or null. Any STA thread; may be slow.</summary>
-        public static Bitmap Picture(string file, string id, int size)
-        {
-            object o = null;
-            try
-            {
-                var f = (o = id != null ? Item(id) : Named(file)) as IShellItemImageFactory;
-                IntPtr h;
-                if (f == null || f.GetImage(new Native.SIZE(size, size), 4 /* icon only */, out h) != 0) return null;
-                try { return FromHBitmap(h); } finally { Native.DeleteObject(h); }
-            }
-            catch (Exception) { return null; }
-            finally { if (o != null) Marshal.ReleaseComObject(o); }
+            return SHCreateItemFromParsingName(path, IntPtr.Zero, ref iid, out o) == 0 ? o : null;
         }
 
         /// <summary>The app's Start menu name, or null if Windows does not know the app.</summary>
@@ -145,20 +130,23 @@ namespace BetterNotifications
         {
             Bitmap b;
             if (icons.TryGetValue(id, out b)) return b;
+            icons[id] = b = Picture("shell:AppsFolder\\" + id, 64) ?? RegisteredIcon(id);
+            return b;
+        }
+
+        /// <summary>The icon of anything the shell knows, a new picture each time, or null. From any thread.</summary>
+        internal static Bitmap Picture(string shellPath, int size)
+        {
             object o = null;
             try
             {
-                var f = (o = Item(id)) as IShellItemImageFactory;
+                var f = (o = Shell(shellPath)) as IShellItemImageFactory;
                 IntPtr h;
-                if (f != null && f.GetImage(new Native.SIZE(64, 64), 4 /* icon only */, out h) == 0)
-                {
-                    try { b = FromHBitmap(h); } finally { Native.DeleteObject(h); }
-                }
+                if (f == null || f.GetImage(new Native.SIZE(size, size), 4 /* icon only */, out h) != 0) return null;
+                try { return FromHBitmap(h); } finally { Native.DeleteObject(h); }
             }
-            catch { b = null; }
+            catch { return null; }
             finally { if (o != null) Marshal.ReleaseComObject(o); }
-            icons[id] = b = b ?? RegisteredIcon(id);
-            return b;
         }
 
         /// <summary>Parts of Windows itself, such as Windows Security, are not in the Start menu list but register a picture.</summary>

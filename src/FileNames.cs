@@ -12,6 +12,22 @@ namespace BetterNotifications
     {
         public static string Clean(string name) { return ToastParser.CleanText(name); }
 
+        // What runs when it is opened, or leads to something that does
+        static readonly string[] Programs = (".appinstaller .application .appref-ms .appx .appxbundle .bat .cab .chm .cmd .com .cpl .diagcab .dll .exe .gadget .hlp .hta .img .inf .ins .iso .isp .jar .jnlp .js .jse .library-ms .lnk .mht .msc .msh .msh1 .msh1xml .msh2 .msh2xml .mshxml .msi .msix .msixbundle .msp .mst .ocx .pif .pl .ps1 .ps1xml .ps2 .ps2xml .psc1 .psc2 .psd1 .psm1 .py .pyc .pyw .pyz .pyzw .rb .rdp .reg .scf .scr .sct .search-ms .searchconnector-ms .settingcontent-ms .sh .shb .shs .sys .theme .themepack .url .vb .vbe .vbs .vhd .vhdx .vxd .website .ws .wsc .wsf .wsh .xbap .xll").Split(' ');
+
+        [System.Runtime.InteropServices.DllImport("shlwapi.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        static extern bool AssocIsDangerous(string ending);
+
+        /// <summary>By its ending, as Windows reads it, which drops dots and spaces at the end.</summary>
+        public static bool IsProgram(string path)
+        {
+            path = path.TrimEnd('.', ' ');
+            int dot = path.LastIndexOf('.');
+            if (dot <= path.LastIndexOf('\\')) return false;
+            string ending = path.Substring(dot).ToLowerInvariant();
+            return Programs.Contains(ending) || AssocIsDangerous(ending);
+        }
+
         public static string Fit(string name, Func<string, bool> fits)
         {
             if (fits(name)) return name;

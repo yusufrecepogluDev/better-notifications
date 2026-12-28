@@ -110,6 +110,7 @@ namespace BetterNotifications
             StartPages();
             StartWeather();
             ApplyDock();
+            StartQuick();
             island.Update(Settings.Clone());
             popups.Update(Settings);
             tray.Visible = true;
@@ -273,6 +274,7 @@ namespace BetterNotifications
             bool back = c.Internet && !Net.Enabled;
             Net.Switch(c.Internet);
             weather.Use(c);
+            ApplyQuick();
             island.Update(c);
             if (back) island.Discord.Reconnect();       // a sign-in that waited for it
             popups.Update(c);
@@ -423,6 +425,7 @@ namespace BetterNotifications
             pauseEnd = end;
             if (paused) { testCall.Stop(); waiting = null; haze.Stop(); overlay.HideNow(); } else UpdateBadge();
             Status();
+            if (quickPause != null) quickPause.Tell();
         }
 
         void BuildMenu()
@@ -439,6 +442,8 @@ namespace BetterNotifications
             m.Add(Lang.T("tray.test"), null, delegate { Test(); });
             m.Add(Lang.T("tray.testcall"), null, delegate { TestCall(); });
             m.Add(paused ? new ToolStripMenuItem(Lang.T("tray.resume"), null, delegate { TogglePause(); }) : PauseMenu());
+            var awake = AwakeItem(quick, DateTime.Now);
+            if (awake != null) m.Add(awake);
             if (pending > 0) m.Add(Lang.T("tray.clear"), null, delegate { watcher.DismissAll(); });
             if (watcher != null && watcher.State == WatcherState.NoPermission) m.Add(Lang.T("tray.permission"), null, delegate { OpenPermission(); });
             m.Add(new ToolStripSeparator());
@@ -498,6 +503,7 @@ namespace BetterNotifications
             popups.Dispose();
             StopDock();
             island.Dispose();
+            quick.Dispose();
             reminders.Dispose();
             notes.Dispose();
             StopPages();

@@ -552,7 +552,7 @@ namespace BetterNotifications
             Eq(true, mine.Weather == null, "and what was forgotten");
 
             var info = IslandPanels.Find("weather");
-            Eq(true, info != null && info.OnByDefault && new Settings().PageOn(info) && IslandPanels.All.Last() == info, "the last page, on by default");
+            Eq(true, info != null && info.OnByDefault && new Settings().PageOn(info) && IslandPanels.All[IslandPanels.All.Length - 2] == info, "the last page but the wallpaper, on by default");
         }
 
         static void WeatherInIsland()
