@@ -31,6 +31,8 @@ namespace BetterNotifications
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
             new PanelInfo("quick", true, () => new QuickPanel()),
+            new PanelInfo("tasks", true, () => new TasksPanel()),
+            new PanelInfo("time", false, () => new ScreenTimePanel()),
             new PanelInfo("reminders", true, () => new ReminderPanel()),
             new PanelInfo("notes", true, () => new NotesPanel()),
             new PanelInfo("calendar", true, () => new CalendarPanel()),
@@ -38,6 +40,7 @@ namespace BetterNotifications
             new PanelInfo("clipboard", false, () => new ClipPanel()),
             new PanelInfo("shelf", true, () => new ShelfPanel()),
             new PanelInfo("weather", true, () => new WeatherPanel()),
+            new PanelInfo("wallpaper", false, () => new WallpaperPanel()),
         };
 
         public static PanelInfo Find(string key) { return Array.Find(All, p => p.Key == key); }
