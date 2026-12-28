@@ -166,6 +166,28 @@ namespace BetterNotifications
             return null;
         }
 
+        /// <summary>
+        /// For some icons, mostly those of program files, Windows gives the colours without the transparency worked in, which would
+        /// leave coloured dots along the edges: a colour stronger than its alpha tells.
+        /// </summary>
+        internal static unsafe void Premultiply(BitmapData d)
+        {
+            bool plain = false, seen = false;
+            for (int y = 0; y < d.Height && !plain; y++)
+            {
+                byte* p = (byte*)d.Scan0 + y * d.Stride;
+                for (int x = 0; x < d.Width; x++, p += 4) { if (p[3] != 0) seen = true; if (p[3] != 0 && (p[0] > p[3] || p[1] > p[3] || p[2] > p[3])) { plain = true; break; } }
+            }
+            if (!plain && seen) return;
+            for (int y = 0; y < d.Height; y++)
+            {
+                byte* p = (byte*)d.Scan0 + y * d.Stride;
+                for (int x = 0; x < d.Width; x++, p += 4)
+                    if (!plain) p[3] = (byte)((p[0] | p[1] | p[2]) != 0 ? 255 : 0);       // a very old icon has no alpha at all
+                    else for (int i = 0; i < 3; i++) p[i] = (byte)((p[i] * p[3] + 127) / 255);
+            }
+        }
+
         /// <summary>Image.FromHbitmap drops transparency; copy the 32-bit pixels as they are.</summary>
         static Bitmap FromHBitmap(IntPtr h)
         {
@@ -177,7 +199,7 @@ namespace BetterNotifications
                 var d = dst.LockBits(r, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                 IntPtr dc = Native.GetDC(IntPtr.Zero);
                 try { Native.GetDIBits(dc, h, 0, (uint)r.Height, d.Scan0, ref bmi, 0); }
-                finally { Native.ReleaseDC(IntPtr.Zero, dc); dst.UnlockBits(d); }
+                finally { Native.ReleaseDC(IntPtr.Zero, dc); Premultiply(d); dst.UnlockBits(d); }
                 return dst;
             }
         }

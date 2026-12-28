@@ -29,6 +29,7 @@ Windows hides your notifications while you play a game. Better Notifications sho
 - **It works with your apps.** WhatsApp, Discord, Telegram, browsers and anything else that sends Windows notifications.
 - **It is light.** It uses about 30 MB of memory in the background and almost no processor time.
 - **A small island at the top** shows what is playing and has Discord controls, if you want it. See *The island*.
+- **A dock at the bottom**, if you switch it on: your pinned apps and what is running, as a strip of icons that comes when the mouse rests at the bottom edge. It never takes the focus and stays away from games. The Windows taskbar stays as it is.
 
 ## In games
 

@@ -99,6 +99,10 @@ namespace BetterNotifications
                 WeatherLat = value == null ? "" : WeatherData.Number(value.Lat); WeatherLon = value == null ? "" : WeatherData.Number(value.Lon);
             }
         }
+        public bool Dock = false;              // the strip of app icons at the bottom, see DockForm
+        public DockMode DockMode = DockMode.Auto;
+        public int DockSize = 1;               // 0 small, 1 medium, 2 large
+        public List<DockPin> DockPins = new List<DockPin>();      // in order; a pin is never changed, only replaced
         public Dictionary<string, AppRule> Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
 
         /// <summary>The file is there and could not be read: these are stand-ins, and nothing may be written or erased because of them.</summary>
@@ -116,6 +120,7 @@ namespace BetterNotifications
         {
             var c = (Settings)MemberwiseClone();
             c.Vip = new List<string>(Vip);
+            c.DockPins = new List<DockPin>(DockPins);
             c.IslandPages = new SortedDictionary<string, bool>(IslandPages, StringComparer.Ordinal);
             c.Apps = new Dictionary<string, AppRule>(StringComparer.OrdinalIgnoreCase);
             foreach (var kv in Apps) c.Apps[kv.Key] = kv.Value.Clone();
@@ -350,6 +355,10 @@ namespace BetterNotifications
                 case "weatherlat": WeatherLat = v; break;
                 case "weatherlon": WeatherLon = v; break;
                 case "discordid": DiscordId = DiscordLink.ValidId(v) ? v : ""; break;
+                case "dock": Dock = Bool(v, Dock); break;
+                case "dockmode": DockMode = Enum_(v, DockMode); break;
+                case "docksize": DockSize = Int(v, DockSize, 0, 2); break;
+                case "dockpin": { var pin = DockPin.Parse(v); if (pin != null && DockPins.Count < DockService.MostPins && !DockPins.Exists(pin.Same)) DockPins.Add(pin); break; }
                 case "keepstored": KeepStored = Bool(v, KeepStored); break;
                 default: return false;
             }
@@ -424,6 +433,10 @@ namespace BetterNotifications
                 sb.AppendLine("WeatherLat=" + WeatherData.Number(Weather.Lat));
                 sb.AppendLine("WeatherLon=" + WeatherData.Number(Weather.Lon));
             }
+            sb.AppendLine("Dock=" + B(Dock));
+            sb.AppendLine("DockMode=" + DockMode);
+            sb.AppendLine("DockSize=" + DockSize);
+            foreach (var p in DockPins) sb.AppendLine("DockPin=" + p.Line());
             foreach (var a in Apps.Values)
             {
                 sb.AppendLine();

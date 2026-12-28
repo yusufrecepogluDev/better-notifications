@@ -110,6 +110,7 @@ namespace BetterNotifications
             StartNotes();
             StartPages();
             StartWeather();
+            ApplyDock();
             StartTasks();
             StartQuick();
             island.Update(Settings.Clone());
@@ -282,6 +283,7 @@ namespace BetterNotifications
             island.Update(c);
             if (back) island.Discord.Reconnect();       // a sign-in that waited for it
             popups.Update(c);
+            ApplyDock();
             UpdateBadge();
             watcher.Update(c);
             saveTimer.Stop(); saveTimer.Start();
@@ -508,6 +510,7 @@ namespace BetterNotifications
             tray.Visible = false;
             tray.Dispose();
             popups.Dispose();
+            StopDock();
             island.Dispose();
             quick.Dispose();
             reminders.Dispose();
