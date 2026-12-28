@@ -29,6 +29,8 @@ namespace BetterNotifications
             new PanelInfo("notifications", true, () => new RecentPanel()),
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
+            new PanelInfo("tasks", true, () => new TasksPanel()),
+            new PanelInfo("time", false, () => new ScreenTimePanel()),
             new PanelInfo("reminders", true, () => new ReminderPanel()),
             new PanelInfo("notes", true, () => new NotesPanel()),
             new PanelInfo("calendar", true, () => new CalendarPanel()),

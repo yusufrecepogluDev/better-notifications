@@ -69,6 +69,8 @@ namespace BetterNotifications
             if (part == "" || part == "lyrics") LyricsTests();
             if (part == "" || part == "notespage") NotesPageTests();
             if (part == "" || part == "calendar") CalendarPageTests();
+            if (part == "" || part == "tasks") TasksTests();
+            if (part == "" || part == "time") ScreenTimeTests();
             int link;
             if (part == "") IslandLink(-1);
             else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);

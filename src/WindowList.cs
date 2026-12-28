@@ -122,7 +122,7 @@ namespace BetterNotifications
         }
 
         /// <summary>The window's own AppUserModelID, if it set one (as a browser's web app does), else "".</summary>
-        static string AppIdOf(IntPtr h)
+        internal static string AppIdOf(IntPtr h)
         {
             IPropertyStore store = null;
             try
