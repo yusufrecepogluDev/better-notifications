@@ -27,7 +27,7 @@ namespace BetterNotifications
             Shelf = shelf; this.post = post;
             // Threads of its own: a network drive that is away must not use up the pool's, which the savers need
             this.work = work ?? (a => new Thread(() => a()) { IsBackground = true }.Start());
-            this.open = open ?? Open_;
+            this.open = open ?? OpenPath;
             shelf.Changed += Raise;
             shelf.BrokenChanged += () => post(Raise);
         }
@@ -91,7 +91,8 @@ namespace BetterNotifications
             });
         }
 
-        static void Open_(string path, bool inFolder)
+        /// <summary>Opens a file or folder as a double click in the Explorer would, or shows it in its folder.</summary>
+        internal static void OpenPath(string path, bool inFolder)
         {
             Native.AllowSetForegroundWindow(-1);       // the click was ours, so the window that comes may take the focus
             var t = new Thread(() =>
@@ -103,7 +104,7 @@ namespace BetterNotifications
                         : new ProcessStartInfo(path) { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(path) ?? path };
                     using (Process.Start(start)) { }
                 }
-                catch (Exception ex) { Log.Write("A file from the shelf could not be opened: " + ex.GetType().Name); }      // the type only: a message names the file
+                catch (Exception ex) { Log.Write("A file could not be opened: " + ex.GetType().Name); }      // the type only: a message names the file
             }) { IsBackground = true };
             t.SetApartmentState(ApartmentState.STA);       // the shell wants that
             t.Start();

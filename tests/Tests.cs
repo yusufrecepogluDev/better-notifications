@@ -49,8 +49,11 @@ namespace BetterNotifications
             finally { try { Directory.Delete(Log.Folder, true); } catch (Exception) { } }
         }
 
+        static string LangFolder = "src\\lang";
+
         static int Run(string[] args, string part)
         {
+            if (args.Length > 0) LangFolder = args[0];
             if (part == "" || part == "cards") { WhatsApp(); Discord(); Browser(); Filters(); Kinds(); ManyEmojiCards(); Config(); MoreSettings(); Languages(args.Length > 0 ? args[0] : "src\\lang"); Pictures(); Clicks(); BadgePlace(); GlassTint(); }
             if (part == "" || part == "ring") { RingWindow(); RingWindowMoves(); RingWindowSlow(); RingCard(); }
             if (part == "" || part == "island") Island();
@@ -69,8 +72,11 @@ namespace BetterNotifications
             if (part == "" || part == "wallpaper") WallpaperTests();
             if (part == "" || part == "preview") PreviewTests();
             if (part == "" || part == "lyrics") LyricsTests();
+            if (part == "" || part == "quick") QuickTests();
             if (part == "" || part == "notespage") NotesPageTests();
             if (part == "" || part == "calendar") CalendarPageTests();
+            if (part == "" || part == "search") SearchTests();
+            if (part == "" || part == "tools") ToolsTests();
             int link;
             if (part == "") IslandLink(-1);
             else if (part.StartsWith("link") && int.TryParse(part.Substring(4), out link)) IslandLink(link);

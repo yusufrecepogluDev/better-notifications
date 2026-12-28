@@ -435,6 +435,7 @@ namespace BetterNotifications
             for (int i = 0; i < 50 && grown >= 50; i++) { System.Threading.Thread.Sleep(100); grown = handles() - before; }
             if (atOnce >= 50) Console.WriteLine("Handles after 200 starts and stops: " + atOnce + " more at once, " + grown + " later");
             Eq(true, grown < 50, "200 starts and stops leak no handles (grew by " + grown + ")");
+            for (int i = 0; i < 50 && GetGuiResources(me.Handle, 1) - windows >= 5; i++) System.Threading.Thread.Sleep(100);       // these too
             Eq(true, GetGuiResources(me.Handle, 1) - windows < 5, "and no windows");
             w.Start(); w.Start();
             w.Keys = false; w.Keys = true;

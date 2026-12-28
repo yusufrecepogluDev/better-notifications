@@ -233,6 +233,10 @@ namespace BetterNotifications
         public string Id = "", Name = "";
         public float Level;
         public bool Muted;
+        // For the quick page, which also writes
+        public virtual void SetLevel(float level) { }
+        public virtual void SetMuted(bool muted) { }
+        public virtual bool ReadNow(out float level, out bool muted) { level = Level; muted = Muted; return false; }
         public virtual void Dispose() { }
     }
 
@@ -351,6 +355,10 @@ namespace BetterNotifications
             VolumeEvents events;                // held here so it lives as long as Windows may call it
             IntPtr callback;
 
+            public override void SetLevel(float level) { Volume.SetOwn(Control, level); }
+            public override void SetMuted(bool muted) { Volume.SetOwn(Control, muted); }
+            public override bool ReadNow(out float level, out bool muted) { Control.GetMasterVolumeLevelScalar(out level); Control.GetMute(out muted); return true; }
+
             public void Listen(VolumeEvents e)
             {
                 events = e;
@@ -451,7 +459,7 @@ namespace BetterNotifications
         // Power and brightness as Windows tells them; tests tell their own
         internal Func<bool> Battery = HasBattery;
         internal Func<PowerNow> State = WindowsPower;
-        internal Func<Action<int>, IDisposable> OpenBrightness = heard => BrightnessEvents.Open(heard);      // in a lambda: WMI is loaded only when it runs
+        internal Func<Action<int>, IDisposable> OpenBrightness = heard => BrightnessEvents.Open((screen, level) => heard(level));      // in a lambda: WMI is loaded only when it runs
 
         /// <summary>Which sources are opened at all; may change while running.</summary>
         public void Want(bool output, bool microphone, bool power, bool light)
@@ -489,7 +497,9 @@ namespace BetterNotifications
         internal Func<int, bool?> ReadOwn = Own;                // null unless it is certain
         internal Func<bool> ShiftOff = ShiftTurnsCapsOff;
 
-        public StatusWatch(Action<Action> post) : this(post, () => new CoreSound()) { }
+        internal static ISound MakeSound() { return new CoreSound(); }
+
+        public StatusWatch(Action<Action> post) : this(post, MakeSound) { }
 
         internal StatusWatch(Action<Action> post, Func<ISound> sound) { this.post = post; makeSound = sound; }
 
@@ -810,29 +820,31 @@ namespace BetterNotifications
         }
 
         /// <summary>In a class of its own, so System.Management is only loaded when this is used.</summary>
-        sealed class BrightnessEvents : IDisposable
+        internal sealed class BrightnessEvents : IDisposable
         {
             System.Management.ManagementEventWatcher watcher;
 
+            /// <param name="heard">the screen's InstanceName and its level</param>
             /// <returns>null when this PC has no screen whose brightness Windows sets</returns>
-            public static IDisposable Open(Action<int> heard)
+            public static IDisposable Open(Action<string, int> heard)
             {
                 int now = -1;
-                using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
+                string screen = null;
+                using (var q = new System.Management.ManagementObjectSearcher("root\\wmi", "SELECT InstanceName, CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
                     try
                     {
                         using (var all = q.Get())
-                            foreach (System.Management.ManagementObject o in all) using (o) now = Convert.ToInt32(o["CurrentBrightness"]);
+                            foreach (System.Management.ManagementObject o in all) using (o) { screen = Convert.ToString(o["InstanceName"]); now = Convert.ToInt32(o["CurrentBrightness"]); }
                     }
                     catch (System.Management.ManagementException) { }       // "not supported": no such screen
                 if (now < 0) return null;
                 var w = new System.Management.ManagementEventWatcher("root\\wmi", "SELECT * FROM WmiMonitorBrightnessEvent");
                 w.EventArrived += (s, e) =>
                 {
-                    try { heard(Convert.ToInt32(e.NewEvent["Brightness"])); } catch (Exception) { }
+                    try { heard(Convert.ToString(e.NewEvent["InstanceName"]), Convert.ToInt32(e.NewEvent["Brightness"])); } catch (Exception) { }
                 };
                 w.Start();
-                heard(now);
+                heard(screen, now);
                 return new BrightnessEvents { watcher = w };
             }
 
