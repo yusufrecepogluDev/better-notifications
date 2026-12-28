@@ -97,11 +97,28 @@ namespace BetterNotifications
         [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = true)]
         static extern int SHCreateItemFromParsingName(string path, IntPtr ctx, [In] ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object item);
 
-        static object Item(string id)
+        static object Item(string id) { return Named("shell:AppsFolder\\" + id); }
+
+        static object Named(string name)
         {
             var iid = new Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe");
             object o;
-            return SHCreateItemFromParsingName("shell:AppsFolder\\" + id, IntPtr.Zero, ref iid, out o) == 0 ? o : null;
+            return SHCreateItemFromParsingName(name, IntPtr.Zero, ref iid, out o) == 0 ? o : null;
+        }
+
+        /// <summary>The picture of a program file or of an installed app, for the caller to dispose, or null. Any STA thread; may be slow.</summary>
+        public static Bitmap Picture(string file, string id, int size)
+        {
+            object o = null;
+            try
+            {
+                var f = (o = id != null ? Item(id) : Named(file)) as IShellItemImageFactory;
+                IntPtr h;
+                if (f == null || f.GetImage(new Native.SIZE(size, size), 4 /* icon only */, out h) != 0) return null;
+                try { return FromHBitmap(h); } finally { Native.DeleteObject(h); }
+            }
+            catch (Exception) { return null; }
+            finally { if (o != null) Marshal.ReleaseComObject(o); }
         }
 
         /// <summary>The app's Start menu name, or null if Windows does not know the app.</summary>
@@ -161,6 +178,28 @@ namespace BetterNotifications
             return null;
         }
 
+        /// <summary>
+        /// For some icons, mostly those of program files, Windows gives the colours without the transparency worked in, which would
+        /// leave coloured dots along the edges: a colour stronger than its alpha tells.
+        /// </summary>
+        internal static unsafe void Premultiply(BitmapData d)
+        {
+            bool plain = false, seen = false;
+            for (int y = 0; y < d.Height && !plain; y++)
+            {
+                byte* p = (byte*)d.Scan0 + y * d.Stride;
+                for (int x = 0; x < d.Width; x++, p += 4) { if (p[3] != 0) seen = true; if (p[3] != 0 && (p[0] > p[3] || p[1] > p[3] || p[2] > p[3])) { plain = true; break; } }
+            }
+            if (!plain && seen) return;
+            for (int y = 0; y < d.Height; y++)
+            {
+                byte* p = (byte*)d.Scan0 + y * d.Stride;
+                for (int x = 0; x < d.Width; x++, p += 4)
+                    if (!plain) p[3] = (byte)((p[0] | p[1] | p[2]) != 0 ? 255 : 0);       // a very old icon has no alpha at all
+                    else for (int i = 0; i < 3; i++) p[i] = (byte)((p[i] * p[3] + 127) / 255);
+            }
+        }
+
         /// <summary>Image.FromHbitmap drops transparency; copy the 32-bit pixels as they are.</summary>
         static Bitmap FromHBitmap(IntPtr h)
         {
@@ -172,7 +211,7 @@ namespace BetterNotifications
                 var d = dst.LockBits(r, ImageLockMode.WriteOnly, PixelFormat.Format32bppPArgb);
                 IntPtr dc = Native.GetDC(IntPtr.Zero);
                 try { Native.GetDIBits(dc, h, 0, (uint)r.Height, d.Scan0, ref bmi, 0); }
-                finally { Native.ReleaseDC(IntPtr.Zero, dc); dst.UnlockBits(d); }
+                finally { Native.ReleaseDC(IntPtr.Zero, dc); Premultiply(d); dst.UnlockBits(d); }
                 return dst;
             }
         }

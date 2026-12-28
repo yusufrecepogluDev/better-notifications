@@ -29,6 +29,7 @@ Windows, oyun oynarken bildirimlerini gizler. Better Notifications onları oyunu
 - **Kullandığın uygulamalarla çalışır.** WhatsApp, Discord, Telegram, tarayıcılar ve Windows bildirimi gönderen her şey.
 - **Hafiftir.** Arka planda yaklaşık 30 MB bellek kullanır, işlemciye neredeyse hiç yük bindirmez.
 - **Üstte küçük bir ada.** İstersen çalanı gösterir ve Discord denetimlerini sunar. Bkz. *Ada*.
+- **Altta bir dock.** Açarsan sabitlediğin ve çalışan uygulamalar, fare alt kenarda durunca gelen bir simge şeridinde görünür. Odağı hiç almaz, oyunların üstüne çıkmaz. Windows görev çubuğu olduğu gibi kalır.
 
 ## Oyun içinde
 

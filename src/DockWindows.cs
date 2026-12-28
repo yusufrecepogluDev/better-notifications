@@ -1,0 +1,372 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+namespace BetterNotifications
+{
+    /// <summary>The real windows, programs and icons. What may be slow is done on one worker thread that ends when there is nothing left to do.</summary>
+    sealed class DockWorld : IDockWorld
+    {
+        readonly Action<Action> post;
+        readonly Dictionary<IntPtr, TopWindow> known = new Dictionary<IntPtr, TopWindow>();
+        readonly Dictionary<string, string> steady = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        /// <param name="post">runs something on the UI thread</param>
+        public DockWorld(Action<Action> post) { this.post = post; }
+
+        public long Now { get { return Recent.Ticks(); } }
+
+        public List<TopWindow> Windows()
+        {
+            var list = WindowList.ForDock(known);
+            foreach (var w in list)
+            {
+                string s;
+                if (!steady.TryGetValue(w.Path, out s))
+                {
+                    if (steady.Count > 200) steady.Clear();
+                    steady[w.Path] = s = DockRules.Steady(w.Path, File.Exists);
+                }
+                w.Path = s;
+            }
+            return list;
+        }
+
+        public IntPtr Front { get { return AppFocus.Front; } }
+        public void Raise(IntPtr h) { AppFocus.RaiseWithDialog(h); }
+        public void Minimize(IntPtr h) { AppFocus.Minimize(h); }
+
+        [DllImport("user32.dll", EntryPoint = "PostMessageW", SetLastError = true)] static extern bool PostMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+
+        public void Close(TopWindow w)
+        {
+            uint pid;
+            GetWindowThreadProcessId(w.Handle, out pid);
+            if (pid != (uint)w.Pid) return;       // gone, and its number belongs to another window now
+            Native.AllowSetForegroundWindow(w.Pid);       // for its question about unsaved work
+            if (!PostMessage(w.Handle, 0x10 /* WM_CLOSE */, IntPtr.Zero, IntPtr.Zero)) Log.Write("Dock: a window could not be asked to close: " + Marshal.GetLastWin32Error());
+        }
+
+        // ------------------------------------------------------------------ the worker
+
+        readonly Queue<Action> jobs = new Queue<Action>();
+        bool working;
+
+        void Later(Action job)
+        {
+            lock (jobs)
+            {
+                jobs.Enqueue(job);
+                if (working) return;
+                working = true;
+            }
+            var t = new Thread(Work) { IsBackground = true, Name = "Dock" };
+            t.SetApartmentState(ApartmentState.STA);       // the shell wants it
+            t.Start();
+        }
+
+        void Work()
+        {
+            for (;;)
+            {
+                Action job;
+                lock (jobs)
+                {
+                    if (jobs.Count == 0) { working = false; return; }
+                    job = jobs.Dequeue();
+                }
+                job();       // each one catches its own errors
+            }
+        }
+
+        // ------------------------------------------------------------------ icon and name
+
+        public void Look(DockPin what, int px, Action<DockInfo> done)
+        {
+            Later(() =>
+            {
+                var info = new DockInfo();
+                try { info = Find(what, px); } catch (Exception ex) { Log.Write("Dock: an app could not be looked up: " + ex.GetType().Name); }
+                post(() => done(info));
+            });
+        }
+
+        internal static DockInfo Find(DockPin what, int px)
+        {
+            var info = new DockInfo();
+            string known = Installed(what);
+            bool byId = known != null || DockRules.ById(what.AppId, what.Path);
+            string file = byId ? "" : RealPath(what.Path);
+            info.Gone = byId ? known == null : !File.Exists(file);
+            if (px <= 0) return info;
+            if (byId) { info.Name = known ?? ""; info.Icon = known == null ? null : AppCatalog.Picture(null, what.AppId, px); }
+            if (info.Icon == null && file.Length == 0 && what.Path.Length > 0) file = RealPath(what.Path);
+            if (info.Icon == null && File.Exists(file)) info.Icon = AppCatalog.Picture(file, null, px);
+            if (info.Name.Length == 0 && file.Length > 0 && File.Exists(file)) info.Name = Title(file);
+            return info;
+        }
+
+        /// <summary>
+        /// The name of the installed app the id belongs to, else null. Preferred to the program of the window, which may be only a part
+        /// of the app (Steam's windows belong to a helper). A shortcut with arguments of its own is started as it is.
+        /// </summary>
+        static string Installed(DockPin what) { return what.AppId.Length > 0 && what.Args.Length == 0 ? AppCatalog.NameOf(what.AppId) : null; }
+
+        /// <summary>What the program calls itself, if that is a name and not a sentence.</summary>
+        static string Title(string file)
+        {
+            string d = null;
+            try { d = FileVersionInfo.GetVersionInfo(file).FileDescription; } catch (Exception) { }
+            d = (d ?? "").Trim();
+            return d.Length > 0 && d.Length <= 60 ? d : Path.GetFileNameWithoutExtension(file);
+        }
+
+        /// <summary>The program of the newest version, for a path with a star in place of the version. "" if there is none.</summary>
+        internal static string RealPath(string path)
+        {
+            string folder, program;
+            if (!DockRules.SplitSteady(path, out folder, out program)) return path;
+            string best = "";
+            Version newest = null;
+            try
+            {
+                foreach (var d in Directory.GetDirectories(folder, "app-*"))
+                {
+                    Version v;
+                    string f = Path.Combine(d, program);
+                    if (!Version.TryParse(Path.GetFileName(d).Substring(4), out v)) v = new Version(0, 0);
+                    if ((newest == null || v > newest) && File.Exists(f)) { best = f; newest = v; }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            return best;
+        }
+
+        // ------------------------------------------------------------------ start
+
+        public void Start(DockPin what, Action<bool> done)
+        {
+            Native.AllowSetForegroundWindow(-1);       // the click was ours, so we may pass the right on
+            Later(() =>
+            {
+                bool ok = false;
+                try { ok = Run(what); } catch (Exception ex) { Log.Write("Dock: an app could not be started: " + ex.GetType().Name); }
+                post(() => done(ok));
+            });
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        struct STARTUPINFO { public int cb; public string a, desktop, title; public int x, y, w, h, cx, cy, fill, flags; public short show, b; public IntPtr c, i, o, e; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct PROCESS_INFORMATION { public IntPtr Process, Thread; public int Pid, Tid; }
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, EntryPoint = "CreateProcessW")]
+        static extern bool CreateProcess(string app, StringBuilder line, IntPtr pa, IntPtr ta, bool inherit, uint flags, IntPtr env, string dir, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+        [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+        static bool Elevated
+        {
+            get { using (var me = System.Security.Principal.WindowsIdentity.GetCurrent()) return new System.Security.Principal.WindowsPrincipal(me).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator); }
+        }
+
+        /// <summary>With the rights the user has: if we run as administrator, the desktop starts it, and then without arguments.</summary>
+        static bool Run(DockPin what)
+        {
+            string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
+            bool installed = Installed(what) != null;
+            if (installed || DockRules.ById(what.AppId, what.Path))
+            {
+                if (!installed) return false;       // asking for an app that Windows does not know would open a folder window instead
+                if (what.AppId.IndexOf('!') > 0) { Opener.StartApp(what.AppId, null); return true; }
+                return Launch(explorer, "\"shell:AppsFolder\\" + what.AppId + "\"");
+            }
+            string file = RealPath(what.Path), folder, program;
+            if (!File.Exists(file)) return false;
+            if (Elevated) return Launch(explorer, "\"" + file + "\"");
+            return DockRules.SplitSteady(what.Path, out folder, out program) ? Launch(folder + @"\Update.exe", "--processStart \"" + program + "\"") : Launch(file, what.Args);
+        }
+
+        static bool Launch(string file, string args)
+        {
+            // We run below normal, see Program.GameFirst. A program started the easy way would inherit that, a game too.
+            const uint Normal = 0x20;
+            const int NeedsElevation = 740;
+            string dir = Path.GetDirectoryName(file);
+            var si = new STARTUPINFO();
+            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
+            PROCESS_INFORMATION pi;
+            if (CreateProcess(file, new StringBuilder("\"" + file + "\"" + (args.Length > 0 ? " " + args : "")), IntPtr.Zero, IntPtr.Zero, false, Normal, IntPtr.Zero, dir, ref si, out pi))
+            {
+                CloseHandle(pi.Thread); CloseHandle(pi.Process);
+                return true;
+            }
+            int error = Marshal.GetLastWin32Error();
+            if (error != NeedsElevation) { Log.Write("Dock: an app could not be started: " + error); return false; }
+            using (Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = true, WorkingDirectory = dir })) { }      // Windows asks the user first
+            return true;
+        }
+
+        // ------------------------------------------------------------------ shortcuts
+
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellLink
+        {
+            [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int max, IntPtr find, int flags);
+            void GetIDList(); void SetIDList(); void GetDescription(); void SetDescription(); void GetWorkingDirectory(); void SetWorkingDirectory();
+            [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int max);
+        }
+
+        public void Read(string[] files, Action<List<DockPin>> done)
+        {
+            Later(() =>
+            {
+                var found = new List<DockPin>();
+                foreach (var f in files)
+                    try { var p = ReadOne(f); if (p != null) found.Add(p); }
+                    catch (Exception ex) { Log.Write("Dock: a shortcut could not be read: " + ex.GetType().Name); }
+                post(() => done(found));
+            });
+        }
+
+        /// <summary>What is pinned is what the shortcut leads to, so the shortcut itself may go.</summary>
+        internal static DockPin ReadOne(string file)
+        {
+            if (!DockRules.CanPin(file) || !File.Exists(file)) return null;
+            if (!file.EndsWith(".lnk", StringComparison.OrdinalIgnoreCase)) return DockRules.FromTarget(file, "", "", Title(file), File.Exists);
+            object o = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+            try
+            {
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)o).Load(file, 0);
+                var link = (IShellLink)o;
+                StringBuilder path = new StringBuilder(1024), args = new StringBuilder(4096);
+                link.GetPath(path, path.Capacity, IntPtr.Zero, 0);
+                link.GetArguments(args, args.Capacity);
+                return DockRules.FromTarget(path.ToString(), args.ToString(), WindowList.AppIdIn(o), Path.GetFileNameWithoutExtension(file), File.Exists);
+            }
+            finally { Marshal.ReleaseComObject(o); }
+        }
+    }
+
+    /// <summary>
+    /// Tells when windows come, go or change places, gathered for a moment, so that a burst counts once. No polling. Without the dock
+    /// there is none of this.
+    /// </summary>
+    sealed class DockWatch : IDisposable
+    {
+        delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time);
+        [DllImport("user32.dll")] static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
+        [DllImport("user32.dll")] static extern bool UnhookWinEvent(IntPtr hook);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint what);
+        [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int GetWindowLong(IntPtr h, int index);
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Native.RECT r);
+
+        public const int GatherMs = 100, AgainMs = 1000;
+        const uint Foreground = 3, Destroy = 0x8001, Show = 0x8002, Hide = 0x8003, Location = 0x800B, Cloaked = 0x8017, Uncloaked = 0x8018;
+
+        internal static int Hooks;       // in all, for the tests
+
+        readonly System.Windows.Forms.Timer gather = new System.Windows.Forms.Timer { Interval = GatherMs }, again = new System.Windows.Forms.Timer { Interval = AgainMs };
+        readonly List<IntPtr> hooks = new List<IntPtr>();
+        readonly WinEventProc proc;       // held, or it is collected while Windows still calls it
+        readonly Func<IntPtr, bool> ours;
+        IntPtr front, bar, taskbar;
+
+        /// <summary>Another window came to the front. At once: a game must not wait.</summary>
+        public event Action Fronted;
+        /// <summary>Something else changed.</summary>
+        public event Action Moved;
+
+        /// <param name="ours">whether a window is one that the dock shows; one that is gone cannot be asked any more</param>
+        public DockWatch(Func<IntPtr, bool> ours)
+        {
+            this.ours = ours;
+            proc = On;
+            Hook(Foreground, Foreground, 0, 0);
+            Hook(Destroy, Hide, 0, 0);
+            Hook(Cloaked, Uncloaked, 0, 0);
+            FollowFront();
+            gather.Tick += delegate { gather.Stop(); if (Moved != null) Moved(); };
+            again.Tick += delegate { again.Stop(); if (Moved != null) Moved(); };       // a window that got its title late, a game that took its time
+        }
+
+        IntPtr Hook(uint from, uint to, uint pid, uint thread)
+        {
+            const uint SkipOwnProcess = 2;
+            IntPtr h = SetWinEventHook(from, to, IntPtr.Zero, proc, pid, thread, SkipOwnProcess);
+            if (h != IntPtr.Zero) { hooks.Add(h); Hooks++; }
+            return h;
+        }
+
+        void Unhook(ref IntPtr h)
+        {
+            if (h != IntPtr.Zero && hooks.Remove(h)) { UnhookWinEvent(h); Hooks--; }
+            h = IntPtr.Zero;
+        }
+
+        /// <summary>Moves are listened to only from the window in front, which may fill the screen (F11), and from a taskbar that comes and goes.</summary>
+        void FollowFront()
+        {
+            Unhook(ref front);
+            uint pid;
+            IntPtr h = Native.GetForegroundWindow();
+            uint thread = h == IntPtr.Zero ? 0 : GetWindowThreadProcessId(h, out pid);
+            if (thread == 0) return;
+            GetWindowThreadProcessId(h, out pid);
+            front = Hook(Location, Location, pid, thread);
+        }
+
+        /// <param name="on">the taskbar keeps no room of its own, so it may slide out where the dock is</param>
+        public void FollowTaskbar(bool on)
+        {
+            Unhook(ref bar);
+            taskbar = on ? FindWindow("Shell_TrayWnd", null) : IntPtr.Zero;
+            if (taskbar == IntPtr.Zero) return;
+            uint pid, thread = GetWindowThreadProcessId(taskbar, out pid);
+            if (thread != 0) bar = Hook(Location, Location, pid, thread);
+        }
+
+        /// <summary>Where the taskbar that is followed is now. It is only looked at, never touched.</summary>
+        public Rectangle Taskbar
+        {
+            get
+            {
+                Native.RECT r;
+                return taskbar != IntPtr.Zero && GetWindowRect(taskbar, out r) ? Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom) : Rectangle.Empty;
+            }
+        }
+
+        void On(IntPtr hook, uint evt, IntPtr hwnd, int idObject, int idChild, uint thread, uint time)
+        {
+            if (hooks.Count == 0 || hwnd == IntPtr.Zero || idObject != 0 || idChild != 0) return;
+            if (evt == Foreground)
+            {
+                FollowFront();
+                if (Fronted != null) Fronted();
+                again.Stop(); again.Start();
+            }
+            else if (evt == Location) { if (hwnd != taskbar && hwnd != Native.GetForegroundWindow()) return; }
+            else if (evt == Show || evt == Uncloaked)
+            {
+                if (GetAncestor(hwnd, 2) != hwnd || (GetWindowLong(hwnd, -20) & 0x80) != 0) return;       // a part of a window; a tool window: tooltips and menus come all the time
+                again.Stop(); again.Start();
+            }
+            else if (!ours(hwnd)) return;
+            if (!gather.Enabled) gather.Start();       // not started afresh by each one: in a steady stream it would never end
+        }
+
+        public void Dispose()
+        {
+            foreach (var h in hooks) { UnhookWinEvent(h); Hooks--; }
+            hooks.Clear();
+            gather.Dispose(); again.Dispose();
+        }
+    }
+}

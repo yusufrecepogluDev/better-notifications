@@ -42,9 +42,9 @@ namespace BetterNotifications.Ui
     /// </summary>
     class SettingsWindow : Window
     {
-        static readonly string[] Pages = { "apps", "card", "alert", "game", "island", "general", "about" };
-        static readonly string[] Glyphs = { "\uE80A", "\uE8BD", "\uE767", "\uE7FC", "\uE7F6", "\uE713", "\uE946" };
-        static readonly uint[] Tints = { 0xFF3B30, 0x34C759, 0xFF2D55, 0xFF9500, 0x30B0C7, 0x8E8E93, 0x5856D6 };
+        static readonly string[] Pages = { "apps", "card", "alert", "game", "island", "dock", "general", "about" };
+        static readonly string[] Glyphs = { "\uE80A", "\uE8BD", "\uE767", "\uE7FC", "\uE7F6", "\uE90E", "\uE713", "\uE946" };
+        static readonly uint[] Tints = { 0xFF3B30, 0x34C759, 0xFF2D55, 0xFF9500, 0x30B0C7, 0x007AFF, 0x8E8E93, 0x5856D6 };
 
         readonly IApp app;
         Settings S { get { return app.Settings; } }
@@ -307,6 +307,7 @@ namespace BetterNotifications.Ui
                 case "alert": AlertPage(); break;
                 case "game": GamePage(); break;
                 case "island": IslandSettingsPage(); break;
+                case "dock": DockSettingsPage(); break;
                 case "general": GeneralPage(); break;
                 default: AboutPage(); break;
             }
@@ -826,6 +827,18 @@ namespace BetterNotifications.Ui
             disconnect.Click += delegate { app.DiscordDisconnect(); };
             buttons.Children.Add(connect); buttons.Children.Add(disconnect);
             linkHelp = Row(Lang.T("island.link"), DiscordText(), buttons);
+        }
+
+        void DockSettingsPage()
+        {
+            Heading(Lang.T("page.dock"), null, false, false);
+            Group(null);
+            Switch("dock.on", () => S.Dock, v => S.Dock = v);
+            Choice("dock.mode", Options("dock.mode", "auto", "always"), () => (int)S.DockMode, n => S.DockMode = (DockMode)n);
+            Choice("dock.size", Options("dock.size", "small", "medium", "large"), () => S.DockSize, n => S.DockSize = n);
+            Group(null);
+            Row(Lang.T("dock.pins"), Lang.T("dock.pins.help"), null);
+            Row(Lang.T("dock.taskbar"), Lang.T("dock.taskbar.help"), null);
         }
 
         TextBlock linkHelp, secretHelp;

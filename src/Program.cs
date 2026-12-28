@@ -60,6 +60,7 @@ namespace BetterNotifications
         {
             if (a[0] == "--make-icon") { Mark.SaveIco(a[1]); return; }
             if (a[0] == "--make-island") { if (a.Length > 2) Lang.Use(a[2]); IslandShots.Make(a[1], null); return; }       // optional language, for the README pictures
+            if (a[0] == "--make-dock") { if (a.Length > 2) Lang.Use(a[2]); DockShots.Make(a[1]); return; }
             string lang = a.Length > 2 ? a[2] : "en";
             Lang.Use(lang);
             if (a[0] == "--make-card") Card(a[1]);

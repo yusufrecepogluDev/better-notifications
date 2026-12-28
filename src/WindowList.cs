@@ -108,6 +108,80 @@ namespace BetterNotifications
             return list;
         }
 
+        /// <summary>
+        /// Whether a window counts as a window of an app, as in Alt+Tab: seen, with a title, no tool window, and not owned by another
+        /// one, unless it asks for a place on the taskbar. Cloaked ones are asleep, or on another virtual desktop. Pure.
+        /// </summary>
+        public static bool Counts(bool visible, bool owned, int style, bool cloaked, bool titled)
+        {
+            const int Tool = 0x80, NoActivate = 0x08000000, AppWindow = 0x40000;
+            if (!visible || cloaked || !titled || (style & Tool) != 0) return false;
+            return (style & AppWindow) != 0 || (!owned && (style & NoActivate) == 0);
+        }
+
+        static readonly string[] NoApp = { "Progman", "WorkerW", "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "XamlExplorerHostIslandWindow", "NotifyIconOverflowWindow" };
+
+        /// <summary>The windows that count, front to back. Path and id of the ones in "known" are not asked for again; it holds the ones found afterwards.</summary>
+        public static List<TopWindow> ForDock(Dictionary<IntPtr, TopWindow> known)
+        {
+            var list = new List<TopWindow>();
+            uint mine = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            EnumWindows(delegate(IntPtr h, IntPtr p)
+            {
+                if (!IsWindowVisible(h)) return true;
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == mine) return true;
+                int cloaked;
+                var title = new StringBuilder(256);
+                if (!Counts(true, GetWindow(h, 4) != IntPtr.Zero, GetWindowLong(h, -20), DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0, GetWindowText(h, title, 256) > 0)) return true;
+                TopWindow had;
+                if (!known.TryGetValue(h, out had) || had.Pid != (int)pid) had = null;
+                var w = new TopWindow { Handle = h, Pid = (int)pid, Title = title.ToString().Trim() };
+                if (had != null) { w.ClassName = had.ClassName; w.Path = had.Path; }
+                else
+                {
+                    var cls = new StringBuilder(64);
+                    GetClassName(h, cls, 64);
+                    w.ClassName = cls.ToString();
+                    w.Path = PathOf(pid);
+                }
+                if (Array.IndexOf(NoApp, w.ClassName) >= 0) return true;
+                if (had != null && had.AppId.Length > 0) w.AppId = had.AppId;
+                else
+                {
+                    string again;
+                    w.AppId = AppIdOf(h, out again);
+                    // Steam's windows belong to a helper that is no use on its own; they name the program to start
+                    if (w.AppId.Length > 0) w.Path = DockRules.Relaunch(again, w.Path, System.IO.File.Exists);
+                }
+                // The frame around a Store app belongs to another program: without the app's own id there is nothing to show yet
+                bool frame = w.Path.EndsWith("\\ApplicationFrameHost.exe", StringComparison.OrdinalIgnoreCase);
+                if (w.AppId.Length == 0 && !frame && w.Path.IndexOf("\\Windows", StringComparison.OrdinalIgnoreCase) >= 0) w.AppId = PackageId(pid);
+                if (!frame || w.AppId.Length > 0) list.Add(w);
+                return true;
+            }, IntPtr.Zero);
+            known.Clear();
+            foreach (var w in list) known[w.Handle] = w;
+            return list;
+        }
+
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref int length, StringBuilder id);
+
+        /// <summary>The AppUserModelID of a program from the Store, else "".</summary>
+        static string PackageId(uint pid)
+        {
+            IntPtr h = OpenProcess(0x1000, false, pid);
+            if (h == IntPtr.Zero) return "";
+            try
+            {
+                int n = 256;
+                var id = new StringBuilder(n);
+                return GetApplicationUserModelId(h, ref n, id) == 0 ? id.ToString() : "";
+            }
+            finally { CloseHandle(h); }
+        }
+
         static DateTime StartOf(int pid)
         {
             try { using (var p = System.Diagnostics.Process.GetProcessById(pid)) return p.StartTime; } catch (Exception) { return DateTime.MinValue; }
@@ -122,21 +196,42 @@ namespace BetterNotifications
         }
 
         /// <summary>The window's own AppUserModelID, if it set one (as a browser's web app does), else "".</summary>
-        static string AppIdOf(IntPtr h)
+        static string AppIdOf(IntPtr h) { string again; return AppIdOf(h, out again); }
+
+        /// <param name="again">how the window wants its app to be started when it is pinned, or ""</param>
+        static string AppIdOf(IntPtr h, out string again)
         {
+            again = "";
             IPropertyStore store = null;
             try
             {
                 var iid = PropertyStoreId;
-                if (SHGetPropertyStoreForWindow(h, ref iid, out store) != 0 || store == null) return "";
+                if (SHGetPropertyStoreForWindow(h, ref iid, out store) != 0) return "";
+                again = TextIn(store, 2);
+                return AppIdIn(store);
+            }
+            catch (Exception) { return ""; }
+            finally { if (store != null) try { Marshal.ReleaseComObject(store); } catch (Exception) { } }
+        }
+
+        /// <summary>The AppUserModelID that a window or a shortcut carries, else "".</summary>
+        internal static string AppIdIn(object from) { return TextIn(from, 5); }
+
+        /// <param name="what">which of the AppUserModel properties</param>
+        static string TextIn(object from, uint what)
+        {
+            try
+            {
+                var store = from as IPropertyStore;
+                if (store == null) return "";
                 var key = AppUserModelId;
+                key.Pid = what;
                 PROPVARIANT pv;
                 if (store.GetValue(ref key, out pv) != 0) return "";
                 try { return (pv.Vt == 31 || pv.Vt == 8) && pv.Ptr != IntPtr.Zero ? (Marshal.PtrToStringUni(pv.Ptr) ?? "") : ""; }
                 finally { PropVariantClear(ref pv); }
             }
             catch (Exception) { return ""; }
-            finally { if (store != null) try { Marshal.ReleaseComObject(store); } catch (Exception) { } }
         }
 
         static string PathOf(uint pid)

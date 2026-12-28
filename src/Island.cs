@@ -533,7 +533,7 @@ namespace BetterNotifications
         // ------------------------------------------------------------------ a game in front
 
         /// <summary>A window that fills the main screen is in front. Another screen does not count, except for old exclusive fullscreen.</summary>
-        static bool GameInFront()
+        internal static bool GameInFront()
         {
             if (Native.IsExclusiveFullscreen()) return true;
             if (!Native.IsFullscreenForeground()) return false;

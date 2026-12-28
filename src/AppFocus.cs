@@ -89,6 +89,22 @@ namespace BetterNotifications
         [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
         [DllImport("user32.dll")] static extern void SwitchToThisWindow(IntPtr h, bool alt);
 
+        [DllImport("user32.dll")] static extern IntPtr GetLastActivePopup(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint what);
+
+        /// <summary>The app window in front; for a dialog of an app, the window it belongs to.</summary>
+        internal static IntPtr Front { get { IntPtr h = Native.GetForegroundWindow(); return h == IntPtr.Zero ? h : GetAncestor(h, 3); } }
+
+        internal static void Minimize(IntPtr h) { ShowWindowAsync(h, 6); }
+
+        /// <summary>As the taskbar does it: a window that waits for its dialog cannot be used, so the dialog comes forward with it.</summary>
+        internal static void RaiseWithDialog(IntPtr h)
+        {
+            IntPtr top = GetLastActivePopup(h);
+            Raise(!IsIconic(h) && top != IntPtr.Zero && IsWindowVisible(top) ? top : h);
+        }
+
         internal static void Raise(IntPtr h)
         {
             Native.AllowSetForegroundWindow(-1);
