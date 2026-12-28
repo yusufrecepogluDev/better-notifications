@@ -22,7 +22,7 @@ namespace BetterNotifications
         public string Version = "";     // the new one, or empty
         public bool Offer, CanInstall;  // the buttons for it
 
-        public bool Working { get { return Step == UpdateStep.Looking || Step == UpdateStep.Loading || Step == UpdateStep.Ready || Step == UpdateStep.Restarting; } }
+        public bool Working { get { return Step == UpdateStep.Looking || Step == UpdateStep.Loading || Step == UpdateStep.Restarting; } }
         public string Say() { return Lang.T("upd." + Step.ToString().ToLowerInvariant(), Version); }
         public string Text() { return (int)Step + "|" + Version + "|" + (Offer ? "1" : "0") + "|" + (CanInstall ? "1" : "0"); }
         public static UpdateView Parse(string s)
@@ -163,7 +163,7 @@ namespace BetterNotifications
         internal Func<DateTime> Now = () => DateTime.UtcNow;
         internal Func<TimeSpan> Uptime = () => clock.Elapsed;       // of the app
         internal Func<bool> Online = System.Net.NetworkInformation.NetworkInterface.GetIsNetworkAvailable;
-        internal Func<bool> Guard;      // leaves the guard behind; the tests start none
+        internal Func<UpdatePlan, bool> Guard;      // leaves the guard behind; the tests start none
         /// <summary>Whether a notice may come now; whether the app may restart now (true: the user asked for it).</summary>
         public Func<bool> MayTell = () => false;
         public Func<bool, bool> MayRestart = byHand => false;
@@ -182,6 +182,9 @@ namespace BetterNotifications
         bool byHand;
         IDisposable hold;               // from the download until the guard has taken over
         Release staged;
+        UpdatePlan plan;                // of the one that is staged
+        TimeSpan askAt;                 // whether there is a network is asked once a minute at most, and not on this thread
+        string cannot = "";             // could not be installed by itself: told instead
         TimeSpan again;                 // earliest next try by itself
         UpdatePlan trial;
         TimeSpan? goodAt, cleanAt;
@@ -193,7 +196,7 @@ namespace BetterNotifications
             this.files = files; this.post = post;
             this.mine = new Version(mine.Major, mine.Minor, mine.Build);
             memory = new UpdateMemory(folder);
-            Guard = () => files.StartGuard(true);
+            Guard = p => files.StartGuard(p, true);
             if (memory.Found != null && memory.Found.Version <= this.mine) memory.Found = null;
             step = Resting();
         }
@@ -223,16 +226,20 @@ namespace BetterNotifications
         }
 
         bool Working { get { return View.Working; } }
+        internal bool Asking { get; private set; }
+        internal bool OnTrial { get { return goodAt.HasValue; } }
+        internal bool Cleaning { get { return cleanAt.HasValue; } }      // a try is still to come
 
         // ------------------------------------------------------------------ after a start
 
         /// <summary>Is this version on trial, or was one taken back? The files are read on a worker thread.</summary>
-        public void Begin()
+        /// <param name="back">the guard started this one after taking the new one back</param>
+        public void Begin(bool back = false)
         {
             Task.Run(() =>
             {
                 UpdatePlan plan;
-                var found = files.Look(out plan);
+                var found = files.Look(out plan, back);
                 if (found == UpdateFound.None) return;
                 // The sign says that the app's messages are being dealt with, so it is given only after a round through them
                 if (found == UpdateFound.Trial) post(() => { trial = plan; goodAt = Uptime() + Trial; Task.Run(() => files.Up(plan)); });
@@ -270,13 +277,28 @@ namespace BetterNotifications
         {
             Settle();
             if (failedNow != null && MayTell()) { var v = failedNow; failedNow = null; Say(false, v); }
-            if (staged != null) { if (step == UpdateStep.Ready && MayRestart(byHand)) Finish(); return; }
-            if (Mode == UpdateMode.Off || Uptime() < First || Working) return;
-            if (Due && Net.Enabled && Online()) { Look(false); return; }
+            if (staged != null)
+            {
+                if (step != UpdateStep.Ready) return;
+                if (!StillWanted) Rest(); else if (MayRestart(byHand)) Finish();
+                return;
+            }
+            if (Mode == UpdateMode.Off || Uptime() < First || Working || Asking) return;
+            if (Due && Net.Enabled && Uptime() >= askAt)
+            {
+                askAt = Uptime() + TimeSpan.FromMinutes(1);
+                Asking = true;
+                Task.Run(Online).ContinueWith(t => post(() =>
+                {
+                    Asking = false;
+                    if (t.Status == TaskStatus.RanToCompletion && t.Result && Mode != UpdateMode.Off && Due && staged == null) Look(false);
+                }));
+                return;
+            }
             var r = Offer;
             if (r == null) return;
             string name = r.Version.ToString();
-            if (Mode == UpdateMode.Install && r.CanInstall && memory.Failed != name)
+            if (Mode == UpdateMode.Install && r.CanInstall && memory.Failed != name && (cannot != name || memory.Told == name))
             {
                 if (Uptime() >= again && Net.Enabled && MayRestart(false)) Install(false);
             }
@@ -288,6 +310,11 @@ namespace BetterNotifications
             }
         }
 
+        /// <summary>What was downloaded by itself is for "by themselves" only: the choice may have changed since.</summary>
+        bool StillWanted { get { return byHand || Mode == UpdateMode.Install; } }
+
+        void Rest() { LetGo(); Go(Resting()); }
+
         void Say(bool isNew, string version) { var h = Tell; if (h != null) h(isNew, version); }
 
         /// <summary>A day has passed, or the clock was set back.</summary>
@@ -298,7 +325,7 @@ namespace BetterNotifications
         /// <param name="asked">by the user, now: then a skipped version counts again</param>
         public void Look(bool asked)
         {
-            if (Working) return;
+            if (Working || staged != null) return;
             if (!Net.Enabled) { if (asked) Go(UpdateStep.Offline); return; }
             memory.Checked = Now();     // before the answer: one that fails is not repeated either
             memory.Save();
@@ -333,6 +360,7 @@ namespace BetterNotifications
         public void Skip()
         {
             if (Offer == null || Working) return;
+            if (staged != null) LetGo();
             memory.Skip = Offer.Version.ToString();
             memory.Save();
             Go(Resting());
@@ -346,6 +374,7 @@ namespace BetterNotifications
         {
             var r = Offer;
             if (r == null || !r.CanInstall || Working) return;
+            if (staged != null) { byHand |= asked; if (MayRestart(byHand)) Finish(); return; }      // it waits for a quiet moment
             byHand = asked;
             if (!Net.Enabled) { Trouble_(UpdateStep.Offline); return; }
             hold = files.Lock();
@@ -354,14 +383,19 @@ namespace BetterNotifications
             Task.Run(async () =>
             {
                 // Leftovers of an earlier try are ours to delete: we hold the lock
-                if (!files.CleanHeld() || !files.CanWrite()) throw new UnauthorizedAccessException();
+                if (!files.CleanHeld()) throw new UnauthorizedAccessException();
+                var p = files.Begin(mine, r.Version, r.Sha256);
+                if (!files.CanWrite()) throw new UnauthorizedAccessException();
                 var data = await Fetch(r).ConfigureAwait(false);
                 if (data == null || data.Length != r.Size || !files.Stage(data, r.Size, r.Sha256, r.Version)) throw new BadUpdate();
+                return p;
             }).ContinueWith(t => post(() =>
             {
                 if (gone.IsCancellationRequested) return;       // Dispose has let go of everything
                 if (t.IsFaulted || t.IsCanceled) { LetGo(); Trouble_(WhyNot(t)); return; }
                 staged = r;
+                plan = t.Result;
+                if (!StillWanted) { Rest(); return; }
                 Go(UpdateStep.Ready);
                 if (MayRestart(byHand)) Finish();
             }));
@@ -385,11 +419,12 @@ namespace BetterNotifications
         void Finish()
         {
             var r = staged;
+            var p = plan;
             Go(UpdateStep.Restarting);
-            Task.Run(() => { files.Prepare(mine, r.Version); return Guard(); }).ContinueWith(t => post(() =>
+            Task.Run(() => { if (!files.Prepare(p)) throw new BadUpdate(); return Guard(p); }).ContinueWith(t => post(() =>
             {
                 if (gone.IsCancellationRequested) return;
-                if (t.IsFaulted || !t.Result) { LetGo(); Trouble_(UpdateStep.Folder); return; }
+                if (t.IsFaulted || !t.Result) { LetGo(); Trouble_(t.IsFaulted ? WhyNot(t) : UpdateStep.Folder); return; }
                 staged = null;
                 Log.Write("Leaving for version " + r.Version + ".");
                 var h = Leave; if (h != null) h();        // the lock stays until this process has ended
@@ -410,6 +445,7 @@ namespace BetterNotifications
             Log.Write("Update not installed: " + why);
             Go(why);
             if (byHand) { var h = Trouble; if (h != null) h(); }
+            else if ((why == UpdateStep.Folder || why == UpdateStep.Bad) && Offer != null) cannot = Offer.Version.ToString();
         }
 
         public void Dispose()

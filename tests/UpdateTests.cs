@@ -20,9 +20,9 @@ namespace BetterNotifications
                 string src = Path.GetDirectoryName(Path.GetFullPath(langDir));
                 app110 = StandIn(dir, src, "1.1.0"); app120 = StandIn(dir, src, "1.2.0");
             });
-            foreach (var test in new Action[] { UpdateRelease, UpdateAddresses, UpdateStage, UpdatePowerCuts, UpdateOneAtATime, UpdateLooks, UpdateTells, UpdateInstalls, UpdateRefuses, UpdateByItself, UpdateSwitchOff, UpdateAfterTrial, UpdateSettings, UpdateWindow, UpdateReminders }) test();
+            foreach (var test in new Action[] { UpdateRelease, UpdateAddresses, UpdateStage, UpdatePowerCuts, UpdatePlanted, UpdateGuardChecks, UpdateOneAtATime, UpdateLooks, UpdateTells, UpdateInstalls, UpdateRefuses, UpdateByItself, UpdateSwapped, UpdateChangedMind, UpdateCannot, UpdateSwitchOff, UpdateAfterTrial, UpdateSettings, UpdateWindow, UpdateReminders }) test();
             // Real processes that mostly wait, each in a folder of its own: side by side
-            var swaps = new Action[] { SwapGood, () => SwapBack("crash", "start 1.2.0 crash"), () => SwapBack("hang", "start 1.2.0 hang"), () => SwapBack("upcrash", "start 1.2.0 upcrash"), SwapQuit, SwapPowerCut, SwapPowerCutThenCrash, SwapChanged, SwapHeld };
+            var swaps = new Action[] { SwapGood, SwapSlow, () => SwapBack("crash-noplan", "start 1.2.0 crash-noplan"), () => SwapBack("crash-nocopy", "start 1.2.0 crash-nocopy"), SwapStuck, SwapForeignBackup, () => SwapBack("crash", "start 1.2.0 crash"), () => SwapBack("hang", "start 1.2.0 hang"), () => SwapBack("upcrash", "start 1.2.0 upcrash"), SwapQuit, SwapPowerCut, SwapPowerCutThenCrash, SwapChanged, SwapHeld };
             System.Threading.Tasks.Task.WaitAll(swaps.Select(a => System.Threading.Tasks.Task.Factory.StartNew(a, System.Threading.Tasks.TaskCreationOptions.LongRunning)).ToArray());
         }
 
@@ -38,25 +38,33 @@ static class P
     static void Say(string s) { for (int i = 0; i < 50; i++) try { File.AppendAllText(Path.Combine(dir, ""runs.txt""), s + ""\n""); return; } catch (IOException) { Thread.Sleep(20); } }
     static int Main(string[] a)
     {
-        string self = System.Reflection.Assembly.GetExecutingAssembly().Location;
+        string self = UpdateFiles.Self;
         dir = Path.GetDirectoryName(self);
+        string data = Path.Combine(dir, ""data""), how = ""VERSION"" == ""1.1.0"" ? ""old"" : File.ReadAllText(Path.Combine(dir, ""how.txt""));
         if (a.Length > 0 && a[0] == UpdateFiles.GuardArgument)
         {
             Say(""guard "" + a[2]);
-            return UpdateFiles.Guard(self, a, () => false, x => { x.LeaveMs = 20000; x.ReplaceMs = 5000; x.UpMs = 4000; x.GoodMs = 10000; });
+            how = File.ReadAllText(Path.Combine(dir, ""how.txt""));
+            return UpdateFiles.Guard(self, data, a, () => false, x =>
+            {
+                x.ReplaceMs = 2000; x.UpMs = 4000; x.GoodMs = 10000;
+                Func<bool> late = () => File.ReadAllText(Path.Combine(dir, ""runs.txt"")).Contains(""start 1.2.0"");
+                if (how == ""crash-noplan"") x.Full = n => n.StartsWith(x.PlanFile);
+                if (how == ""crash-nocopy"") x.Full = n => n == x.New;
+                if (how == ""crash-stuck"") x.Held = n => !n.StartsWith(x.PlanFile) && late();
+            });
         }
-        var f = new UpdateFiles(self);
+        var f = new UpdateFiles(self, data);
         UpdatePlan plan;
-        var found = f.Look(out plan);
-        string how = ""VERSION"" == ""1.1.0"" ? ""old"" : File.ReadAllText(Path.Combine(dir, ""how.txt""));
+        var found = f.Look(out plan, Array.IndexOf(a, UpdateFiles.BackArgument) >= 0);
         Say(""start VERSION "" + how + (how == ""old"" ? "" "" + found : """"));
         if (how == ""old"")
         {
-            if (a.Length > 0 && a[0] == ""go"") { f.Prepare(new Version(1, 1, 0), new Version(1, 2, 0)); return f.StartGuard(true) ? 0 : 9; }
+            if (a.Length > 0 && a[0] == ""go"") { var p = f.Begin(new Version(1, 1, 0), new Version(1, 2, 0), a[1]); return f.Prepare(p) && f.StartGuard(p, true) ? 0 : 9; }
             if (a.Length > 0 && a[0] == ""wait"") Thread.Sleep(int.Parse(a[1]));
             return 0;
         }
-        if (how == ""crash"") return 3;
+        if (how.StartsWith(""crash"")) return 3;
         if (how == ""hang"") { Thread.Sleep(20000); return 0; }
         f.Up(plan);
         Thread.Sleep(300);
@@ -82,10 +90,10 @@ static class P
         }
 
         static string Sha(byte[] b) { using (var h = System.Security.Cryptography.SHA256.Create()) return UpdateFiles.Hex(h.ComputeHash(b)); }
-        static UpdateFiles Placed(string dir, byte[] app) { var f = new UpdateFiles(Path.Combine(dir, "My App.exe")); File.WriteAllBytes(f.Exe, app); return f; }
+        static UpdateFiles Placed(string dir, byte[] app) { var f = new UpdateFiles(Path.Combine(dir, "My App.exe"), Path.Combine(dir, "data")); Directory.CreateDirectory(Path.Combine(dir, "data")); File.WriteAllBytes(f.Exe, app); return f; }
         static string In(string dir) { return string.Join(" ", Directory.GetFiles(dir).Select(Path.GetFileName).Where(n => n != "runs.txt" && n != "how.txt" && n != "update.ini").OrderBy(n => n, StringComparer.Ordinal)); }
         static string Which(UpdateFiles f) { string h = UpdateFiles.Hash(f.Exe); return h == Sha(app110) ? "1.1.0" : h == Sha(app120) ? "1.2.0" : "?"; }
-        static string PlanOf(bool good, bool failed) { return new UpdatePlan { From = "1.1.0", To = "1.2.0", OldHash = Sha(app110), NewHash = Sha(app120), Good = good, Failed = failed }.Text(); }
+        static string PlanOf(bool good, bool failed) { return new UpdatePlan { From = "1.1.0", To = "1.2.0", OldHash = Sha(app110), NewHash = Sha(app120), Good = good, Failed = failed, Pid = 1, Began = 1 }.Text(); }
 
         // ------------------------------------------------------------------ what is read
 
@@ -155,7 +163,7 @@ static class P
                 var cut = app120.Take(app120.Length / 2).ToArray();
                 Eq(false, f.Stage(cut, cut.Length, Sha(cut), v), "half a program");
                 Eq("My App.exe", In(dir), "what is refused is deleted");
-                Eq(false, new UpdateFiles(Path.Combine(dir, "gone", "a.exe")).CanWrite(), "a folder that cannot be written to");
+                Eq(false, new UpdateFiles(Path.Combine(dir, "gone", "a.exe"), dir).CanWrite(), "a folder that cannot be written to");
             });
         }
 
@@ -176,8 +184,8 @@ static class P
             });
             Action<string, byte[]> put = File.WriteAllBytes;
             cut("nothing", UpdateFound.None, "1.1.0", f => { });
-            cut("half a download", UpdateFound.Leftover, "1.1.0", f => put(f.New, app120.Take(1000).ToArray()));
-            cut("a plan not renamed yet", UpdateFound.Leftover, "1.1.0", f => { put(f.New, app120); File.WriteAllText(f.PlanFile + ".tmp", "From="); });
+            cut("half a download", UpdateFound.Leftover, "1.1.0", f => { File.WriteAllText(f.PlanFile, PlanOf(false, false)); put(f.New, app120.Take(1000).ToArray()); });
+            cut("a plan not renamed yet", UpdateFound.Leftover, "1.1.0", f => { File.WriteAllText(f.PlanFile + ".tmp", "From="); });
             cut("a plan without a backup", UpdateFound.Leftover, "1.1.0", f => { put(f.New, app120); File.WriteAllText(f.PlanFile, PlanOf(false, false)); });
             cut("half a backup", UpdateFound.Leftover, "1.1.0", f => { put(f.New, app120); File.WriteAllText(f.PlanFile, PlanOf(false, false)); put(f.Old, app110.Take(1000).ToArray()); });
             cut("before the swap", UpdateFound.Leftover, "1.1.0", f => { put(f.New, app120); File.WriteAllText(f.PlanFile, PlanOf(false, false)); put(f.Old, app110); });
@@ -190,11 +198,71 @@ static class P
             Eq(null, UpdatePlan.Parse(PlanOf(false, false).Replace("End=1", "")), "a plan cut off is no plan");
         }
 
+        /// <summary>Files under our names that somebody else put beside the exe, as a web page can in Downloads.</summary>
+        static void UpdatePlanted()
+        {
+            WithFolder(dir =>
+            {
+                var f = Placed(dir, app120);
+                File.WriteAllBytes(f.Old, app110);
+                File.WriteAllBytes(f.New, app110);
+                File.WriteAllText(Path.Combine(dir, "My App.update.txt"), PlanOf(false, false));
+                UpdatePlan plan;
+                Eq(UpdateFound.None, f.Look(out plan), "a plan beside the exe is not ours");
+                Eq("True 4", f.Clean() + " " + Directory.GetFiles(dir).Length, "and what lies there is left alone");
+            });
+        }
+
+        /// <summary>The guard refuses before it answers: a process that is not the app, a plan that is missing or held.</summary>
+        static void UpdateGuardChecks()
+        {
+            WithFolder(dir =>
+            {
+                string other = Path.Combine(dir, "other");
+                Directory.CreateDirectory(other);
+                var f = Placed(dir, app110); var g = Placed(other, app110);
+                File.WriteAllBytes(f.New, app120);
+                var plan = f.Begin(new Version(1, 1, 0), new Version(1, 2, 0), Sha(app120));
+                f.Prepare(plan);
+                Func<int, string, int> guard = (pid, what) => UpdateFiles.Guard(f.Old, Path.Combine(dir, "data"), new[] { UpdateFiles.GuardArgument, pid.ToString(), what }, () => false, x => { x.UpMs = 300; x.ReplaceMs = 300; });
+                using (var stranger = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(g.Exe, "wait 4000") { UseShellExecute = false }))
+                using (var app = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f.Exe, "wait 4000") { UseShellExecute = false }))
+                {
+                    Until(() => Runs(dir).Length > 0 && Runs(other).Length > 0, 5000);
+                    Of(plan, stranger); f.WritePlan(plan);
+                    Eq("2 2 False", guard(stranger.Id, "watch") + " " + guard(stranger.Id, "swap") + " " + stranger.HasExited, "a process of another program is not touched");
+                    Of(plan, app); plan.Began--; f.WritePlan(plan);
+                    Eq("2 False", guard(app.Id, "swap") + " " + app.HasExited, "nor one that began at another time");
+                    using (var ready = f.Sign("ready", app.Id.ToString()))
+                    {
+                        plan.Began++; f.WritePlan(plan);
+                        File.Move(f.PlanFile, f.PlanFile + ".x");
+                        Eq("2 False", guard(app.Id, "swap") + " " + ready.WaitOne(0), "no plan: no answer, so the app stays");
+                        File.Move(f.PlanFile + ".x", f.PlanFile);
+                        System.Threading.Tasks.Task<int> t;
+                        using (new FileStream(f.PlanFile, FileMode.Open, FileAccess.Read, FileShare.None))
+                        {
+                            t = System.Threading.Tasks.Task.Run(() => guard(app.Id, "swap"));
+                            Eq(false, ready.WaitOne(500), "a plan that is held: no answer yet");
+                            Eq(false, t.IsCompleted, "but it is tried again");
+                        }
+                        Eq(true, ready.WaitOne(3000), "and then answered");
+                        File.WriteAllText(Path.Combine(dir, "how.txt"), "crash");
+                        Eq(true, t.Wait(20000), "and done");
+                    }
+                    stranger.WaitForExit(8000);
+                }
+                Until(() => Runs(dir).EndsWith("Failed"), 5000);
+                Thread.Sleep(200);      // that stand-in ends
+            });
+        }
+
         static void UpdateOneAtATime()
         {
             WithFolder(dir =>
             {
-                UpdateFiles a = Placed(dir, app110), b = new UpdateFiles(a.Exe.ToUpperInvariant()), other = new UpdateFiles(Path.Combine(dir, "second.exe"));
+                UpdateFiles a = Placed(dir, app110), b = new UpdateFiles(a.Exe.ToUpperInvariant(), Path.Combine(dir, "data")), other = new UpdateFiles(Path.Combine(dir, "second.exe"), dir);
+                a.Begin(new Version(1, 1, 0), new Version(1, 2, 0), Sha(app120));
                 File.WriteAllBytes(a.New, app120);
                 using (var held = a.Lock())
                 {
@@ -210,7 +278,7 @@ static class P
 
         static void Swapping(string how, Action<string, UpdateFiles> test)
         {
-            string dir = Path.Combine(Path.GetTempPath(), "bn-test-" + Guid.NewGuid().ToString("N"));
+            string dir = Path.Combine(Path.GetTempPath(), "bn-test-%41 #" + Guid.NewGuid().ToString("N"));       // a name that is not to be decoded
             Directory.CreateDirectory(dir);
             try
             {
@@ -246,8 +314,8 @@ static class P
             Swapping("good", (dir, f) =>
             {
                 File.WriteAllBytes(f.New, app120);
-                RunStandIn(f, "go");
-                Ran(dir, f, "start 1.1.0 old Leftover|guard swap|start 1.2.0 good|clean", "a good update");
+                RunStandIn(f, "go " + Sha(app120));
+                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 good|clean", "a good update");
                 EqLocked("My App.exe 1.2.0", In(dir) + " " + Which(f), "the new version, at the same path, and nothing else");
             });
         }
@@ -257,8 +325,8 @@ static class P
             Swapping(how, (dir, f) =>
             {
                 File.WriteAllBytes(f.New, app120);
-                RunStandIn(f, "go");
-                Ran(dir, f, "start 1.1.0 old Leftover|guard swap|" + line + "|start 1.1.0 old Failed", how + ": the old one is put back and started");
+                RunStandIn(f, "go " + Sha(app120));
+                Ran(dir, f, "start 1.1.0 old None|guard swap|" + line + "|start 1.1.0 old Failed", how + ": the old one is put back and started");
                 EqLocked("1.1.0", Which(f), how + ": the exe");
                 Until(() => f.Clean(), 5000);
                 EqLocked("My App.exe", In(dir), how + ": cleaned up");
@@ -270,13 +338,13 @@ static class P
             Swapping("quit", (dir, f) =>
             {
                 File.WriteAllBytes(f.New, app120);
-                RunStandIn(f, "go");
-                Ran(dir, f, "start 1.1.0 old Leftover|guard swap|start 1.2.0 quit", "left by the user in its first minute: not taken back");
+                RunStandIn(f, "go " + Sha(app120));
+                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 quit", "left by the user in its first minute: not taken back");
                 UpdatePlan plan;
                 EqLocked("1.2.0 Trial True", Which(f) + " " + f.Look(out plan) + " " + File.Exists(f.Old), "still on trial, with the backup");
                 File.WriteAllText(Path.Combine(dir, "how.txt"), "good");
                 RunStandIn(f, "");
-                Ran(dir, f, "start 1.1.0 old Leftover|guard swap|start 1.2.0 quit|start 1.2.0 good|guard watch|clean", "watched again at the next start");
+                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 quit|start 1.2.0 good|guard watch|clean", "watched again at the next start");
                 EqLocked("My App.exe", In(dir), "and then over");
             });
         }
@@ -287,6 +355,39 @@ static class P
             File.WriteAllBytes(f.Old, app110);
             File.WriteAllText(f.PlanFile, PlanOf(false, false));
             RunStandIn(f, "");
+        }
+
+        static void SwapSlow()
+        {
+            Swapping("good", (dir, f) =>
+            {
+                Guarded(dir, f, "wait 3000", () => EqLocked("1.1.0", Which(f), "nothing happens while the app is still ending"));
+                Ran(dir, f, "start 1.1.0 old Leftover|guard swap|start 1.2.0 good|clean", "however long it takes to end, it is started again");
+            });
+        }
+
+        /// <summary>Nothing can be renamed any more: the old version runs from where it is.</summary>
+        static void SwapStuck()
+        {
+            Swapping("crash-stuck", (dir, f) =>
+            {
+                File.WriteAllBytes(f.New, app120);
+                RunStandIn(f, "go " + Sha(app120));
+                Ran(dir, f, "start 1.1.0 old None|guard swap|start 1.2.0 crash-stuck|start 1.1.0 old None", "started all the same");
+            });
+        }
+
+        /// <summary>On trial after a power cut, and the backup is not the file it was: it is not run.</summary>
+        static void SwapForeignBackup()
+        {
+            Swapping("good", (dir, f) =>
+            {
+                File.WriteAllBytes(f.Exe, app120);
+                File.WriteAllBytes(f.Old, app110.Concat(new byte[1]).ToArray());
+                File.WriteAllText(f.PlanFile, PlanOf(false, false));
+                RunStandIn(f, "");
+                Ran(dir, f, "start 1.2.0 good|clean", "a backup that is not ours is not started");
+            });
         }
 
         static void SwapPowerCut()
@@ -313,15 +414,24 @@ static class P
         static void Guarded(string dir, UpdateFiles f, string appRuns, Action late)
         {
             File.WriteAllBytes(f.New, app120);
-            f.Prepare(new Version(1, 1, 0), new Version(1, 2, 0));
+            var plan = f.Begin(new Version(1, 1, 0), new Version(1, 2, 0), Sha(app120));
+            f.Prepare(plan);
             using (var me = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f.Exe, appRuns) { UseShellExecute = false }))
+            {
+            Until(() => Runs(dir).EndsWith("old Leftover"), 10000);
+            Of(plan, me);
+            f.WritePlan(plan);
+            using (var ready = f.Sign("ready", me.Id.ToString()))
             using (var g = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f.Old, UpdateFiles.GuardArgument + " " + me.Id + " swap") { UseShellExecute = false }))
             {
-                Until(() => Runs(dir).Contains("guard"), 10000);
+                ready.WaitOne(10000);
                 late();
                 g.WaitForExit(30000);
             }
+            }
         }
+
+        static void Of(UpdatePlan plan, System.Diagnostics.Process p) { plan.Pid = p.Id; plan.Began = p.StartTime.ToFileTimeUtc(); }
 
         /// <summary>The download is changed after it was checked, before it is used.</summary>
         static void SwapChanged()
@@ -341,7 +451,7 @@ static class P
         {
             Swapping("good", (dir, f) =>
             {
-                using (var second = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f.Exe, "wait 12000") { UseShellExecute = false }))
+                using (var second = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(f.Exe, "wait 7000") { UseShellExecute = false }))
                 {
                     Until(() => Runs(dir).Length > 0, 5000);
                     Guarded(dir, f, "wait 1500", () => { });
@@ -364,6 +474,7 @@ static class P
             public TimeSpan Up;
             public bool Tell = true, Restart = true, Online = true;
             public string Did = "";
+            public int Asked;
             readonly Queue<Action> todo = new Queue<Action>();
 
             public UpdateBench(string dir, UpdateMode mode = UpdateMode.Tell)
@@ -371,7 +482,7 @@ static class P
                 Dir = dir;
                 Files = Placed(dir, app110);
                 U = new Updates(Files, dir, new Version(1, 1, 0, 0), a => { lock (todo) todo.Enqueue(a); }) { Mode = mode };
-                U.Now = () => Now; U.Uptime = () => Up; U.Online = () => Online; U.Guard = () => { Did += "guard "; return true; };
+                U.Now = () => Now; U.Uptime = () => Up; U.Online = () => { Interlocked.Increment(ref Asked); return Online; }; U.Guard = p => { Did += "guard "; return true; };
                 U.MayTell = () => Tell; U.MayRestart = hand => Restart;
                 U.Tell += (isNew, v) => Did += (isNew ? "new " : "back ") + v + " ";
                 U.Leave += () => Did += "leave ";
@@ -390,10 +501,18 @@ static class P
                 } while (ms == 0 || took.ElapsedMilliseconds < ms);
             }
 
+            /// <summary>What a worker thread does takes its time on a busy computer.</summary>
+            public void PumpUntil(Func<bool> done)
+            {
+                var took = System.Diagnostics.Stopwatch.StartNew();
+                while (!done() && took.ElapsedMilliseconds < 8000) Pump(10);
+                Pump();
+            }
+
             public UpdateStep Settled()
             {
                 var took = System.Diagnostics.Stopwatch.StartNew();
-                do { Pump(); Thread.Sleep(3); } while (took.ElapsedMilliseconds < 8000 && (U.View.Step == UpdateStep.Looking || U.View.Step == UpdateStep.Loading || U.View.Step == UpdateStep.Restarting && !Did.EndsWith("leave ")));
+                do { Pump(); Thread.Sleep(3); } while (took.ElapsedMilliseconds < 8000 && (U.Asking || U.View.Step == UpdateStep.Looking || U.View.Step == UpdateStep.Loading || U.View.Step == UpdateStep.Restarting && !Did.EndsWith("leave ")));
                 Pump();
                 return U.View.Step;
             }
@@ -420,13 +539,15 @@ static class P
                 b.U.Tick();
                 Eq(0, b.Web.Count, "not right at the start");
                 b.Up = TimeSpan.FromMinutes(5);
-                b.Online = false; b.U.Tick();
+                b.Online = false; b.U.Tick(); b.Settled();
+                for (int i = 0; i < 30; i++) { b.U.Tick(); b.Settled(); }
+                Eq(1, b.Asked, "asked once a minute at most");
                 Eq(0, b.Web.Count, "not without a network");
-                b.Online = true; b.U.Tick();
+                b.Online = true; b.Up += TimeSpan.FromMinutes(1); b.U.Tick();
                 Eq(UpdateStep.Newest, b.Settled(), "the same version is not newer");
                 var r = b.Web.Asked.Single();
                 Eq("https://api.github.com/repos/yusufrecepogluDev/better-notifications/releases/latest||BetterNotifications", r.Url + "|" + r.Body + "|" + r.Agent, "what is sent");
-                b.Now = b.Now.AddHours(23); b.U.Tick();
+                b.Up += TimeSpan.FromMinutes(2); b.Now = b.Now.AddHours(23); b.U.Tick(); b.Settled();
                 Eq(1, b.Web.Count, "once a day");
                 b.Now = b.Now.AddHours(2); b.Web.Answer = x => { throw new System.Net.WebException("x"); }; b.U.Tick();
                 Eq("NoAnswer 2", b.Settled() + " " + b.Web.Count, "no answer");
@@ -466,9 +587,9 @@ static class P
                 using (var next = new UpdateBenchView(b)) Eq("Found True", next.U.View.Step + " " + next.U.View.Offer, "still offered after a restart");
                 b.U.Skip();
                 Eq("Skipped False", b.U.View.Step + " " + b.U.View.Offer, "skipped");
-                b.Now = b.Now.AddDays(1); b.U.Tick(); b.Settled(); b.U.Tick();
+                b.Up += TimeSpan.FromMinutes(2); b.Now = b.Now.AddDays(1); b.U.Tick(); b.Settled(); b.U.Tick();
                 Eq("Skipped new 1.2.0 ", b.U.View.Step + " " + b.Did, "and quiet the next day");
-                b.Has(ReleaseJson("v1.3.0")); b.Now = b.Now.AddDays(1); b.U.Tick(); b.Settled(); b.U.Tick();
+                b.Has(ReleaseJson("v1.3.0")); b.Up += TimeSpan.FromMinutes(2); b.Now = b.Now.AddDays(1); b.U.Tick(); b.Settled(); b.U.Tick();
                 Eq("new 1.2.0 new 1.3.0 ", b.Did, "a later one is told");
                 b.U.Skip(); b.U.Look(true);
                 Eq("Found", b.Settled().ToString(), "asked for by hand, a skipped one is offered again");
@@ -499,14 +620,14 @@ static class P
                 Eq("", b.Did, "still waiting");
                 b.Restart = true; b.U.Tick(); b.Settled();
                 Eq("Restarting guard leave ", b.U.View.Step + " " + b.Did, "then the guard, then the way out");
-                Eq("My App.exe My App.update-new.exe My App.update-old.exe My App.update.txt", In(b.Dir), "all in place");
+                Eq("My App.exe My App.update-new.exe My App.update-old.exe", In(b.Dir), "all in place");
                 Eq("1.1.0 True", Which(b.Files) + " " + (b.Files.Lock() == null), "the exe is untouched, and no other copy gets in");
             });
             Bench(UpdateMode.Tell, b =>
             {
                 b.Serves(app120, "sha256:" + Sha(app120));
                 b.U.Look(true); b.Settled();
-                b.U.Guard = () => false;
+                b.U.Guard = p => false;
                 b.U.Install(true);
                 Eq("Folder trouble ", b.Settled() + " " + b.Did, "no guard: the app stays");
                 Eq("My App.exe", In(b.Dir), "and nothing is left");
@@ -565,7 +686,72 @@ static class P
                 b.U.Tick(); b.Settled(); b.U.Tick(); b.Settled();
                 int n = b.Web.Count;
                 for (int i = 0; i < 5; i++) { b.U.Tick(); b.Settled(); }
-                Eq("3 3 ", n + " " + b.Web.Count + " " + b.Did, "a bad file is not fetched over and over, and nothing pops up");
+                Eq("3 3 new 1.2.0 ", n + " " + b.Web.Count + " " + b.Did, "a bad file is not fetched over and over; told once instead");
+            });
+        }
+
+        /// <summary>Downloaded by itself while the PC was free, which it is not any more.</summary>
+        static void Ready(UpdateBench b)
+        {
+            b.Up = TimeSpan.FromMinutes(5);
+            b.Serves(app120, "sha256:" + Sha(app120));
+            b.U.Tick(); b.Settled(); b.U.Tick();
+            b.Restart = false; b.Settled();
+            Eq("Ready My App.exe My App.update-new.exe", b.U.View.Step + " " + In(b.Dir), "downloaded and waiting");
+        }
+
+        static void UpdateSwapped()
+        {
+            Bench(UpdateMode.Install, b =>
+            {
+                Ready(b);
+                File.WriteAllBytes(b.Files.New, app120.Concat(new byte[1]).ToArray());      // still our name and version
+                b.Restart = true; b.U.Tick(); b.Settled();
+                Eq("Bad  My App.exe", b.U.View.Step + " " + b.Did + " " + In(b.Dir), "another file put in its place meanwhile is not installed");
+            });
+        }
+
+        static void UpdateChangedMind()
+        {
+            foreach (var m in new[] { UpdateMode.Tell, UpdateMode.Off }) Bench(UpdateMode.Install, b =>
+            {
+                Ready(b);
+                b.U.Mode = m; b.Restart = true; b.Tell = false; b.U.Tick(); b.Settled();
+                Eq("Found  My App.exe", b.U.View.Step + " " + b.Did + " " + In(b.Dir), "switched to " + m + " meanwhile: let go");
+                using (var l = b.Files.Lock()) Eq(true, l != null, "for other copies too");
+            });
+            Bench(UpdateMode.Install, b =>
+            {
+                b.Up = TimeSpan.FromMinutes(5);
+                b.Serves(app120, "sha256:" + Sha(app120));
+                b.U.Tick(); b.Settled(); b.U.Tick();
+                b.U.Mode = UpdateMode.Off; b.Settled();
+                Eq("Found  My App.exe", b.U.View.Step + " " + b.Did + " " + In(b.Dir), "during the download as well");
+            });
+            Bench(UpdateMode.Install, b =>
+            {
+                Ready(b);
+                Eq(false, b.U.View.Working, "the buttons work while it waits");
+                b.U.Skip(); b.Restart = true; b.U.Tick(); b.Settled();
+                Eq("Skipped  My App.exe", b.U.View.Step + " " + b.Did + " " + In(b.Dir), "skipped");
+            });
+            Bench(UpdateMode.Install, b =>
+            {
+                Ready(b);
+                b.Restart = true; b.U.Install(true); b.Settled();
+                Eq("guard leave ", b.Did, "or asked for now");
+            });
+        }
+
+        static void UpdateCannot()
+        {
+            Bench(UpdateMode.Install, b =>
+            {
+                b.Files.Full = n => n == b.Files.New;
+                b.Up = TimeSpan.FromMinutes(5);
+                b.Serves(app120, "sha256:" + Sha(app120));
+                b.U.Tick(); b.Settled(); b.U.Tick(); b.Settled(); b.U.Tick(); b.U.Tick();
+                Eq("Folder 1 new 1.2.0 ", b.U.View.Step + " " + b.Web.Count + " " + b.Did, "a folder that cannot be written to: told instead, once");
             });
         }
 
@@ -596,11 +782,11 @@ static class P
                     b.U.Look(true); b.Settled();
                     File.WriteAllBytes(b.Files.Old, app110);
                     File.WriteAllText(b.Files.PlanFile, PlanOf(false, true));
-                    b.U.Begin(); b.Pump(300);
+                    b.U.Begin(); b.PumpUntil(() => b.U.View.Step == UpdateStep.Failed);
                     Eq("Failed 1.2.0", b.U.View.Step + " " + b.U.View.Version, "known after the start");
                     for (int i = 0; i < 3; i++) { b.U.Tick(); b.Pump(20); }
                     Eq("back 1.2.0  1", b.Did + " " + b.Web.Count, "one notice, no second try");
-                    b.Up += TimeSpan.FromSeconds(10); b.U.Tick(); b.Pump(300);
+                    b.Up += TimeSpan.FromSeconds(10); b.U.Tick(); b.PumpUntil(() => !File.Exists(b.Files.PlanFile));
                     Eq("My App.exe", In(dir), "cleaned up");
                     b.U.Install(true); b.Settled();
                     Eq("back 1.2.0 guard leave ", b.Did, "by hand it may be tried again");
@@ -616,15 +802,15 @@ static class P
                     File.WriteAllText(b.Files.PlanFile, PlanOf(false, false));
                     using (b.Files.Lock())
                     {
-                        b.U.Begin(); b.Pump(200);
+                        b.U.Begin(); b.PumpUntil(() => b.U.OnTrial);
                         b.Up = TimeSpan.FromSeconds(50); b.U.Tick(); b.Pump(100);
                         Eq(false, File.ReadAllText(b.Files.PlanFile).Contains("Good=1"), "not good before a minute");
-                        b.Up = TimeSpan.FromSeconds(61); b.U.Tick(); b.Pump(300);
+                        b.Up = TimeSpan.FromSeconds(61); b.U.Tick(); b.PumpUntil(() => b.U.Cleaning);
                         Eq("True True", File.ReadAllText(b.Files.PlanFile).Contains("Good=1") + " " + File.Exists(b.Files.Old), "good after it; the backup is the guard's program until it ends");
-                        b.Up += TimeSpan.FromSeconds(4); b.U.Tick(); b.Pump(100);
+                        b.Up += TimeSpan.FromSeconds(4); b.U.Tick(); b.PumpUntil(() => b.U.Cleaning);
                         Eq(true, File.Exists(b.Files.Old), "still there");
                     }
-                    b.Up += TimeSpan.FromSeconds(6); b.U.Tick(); b.Pump(300);
+                    b.Up += TimeSpan.FromSeconds(6); b.U.Tick(); b.PumpUntil(() => !File.Exists(b.Files.PlanFile));
                     Eq("My App.exe 1.2.0", In(dir) + " " + Which(b.Files), "then it goes");
                 }
             });
@@ -687,8 +873,24 @@ static class P
                     Eq(false, TrayApp.RingsSoon(s), "none");
                     s.Engine.Add("a", DateTime.UtcNow.AddHours(1));
                     Eq(false, TrayApp.RingsSoon(s), "in an hour");
-                    s.Engine.StartTimer(TimeSpan.FromMinutes(5));
-                    Eq(true, TrayApp.RingsSoon(s), "a timer about to end");
+                    var set = new Settings();
+                    Eq(false, TrayApp.Loses(false, set, s, null, null), "nothing to lose");
+                    Eq(true, TrayApp.Loses(true, set, s, null, null), "a pause");
+                    var q = new QuickService();       // as for pictures: touches nothing
+                    q.FakeAwake(30, TimeSpan.FromMinutes(30));
+                    Eq(true, TrayApp.Loses(false, set, s, q, null), "keep awake");
+                    set.SetPage("clipboard", true);
+                    using (var c = Clipper(Path.Combine(dir, "clip"), new FakeClipboard()))
+                    {
+                        c.Apply(true, false, true);
+                        Eq(false, TrayApp.Loses(false, set, s, null, c), "an empty clipboard list");
+                        c.History.Add(ClipData.OfText("x"), DateTime.UtcNow);
+                        Eq(true, TrayApp.Loses(false, set, s, null, c), "one that is not kept");
+                        set.ClipboardKeep = true;
+                        Eq(false, TrayApp.Loses(false, set, s, null, c), "one that is");
+                    }
+                    s.Engine.StartTimer(TimeSpan.FromHours(5));
+                    Eq(true, TrayApp.RingsSoon(s), "a running timer");
                 }
             });
         }

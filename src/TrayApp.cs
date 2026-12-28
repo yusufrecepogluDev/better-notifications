@@ -312,7 +312,7 @@ namespace BetterNotifications
             }
             if (ui != null) ui.Dispose();
             uiLink = IntPtr.Zero;
-            try { ui = Process.Start(new ProcessStartInfo(Application.ExecutablePath, Ui.SettingsProcess.ArgumentsFor(link, page)) { UseShellExecute = false }); }
+            try { ui = Process.Start(new ProcessStartInfo(UpdateFiles.Self, Ui.SettingsProcess.ArgumentsFor(link, page)) { UseShellExecute = false }); }
             catch (Exception ex) { ui = null; Log.Write("Settings could not be opened: " + ex.GetType().Name); }
         }
 

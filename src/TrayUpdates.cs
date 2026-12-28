@@ -12,7 +12,7 @@ namespace BetterNotifications
 
         void StartUpdates()
         {
-            updates = new Updates(new UpdateFiles(Application.ExecutablePath), Settings.Dir, typeof(TrayApp).Assembly.GetName().Version, OnUi) { Mode = Settings.Updates };
+            updates = new Updates(new UpdateFiles(UpdateFiles.Self, Settings.Dir), Settings.Dir, typeof(TrayApp).Assembly.GetName().Version, OnUi) { Mode = Settings.Updates };
             UpdateFiles.Report = Log.Write;
             updates.MayTell = () => !paused && !Settings.IsQuiet(DateTime.Now) && !overlay.Up && !SessionLock.Now() && !Native.IsFullscreenForeground();
             updates.MayRestart = MayRestart;
@@ -21,26 +21,37 @@ namespace BetterNotifications
             updates.Trouble += () => { if (!Native.IsFullscreenForeground()) OpenSettings("updates"); };
             updates.Leave += ExitThread;
             badgeTimer.Tick += delegate { updates.Tick(); };      // this timer runs anyway
-            updates.Begin();
+            updates.Begin(Array.IndexOf(Environment.GetCommandLineArgs(), UpdateFiles.BackArgument) > 0);
         }
 
         bool MayRestart(bool byHand)
         {
             if (Native.IsFullscreenForeground() || overlay.Ringing) return false;
             if (byHand) return true;
-            return !overlay.Up && !island.Expanded && (ui == null || ui.HasExited) && Native.IdleFor() >= UpdateIdle && !RingsSoon(reminders);
+            return !overlay.Up && !island.Expanded && (ui == null || ui.HasExited) && Native.IdleFor() >= UpdateIdle && !Loses(paused, Settings, reminders, quick, clips);
         }
 
         static readonly TimeSpan UpdateIdle = TimeSpan.FromMinutes(5);
 
-        /// <summary>A reminder or timer that ends within ten minutes, or one that waits to be shown.</summary>
+        /// <summary>
+        /// Whether the user would miss something after a restart they did not ask for: their pause, "keep awake", a running timer,
+        /// a reminder that is about to ring, or a clipboard list that is not kept. (The list of recent notifications is lost
+        /// too, but it is hardly ever empty: that is said in the settings.)
+        /// </summary>
+        internal static bool Loses(bool paused, Settings s, ReminderService reminders, QuickService quick, ClipService clips)
+        {
+            return paused || quick != null && quick.AwakeMinutes != 0 || RingsSoon(reminders)
+                || clips != null && clips.History != null && clips.History.Items.Count > 0 && s.PageOn(IslandPanels.Find("clipboard")) && !s.ClipboardKeep;
+        }
+
+        /// <summary>A reminder within ten minutes, one that waits to be shown, or any running timer.</summary>
         internal static bool RingsSoon(ReminderService s)
         {
             if (s.Waiting) return true;
             var e = s.Engine;
             if (e == null) return false;
             var soon = TimeSpan.FromMinutes(10);
-            return e.All.Any(r => !r.Done && r.Due > s.Now && r.Due - s.Now <= soon) || e.Timers.Any(t => !t.Paused && e.Left(t) <= soon);
+            return e.All.Any(r => !r.Done && r.Due > s.Now && r.Due - s.Now <= soon) || e.Timers.Any(t => !t.Paused);
         }
 
         /// <summary>A card like any other, without the effect at the edge. A click on it opens the settings where the buttons are.</summary>

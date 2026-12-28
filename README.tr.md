@@ -101,9 +101,9 @@ Uygulamanın içinde hazır bir Discord istemci kimliği ya da sırrı yoktur. 4
 
 ## Güncellemeler
 
-Uygulama günde bir kez projenin GitHub sayfasında yeni sürüm var mı diye bakar; varsa bir kartla ve tepsi menüsünde bir satırla haber verir. Sen *Şimdi kur*'a basmadan hiçbir şey kurulmaz. *Ayarlar > Genel > Güncellemeler* altında yeni sürümlerin kendiliğinden kurulmasını seçebilir (yalnızca önde oyun yokken, bilgisayara beş dakikadır dokunulmamışken ve çalmak üzere bir hatırlatıcı yokken) ya da bunu kapatabilirsin.
+Uygulama günde bir kez projenin GitHub sayfasında yeni sürüm var mı diye bakar; varsa bir kartla ve tepsi menüsünde bir satırla haber verir. Sen *Şimdi kur*'a basmadan hiçbir şey kurulmaz. *Ayarlar > Genel > Güncellemeler* altında yeni sürümlerin kendiliğinden kurulmasını seçebilir (yalnızca önde oyun yokken, bilgisayara beş dakikadır dokunulmamışken, çalışan sayaç ya da çalmak üzere bir hatırlatıcı yokken, duraklatma ve uyanık tutma kapalıyken ve kaydedilmemiş bir pano listesi kaybolmayacaksa) ya da bunu kapatabilirsin.
 
-İndirilen dosya yalnızca boyutu ve SHA-256 değeri GitHub'ın verdiğiyle aynıysa ve gerçekten bu uygulamanın o sürümüyse kullanılır. Eski sürüm, yenisini ilk dakikası boyunca izler; yenisi açılmazsa eskisi geri konur. Dosyalar imzalı değildir: bu, bozuk ya da değiştirilmiş indirmelere karşı korur, projenin GitHub hesabını ele geçiren birine karşı korumaz. Uygulamanın klasörüne yazılamıyorsa sürüm sayfasının bağlantısı verilir; yönetici izni hiçbir zaman istenmez.
+İndirilen dosya yalnızca boyutu ve SHA-256 değeri GitHub'ın verdiğiyle aynıysa ve gerçekten bu uygulamanın o sürümüyse kullanılır. Eski sürüm, yenisini ilk dakikası boyunca izler; yenisi açılmazsa ya da o dakikada kapatılırsa eskisi geri konur. Kurulum uygulamayı yeniden başlatır, son bildirimler listesi boşalır. Dosyalar imzalı değildir: bu, bozuk ya da değiştirilmiş indirmelere karşı korur, projenin GitHub hesabını ele geçiren birine karşı korumaz. Uygulamanın klasörüne yazılamıyorsa sürüm sayfasının bağlantısı verilir; yönetici izni hiçbir zaman istenmez.
 
 ## Gizlilik
 

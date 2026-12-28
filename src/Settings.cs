@@ -565,7 +565,7 @@ namespace BetterNotifications
                 {
                     using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
                     {
-                        if (value) k.SetValue(RunName, "\"" + System.Windows.Forms.Application.ExecutablePath + "\"");
+                        if (value) k.SetValue(RunName, "\"" + UpdateFiles.Self + "\"");
                         else k.DeleteValue(RunName, false);
                     }
                 }

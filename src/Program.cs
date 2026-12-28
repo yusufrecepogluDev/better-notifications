@@ -27,7 +27,7 @@ namespace BetterNotifications
             if (args.Length > 0 && args[0] == UpdateFiles.GuardArgument)
             {
                 UpdateFiles.Report = Log.Write;
-                Environment.ExitCode = UpdateFiles.Guard(System.Windows.Forms.Application.ExecutablePath, args, Running);
+                Environment.ExitCode = UpdateFiles.Guard(UpdateFiles.Self, Settings.Dir, args, Running);
                 return;
             }
             if (Ui.SettingsProcess.IsFor(args)) { Ui.SettingsProcess.Run(args); return; }

@@ -10,16 +10,18 @@ using System.Threading;
 
 namespace BetterNotifications
 {
-    /// <summary>What an update in progress is about, kept beside the exe until it is over.</summary>
+    /// <summary>What an update in progress is about, kept in the app's own data folder until it is over.</summary>
     sealed class UpdatePlan
     {
         public string From = "", To = "", OldHash = "", NewHash = "";
         public bool Good;           // the new version has run well: the backup may go
         public bool Failed;         // the new version was taken back
+        public int Pid;             // the process the guard is to wait for or to watch, and when it began: a number alone can come to mean another one
+        public long Began;
 
         public string Text()
         {
-            return "From=" + From + "\r\nTo=" + To + "\r\nOldHash=" + OldHash + "\r\nNewHash=" + NewHash + "\r\nGood=" + (Good ? "1" : "0") + "\r\nFailed=" + (Failed ? "1" : "0") + "\r\nEnd=1\r\n";
+            return "From=" + From + "\r\nTo=" + To + "\r\nOldHash=" + OldHash + "\r\nNewHash=" + NewHash + "\r\nGood=" + (Good ? "1" : "0") + "\r\nFailed=" + (Failed ? "1" : "0") + "\r\nPid=" + Pid + "\r\nBegan=" + Began + "\r\nEnd=1\r\n";
         }
 
         /// <returns>null if it is not whole</returns>
@@ -31,8 +33,10 @@ namespace BetterNotifications
                 int eq = raw.IndexOf('=');
                 if (eq > 0) v[raw.Substring(0, eq)] = raw.Substring(eq + 1).Trim();
             }
-            foreach (var k in new[] { "From", "To", "OldHash", "NewHash", "Good", "Failed", "End" }) if (!v.ContainsKey(k) || v[k].Length == 0) return null;
-            return new UpdatePlan { From = v["From"], To = v["To"], OldHash = v["OldHash"], NewHash = v["NewHash"], Good = v["Good"] == "1", Failed = v["Failed"] == "1" };
+            foreach (var k in new[] { "From", "To", "OldHash", "NewHash", "Good", "Failed", "Pid", "Began", "End" }) if (!v.ContainsKey(k) || v[k].Length == 0) return null;
+            int pid; long began;
+            if (!int.TryParse(v["Pid"], out pid) || !long.TryParse(v["Began"], out began)) return null;
+            return new UpdatePlan { Pid = pid, Began = began, From = v["From"], To = v["To"], OldHash = v["OldHash"], NewHash = v["NewHash"], Good = v["Good"] == "1", Failed = v["Failed"] == "1" };
         }
     }
 
@@ -41,10 +45,13 @@ namespace BetterNotifications
     /// <summary>
     /// Puts a new exe in the place of the running one. Uses nothing else of the app, so the tests build small stand-ins with it.
     ///
-    /// Files beside App.exe: App.update-new.exe (the download), App.update-old.exe (the backup), App.update.txt (the plan).
-    ///   1. The download is written, forced to the disk and checked.              Power cut: App.exe is untouched, the rest is deleted at the next start.
-    ///   2. The plan is written (both hashes), then App.exe is copied as the backup, forced to the disk and compared.          The same.
-    ///   3. The backup is started as the guard. The app leaves its normal way only once the guard has answered.                The same.
+    /// Files: App.update-new.exe (the download) and App.update-old.exe (the backup) beside App.exe, and the plan, which is kept in
+    /// the app's data folder. A folder like Downloads can be written to by others (a web page can drop files there), so what lies
+    /// beside the exe is only ever run or used if its SHA-256 is in the plan, and without a plan it is not even looked at.
+    ///   1. The plan is written with both hashes, the new one as GitHub gave it.   Power cut: App.exe is untouched, the rest is deleted at the next start.
+    ///   2. The download is written, forced to the disk and checked; later the same with the backup.                           The same.
+    ///   3. The backup is started as the guard. It answers once it has read and checked everything, and only then the app
+    ///      leaves its normal way.                                                                                             The same.
     ///   4. The guard waits for the app to end, checks both files again and renames the new one over App.exe. That is one
     ///      step of the file system, so at every moment App.exe is either the old or the new version, whole, never missing.
     ///   5. The guard starts App.exe and waits for its signs: "up", and "good" after a minute.
@@ -52,6 +59,7 @@ namespace BetterNotifications
     ///   6. Good: noted in the plan, the guard ends, the app deletes the backup and, last, the plan.
     ///      Not good (it ends with an error, or gives no sign): a copy of the backup is renamed over App.exe, again in one step, and started.
     /// It is the old version that watches, not the new one, because the old one is known to work.
+    ///      If there is no room for the copy, the backup itself is renamed; if nothing can be renamed, the backup is started where it is.
     /// The names, the plan and the signs are an agreement between two versions of the app: later ones must keep them.
     ///
     /// What cannot be helped: a new version so broken that it does not get as far as starting the guard, after a power cut in
@@ -60,6 +68,7 @@ namespace BetterNotifications
     sealed class UpdateFiles
     {
         public const string GuardArgument = "--update-guard";
+        public const string BackArgument = "--update-back";       // to the old version: the new one was taken back
         const string OldEnd = ".update-old.exe";
 
         public static Action<string> Report = m => { };     // to the log: never a path
@@ -68,16 +77,25 @@ namespace BetterNotifications
         readonly string name;       // of the lock and the signs: the same for every copy that runs from this file
 
         // Milliseconds; the tests are less patient
-        internal int LeaveMs = 60000, ReplaceMs = 30000, UpMs = 120000, GoodMs = 300000;
+        internal int ReplaceMs = 30000, UpMs = 120000, GoodMs = 300000;
 
-        public UpdateFiles(string exe)
+        /// <summary>Stand in for a full disk and for a file that is held; the tests set them.</summary>
+        internal Func<string, bool> Full, Held;
+
+        /// <summary>The file this process runs from, as Windows has it. (Application.ExecutablePath reads "%41" in a name as "A".)</summary>
+        public static string Self { get { using (var p = Process.GetCurrentProcess()) return p.MainModule.FileName; } }
+
+        /// <param name="folder">the app's data folder, for the plan</param>
+        public UpdateFiles(string exe, string folder)
         {
             Exe = Path.GetFullPath(exe);
             string stem = Path.Combine(Path.GetDirectoryName(Exe), Path.GetFileNameWithoutExtension(Exe));
             New = stem + ".update-new.exe";
             Old = stem + OldEnd;
-            PlanFile = stem + ".update.txt";
-            using (var h = SHA256.Create()) name = "BetterNotifications.Update." + Hex(h.ComputeHash(Encoding.UTF8.GetBytes(Exe.ToUpperInvariant()))).Substring(0, 32);
+            string id;
+            using (var h = SHA256.Create()) id = Hex(h.ComputeHash(Encoding.UTF8.GetBytes(Exe.ToUpperInvariant()))).Substring(0, 32);
+            name = "BetterNotifications.Update." + id;
+            PlanFile = Path.Combine(folder, "update-" + id + ".txt");      // copies in different places have their own
         }
 
         // ------------------------------------------------------------------ one at a time
@@ -102,7 +120,7 @@ namespace BetterNotifications
         }
 
         /// <summary>"up" and "good". Whoever comes first makes it, so neither side can miss it.</summary>
-        EventWaitHandle Sign(string what, string version) { return new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\" + name + "." + version + "." + what); }
+        internal EventWaitHandle Sign(string what, string version) { return new EventWaitHandle(false, EventResetMode.ManualReset, @"Local\" + name + "." + version + "." + what); }
 
         readonly List<EventWaitHandle> given = new List<EventWaitHandle>();
         void Give(string what, string version)
@@ -129,9 +147,11 @@ namespace BetterNotifications
         }
 
         /// <summary>On the disk when it returns, not only in memory.</summary>
-        static void Write(string file, byte[] data)
+        void Write(string file, byte[] data)
         {
-            using (var f = new FileStream(file, FileMode.Create, FileAccess.Write, FileShare.None))
+            if (Full != null && Full(file)) throw new IOException("full");
+            File.Delete(file);      // not written through a link that somebody may have put there
+            using (var f = new FileStream(file, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 f.Write(data, 0, data.Length);
                 f.Flush(true);
@@ -144,13 +164,13 @@ namespace BetterNotifications
         static extern int GetSystemMetrics(int what);
 
         /// <summary>One rename that takes the place of the other file. Tried again for a while: a virus scanner or an ending process may hold it.</summary>
-        static bool Replace(string from, string to, int patience)
+        bool Replace(string from, string to, int patience)
         {
             const int replaceExisting = 1, writeThrough = 8;
             var took = Stopwatch.StartNew();
             while (true)
             {
-                if (MoveFileEx(from, to, replaceExisting | writeThrough)) return true;
+                if ((Held == null || !Held(from)) && MoveFileEx(from, to, replaceExisting | writeThrough)) return true;
                 int why = Marshal.GetLastWin32Error();
                 if (took.ElapsedMilliseconds >= patience) { Report("Update: a file could not be replaced, error " + why); return false; }
                 Thread.Sleep(200);
@@ -160,6 +180,7 @@ namespace BetterNotifications
         static bool Delete(string file)
         {
             try { File.Delete(file); return true; }
+            catch (DirectoryNotFoundException) { return true; }
             catch (IOException) { return false; }
             catch (UnauthorizedAccessException) { return false; }
         }
@@ -172,20 +193,50 @@ namespace BetterNotifications
             catch (UnauthorizedAccessException) { return false; }
         }
 
-        internal UpdatePlan ReadPlan()
+        /// <summary>A virus scanner may hold it for a moment, so it is tried for a while.</summary>
+        /// <param name="held">it is there and still cannot be read</param>
+        UpdatePlan ReadPlan(out bool held)
         {
-            try { return File.Exists(PlanFile) ? UpdatePlan.Parse(File.ReadAllText(PlanFile, Encoding.UTF8)) : null; }
-            catch (IOException) { return null; }
-            catch (UnauthorizedAccessException) { return null; }
+            var took = Stopwatch.StartNew();
+            held = false;
+            while (true)
+            {
+                try { return File.Exists(PlanFile) ? UpdatePlan.Parse(File.ReadAllText(PlanFile, Encoding.UTF8)) : null; }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                if (took.ElapsedMilliseconds > 10000) { held = true; return null; }
+                Thread.Sleep(100);
+            }
         }
 
-        void WritePlan(UpdatePlan p)
+        bool TryWritePlan(UpdatePlan p)
         {
+            try { WritePlan(p); return true; }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            Report("Update: the plan could not be written.");
+            return false;
+        }
+
+        internal void WritePlan(UpdatePlan p)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(PlanFile));
             Write(PlanFile + ".tmp", Encoding.UTF8.GetBytes(p.Text()));
             if (!Replace(PlanFile + ".tmp", PlanFile, 2000)) throw new IOException("plan");
         }
 
         // ------------------------------------------------------------------ the running app: before
+
+        /// <summary>
+        /// The first step, before anything is put beside the exe: from here on, what lies there under our names is ours. The lock is held.
+        /// </summary>
+        /// <param name="sha256">of the new file, as GitHub gave it. It stays the only one that counts, whatever is on the disk later.</param>
+        public UpdatePlan Begin(Version from, Version to, string sha256)
+        {
+            var p = new UpdatePlan { From = from.ToString(3), To = to.ToString(3), OldHash = Hash(Exe), NewHash = sha256 };
+            WritePlan(p);
+            return p;
+        }
 
         /// <summary>
         /// Writes the download beside the exe and checks what is on the disk: size, SHA-256, and that it is this app in the promised version.
@@ -229,58 +280,64 @@ namespace BetterNotifications
             }
         }
 
-        /// <summary>The plan, then the backup. The lock is held, and the new file is staged.</summary>
-        public void Prepare(Version from, Version to)
+        /// <summary>The backup. The lock is held, and the new file has been staged, perhaps hours ago.</summary>
+        /// <returns>false: the new file or the exe is not what it was any more</returns>
+        public bool Prepare(UpdatePlan p)
         {
-            var p = new UpdatePlan { From = from.ToString(3), To = to.ToString(3), OldHash = Hash(Exe), NewHash = Hash(New) };
-            WritePlan(p);
+            if (!Is(New, p.NewHash) || !Is(Exe, p.OldHash)) return false;
             Write(Old, File.ReadAllBytes(Exe));
-            if (Hash(Old) != p.OldHash) throw new IOException("backup");
+            if (!Is(Old, p.OldHash)) throw new IOException("backup");
+            return true;
         }
 
-        /// <summary>Starts the backup as the guard and waits until it has this process in sight and the lock open.</summary>
+        static void Mark(UpdatePlan p) { using (var me = Process.GetCurrentProcess()) { p.Pid = me.Id; p.Began = me.StartTime.ToFileTimeUtc(); } }
+
+        /// <summary>Starts the backup as the guard and waits until it has checked everything, has this process in sight and the lock open.</summary>
         /// <param name="swap">true: put the new file in place once this process has ended; false: the new version is this one, watch it</param>
-        public bool StartGuard(bool swap)
+        public bool StartGuard(UpdatePlan plan, bool swap)
         {
-            int me;
-            using (var p = Process.GetCurrentProcess()) me = p.Id;
-            using (var ready = Sign("ready", me.ToString()))
+            Process g = null;
+            try
             {
-                Process g = null;
-                try
+                Mark(plan);
+                WritePlan(plan);
+                using (var ready = Sign("ready", plan.Pid.ToString()))
+                // Held while it is checked and started, so it cannot become another file in between
+                using (var held = new FileStream(Old, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var h = SHA256.Create())
                 {
-                    g = Process.Start(new ProcessStartInfo(Old, GuardArgument + " " + me + (swap ? " swap" : " watch")) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(Exe) });
+                    if (Hex(h.ComputeHash(held)) != plan.OldHash) { Report("Update: the backup is not ours."); return false; }
+                    g = Process.Start(new ProcessStartInfo(Old, GuardArgument + " " + plan.Pid + (swap ? " swap" : " watch")) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = Path.GetDirectoryName(Exe) });
                     var took = Stopwatch.StartNew();
-                    while (took.ElapsedMilliseconds < 20000 && !g.HasExited) if (ready.WaitOne(100)) return true;
+                    while (took.ElapsedMilliseconds < 30000 && !g.HasExited) if (ready.WaitOne(100)) return true;
                     if (!g.HasExited) g.Kill();
                     Report("Update: the guard gave no answer.");
                 }
-                catch (Exception ex) { Report("Update: the guard could not be started: " + ex.GetType().Name); }
-                finally { if (g != null) g.Dispose(); }
-                return false;
             }
+            catch (Exception ex) { Report("Update: the guard could not be started: " + ex.GetType().Name); }
+            finally { if (g != null) g.Dispose(); }
+            return false;
         }
 
         // ------------------------------------------------------------------ the running app: after
 
-        /// <summary>What an update left behind. Reads a few small files; hashes the exe only if there is a plan.</summary>
-        public UpdateFound Look(out UpdatePlan plan)
+        /// <summary>What an update left behind. Without a plan of ours nothing beside the exe is looked at; the exe is hashed only if there is one.</summary>
+        /// <param name="back">started with BackArgument: the plan may not have said so, on a full disk</param>
+        public UpdateFound Look(out UpdatePlan plan, bool back = false)
         {
-            plan = ReadPlan();
-            if (plan != null)
-            {
-                if (plan.Good) return UpdateFound.Leftover;
-                if (Is(Exe, plan.NewHash)) return UpdateFound.Trial;       // also if it was being taken back when the power went
-                return plan.Failed ? UpdateFound.Failed : UpdateFound.Leftover;
-            }
-            return File.Exists(PlanFile) || File.Exists(PlanFile + ".tmp") || File.Exists(New) || File.Exists(Old) ? UpdateFound.Leftover : UpdateFound.None;
+            bool held;
+            plan = ReadPlan(out held);
+            if (plan == null) return !held && (File.Exists(PlanFile) || File.Exists(PlanFile + ".tmp")) ? UpdateFound.Leftover : UpdateFound.None;
+            if (plan.Good) return UpdateFound.Leftover;
+            if (Is(Exe, plan.NewHash)) return UpdateFound.Trial;       // also if it was being taken back when the power went
+            return plan.Failed || back ? UpdateFound.Failed : UpdateFound.Leftover;
         }
 
-        /// <summary>The new version is running. Without a guard (after a power cut) it starts one first.</summary>
+        /// <summary>The new version is running. Without a guard (after a power cut) it starts one first, if the backup is the one of the plan.</summary>
         public void Up(UpdatePlan plan)
         {
             using (var free = Lock())
-                if (free != null && Is(Old, plan.OldHash)) StartGuard(false);
+                if (free != null && Is(Old, plan.OldHash)) StartGuard(plan, false);
             Give("up", plan.To);
         }
 
@@ -288,9 +345,7 @@ namespace BetterNotifications
         public void Good(UpdatePlan plan)
         {
             plan.Good = true;
-            try { WritePlan(plan); }
-            catch (IOException) { Report("Update: the plan could not be written."); }
-            catch (UnauthorizedAccessException) { Report("Update: the plan could not be written."); }
+            TryWritePlan(plan);
             Give("good", plan.To);
         }
 
@@ -301,9 +356,10 @@ namespace BetterNotifications
             using (var mine = Lock()) return mine != null && CleanHeld();
         }
 
-        /// <summary>For who holds the lock.</summary>
+        /// <summary>For who holds the lock. Without a plan there is nothing of ours.</summary>
         public bool CleanHeld()
         {
+            if (!File.Exists(PlanFile)) return Delete(PlanFile + ".tmp");
             if (!(Delete(New) & Delete(Old) & Delete(PlanFile + ".tmp")) || !Delete(PlanFile)) return false;
             lock (given) { foreach (var e in given) e.Dispose(); given.Clear(); }
             return true;
@@ -313,46 +369,68 @@ namespace BetterNotifications
 
         /// <summary>The process of the guard: args are the argument, the process to wait for and what to do.</summary>
         /// <param name="running">whether a copy of the app runs, for a new version that ended at once because of that</param>
-        public static int Guard(string self, string[] args, Func<bool> running, Action<UpdateFiles> tune = null)
+        public static int Guard(string self, string folder, string[] args, Func<bool> running, Action<UpdateFiles> tune = null)
         {
             int pid;
             if (args.Length != 3 || !int.TryParse(args[1], out pid) || !self.EndsWith(OldEnd, StringComparison.OrdinalIgnoreCase)) return 2;
-            var f = new UpdateFiles(self.Substring(0, self.Length - OldEnd.Length) + ".exe");
+            var f = new UpdateFiles(self.Substring(0, self.Length - OldEnd.Length) + ".exe", folder);
             if (tune != null) tune(f);
             using (new Mutex(false, @"Global\" + f.name))      // open before the app lets go of it, so nobody gets in between
             using (var app = Find(pid))
             {
                 if (app == null) return 2;      // it has ended before we saw it: nothing is touched
-                GC.KeepAlive(app.Handle);       // from here on its number cannot come to mean another process
+                bool held, swap = args[2] == "swap";
+                var plan = f.ReadPlan(out held);
+                // Everything is checked before the answer: until then the app stays, and nothing has happened
+                if (plan == null || plan.Pid != pid || !f.IsApp(app, plan.Began) || !Is(f.Old, plan.OldHash) || !Is(f.Exe, swap ? plan.OldHash : plan.NewHash) || swap && !Is(f.New, plan.NewHash)) return 2;
                 using (var ready = f.Sign("ready", pid.ToString())) ready.Set();
-                var plan = f.ReadPlan();
-                if (plan == null) return 2;
-                return args[2] == "swap" ? f.Swap(app, plan, running) : f.Watch(app, plan, running);
+                return swap ? f.Swap(app, plan, running) : f.Watch(app, plan, running);
             }
         }
 
         static Process Find(int pid) { try { return Process.GetProcessById(pid); } catch (ArgumentException) { return null; } }
 
+        /// <summary>It runs from our exe and is the one of the plan: no other process is ever waited for or ended.</summary>
+        bool IsApp(Process p, long began)
+        {
+            try
+            {
+                GC.KeepAlive(p.Handle);       // from here on its number cannot come to mean another process
+                return p.StartTime.ToFileTimeUtc() == began && string.Equals(p.MainModule.FileName, Exe, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (InvalidOperationException) { return false; }     // ended
+            catch (System.ComponentModel.Win32Exception) { return false; }      // not ours to look into
+        }
+
+        static bool Leaving { get { const int shuttingDown = 0x2000; return GetSystemMetrics(shuttingDown) != 0; } }
+
         int Swap(Process app, UpdatePlan plan, Func<bool> running)
         {
-            if (!app.WaitForExit(LeaveMs)) { Report("Update: the app did not end; nothing was changed."); Delete(New); return 3; }
+            app.WaitForExit();      // however long it takes: once it has gone, nobody else would start it again
+            if (Leaving) return 0;       // Windows ends: nothing is put in place now, the next start cleans up
             // Checked again: both files lay on the disk for a while
             if (!Is(New, plan.NewHash) || !Is(Exe, plan.OldHash) || !Replace(New, Exe, ReplaceMs))
             {
                 Report("Update: the new version was not put in place.");
                 Delete(New);
                 plan.Failed = true;
-                try { WritePlan(plan); } catch (IOException) { } catch (UnauthorizedAccessException) { }
-                try { using (Start()) return 3; }
-                catch (Exception ex) { Report("Update: the app could not be started again: " + ex.GetType().Name); return 3; }
+                TryWritePlan(plan);
+                return TryStart(Exe) ? 3 : 4;
             }
+            if (!Is(Exe, plan.NewHash)) return Back(null, plan);        // changed between the look and the rename
             Process p;
-            try { p = Start(); }
+            try { p = Start(Exe, ""); }
             catch (Exception ex) { Report("Update: the new version could not be started: " + ex.GetType().Name); return Back(null, plan); }
             using (p) return Watch(p, plan, running);
         }
 
-        Process Start() { return Process.Start(new ProcessStartInfo(Exe) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(Exe) }); }
+        bool TryStart(string file)
+        {
+            try { using (Start(file, BackArgument)) return true; }
+            catch (Exception ex) { Report("Update: the app could not be started again: " + ex.GetType().Name); return false; }
+        }
+
+        Process Start(string file, string args) { return Process.Start(new ProcessStartInfo(file, args) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(Exe) }); }
 
         sealed class Ended : WaitHandle { public Ended(Process p) { SafeWaitHandle = new Microsoft.Win32.SafeHandles.SafeWaitHandle(p.Handle, false); } }
 
@@ -368,10 +446,10 @@ namespace BetterNotifications
                 if (first == 0) return 0;
                 if (first == 2)
                 {
-                    const int shuttingDown = 0x2000, endedByWindows = 0x40010004;
+                    const int endedByWindows = 0x40010004;
                     int code = p.ExitCode;
                     // The user left, or Windows ends: nothing is wrong with it. It stays on trial and is watched again when it next starts.
-                    if (GetSystemMetrics(shuttingDown) != 0 || code == endedByWindows || code == 0 && (wasUp || running())) return 0;
+                    if (Leaving || code == endedByWindows || code == 0 && (wasUp || running())) return 0;
                     Report("Update: the new version ended with " + code + ".");
                 }
                 else Report("Update: the new version gave no sign.");
@@ -387,16 +465,16 @@ namespace BetterNotifications
                 if (p != null && !p.HasExited) { p.Kill(); p.WaitForExit(10000); }       // only ever the process that is on trial
             }
             catch (Exception ex) { Report("Update: the new version could not be ended: " + ex.GetType().Name); }
-            try
-            {
-                plan.Failed = true;
-                WritePlan(plan);
-                Write(New, File.ReadAllBytes(Old));
-                if (!Is(New, plan.OldHash) || !Replace(New, Exe, ReplaceMs)) return 4;
-                Report("Update: the old version was put back.");
-                using (Start()) return 1;
-            }
-            catch (Exception ex) { Report("Update: the old version could not be put back: " + ex.GetType().Name); return 4; }
+            // Nothing that goes wrong from here on may keep a version that works from starting
+            plan.Failed = true;
+            TryWritePlan(plan);
+            bool back = false;
+            try { Write(New, File.ReadAllBytes(Old)); back = Is(New, plan.OldHash) && Replace(New, Exe, ReplaceMs); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+            if (!back) { Delete(New); back = Replace(Old, Exe, ReplaceMs); }       // no room for a copy: the backup itself, which this process runs from
+            Report(back ? "Update: the old version was put back." : "Update: the old version could not be put back; it is started where it is.");
+            return TryStart(back ? Exe : Old) ? 1 : 4;
         }
     }
 }

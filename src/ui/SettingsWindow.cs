@@ -929,7 +929,8 @@ namespace BetterNotifications.Ui
             var v = app.Updates;
             updateHelp.Text = v.Say();
             AutomationProperties.SetHelpText(lookButton, updateHelp.Text);
-            lookButton.IsEnabled = skipButton.IsEnabled = !v.Working;
+            lookButton.IsEnabled = !v.Working && v.Step != UpdateStep.Ready;
+            skipButton.IsEnabled = !v.Working;
             offer.Visibility = v.Offer ? Visibility.Visible : Visibility.Collapsed;
             installButton.Visibility = v.CanInstall ? Visibility.Visible : Visibility.Collapsed;
             installButton.IsEnabled = !v.Working;

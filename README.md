@@ -101,9 +101,9 @@ No Discord client ID or secret is built into the app. After step 4 it connects b
 
 ## Updates
 
-Once a day the app looks for a new version on this project's GitHub page and tells you with one card and a line in the tray menu. Nothing is installed until you press *Install now*. Under *Settings > General > Updates* you can also let it install new versions by itself (only when no game is in front, the computer has not been touched for five minutes and no reminder is about to ring), or switch it off.
+Once a day the app looks for a new version on this project's GitHub page and tells you with one card and a line in the tray menu. Nothing is installed until you press *Install now*. Under *Settings > General > Updates* you can also let it install new versions by itself (only when no game is in front, the computer has not been touched for five minutes, no timer runs, no reminder is about to ring, nothing is paused or kept awake, and no unsaved clipboard list would be lost), or switch it off.
 
-The download is used only if its size and SHA-256 are the ones GitHub gives for it and it really is this app in that version. The old version watches the new one for its first minute and is put back if it does not start. The files are not signed: this protects against damaged and swapped downloads, not against someone who takes over the project's GitHub account. If the app's folder cannot be written to, you get a link to the release page instead; it never asks for administrator rights.
+The download is used only if its size and SHA-256 are the ones GitHub gives for it and it really is this app in that version. The old version watches the new one for its first minute and is put back if it does not start or is ended in that minute. Installing restarts the app, which empties the list of recent notifications. The files are not signed: this protects against damaged and swapped downloads, not against someone who takes over the project's GitHub account. If the app's folder cannot be written to, you get a link to the release page instead; it never asks for administrator rights.
 
 ## Privacy
 
