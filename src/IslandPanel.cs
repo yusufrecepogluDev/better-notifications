@@ -29,6 +29,7 @@ namespace BetterNotifications
             new PanelInfo("notifications", true, () => new RecentPanel()),
             new PanelInfo("discord", IslandPage.Discord, Glyph.Headset),
             new PanelInfo("hub", IslandPage.Hub, Glyph.Hub),
+            new PanelInfo("quick", true, () => new QuickPanel()),
             new PanelInfo("reminders", true, () => new ReminderPanel()),
             new PanelInfo("notes", true, () => new NotesPanel()),
             new PanelInfo("calendar", true, () => new CalendarPanel()),
@@ -118,6 +119,8 @@ namespace BetterNotifications
         public abstract float Build(PanelLayout l);
         public abstract void Draw(IslandCanvas c, PanelLayout l);
 
+        /// <summary>The mouse button went down on an enabled item that is not dragged; Click follows if it is let go there. Null: it went down elsewhere on the island.</summary>
+        public virtual void Press(Item it) { }
         /// <summary>A click on an enabled item (not on a text field, which gets the keyboard by itself).</summary>
         public virtual void Click(Item it) { }
         /// <param name="it">what is under the mouse, or null</param>
