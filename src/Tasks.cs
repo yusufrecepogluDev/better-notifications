@@ -305,7 +305,7 @@ namespace BetterNotifications
         public WindowsTasks()
         {
             using (var me = Process.GetCurrentProcess()) { ownPid = me.Id; ownSession = me.SessionId; }
-            ownPath = System.Windows.Forms.Application.ExecutablePath;
+            ownPath = UpdateFiles.Self;
         }
 
         public TaskReading Read()
