@@ -166,6 +166,41 @@ namespace BetterNotifications
             return list;
         }
 
+        [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
+        [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Native.RECT r);
+
+        /// <summary>The visible windows as they lie on the screens, front to back, until the caller has seen enough. For whether a game fills one of them.</summary>
+        public static bool Covered(Rectangle screen)
+        {
+            var list = new List<ScreenWindow>();
+            uint mine = (uint)System.Diagnostics.Process.GetCurrentProcess().Id;
+            EnumWindows(delegate(IntPtr h, IntPtr p)
+            {
+                Native.RECT r;
+                if (!IsWindowVisible(h) || IsIconic(h) || !GetWindowRect(h, out r)) return true;
+                var area = Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom);
+                if (!area.IntersectsWith(screen)) return true;
+                uint pid;
+                GetWindowThreadProcessId(h, out pid);
+                if (pid == mine) return true;
+                int cloaked, ex = GetWindowLong(h, -20);
+                StringBuilder title = new StringBuilder(4), cls = new StringBuilder(64);
+                GetClassName(h, cls, 64);
+                string c = cls.ToString();
+                const int ClicksPass = 0x20, OnTop = 8;       // an overlay over everything that lets clicks pass is no game
+                list.Add(new ScreenWindow
+                {
+                    Area = area, OnTop = (ex & OnTop) != 0, Desktop = c == "Progman" || c == "WorkerW",
+                    Counts = (ex & ClicksPass) == 0 && Array.IndexOf(NoApp, c) < 0 && c != "Windows.UI.Core.CoreWindow"
+                        && Counts(true, false, ex, DwmGetWindowAttribute(h, 14, out cloaked, 4) == 0 && cloaked != 0, GetWindowText(h, title, 4) > 0),
+                    Plain = IslandForm.IsPlainMaximized(IsZoomed(h), GetWindowLong(h, -16)),
+                });
+                return true;
+            }, IntPtr.Zero);
+            return DockRules.Covered(list, screen);
+        }
+
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern int GetApplicationUserModelId(IntPtr process, ref int length, StringBuilder id);
 
         /// <summary>The AppUserModelID of a program from the Store, else "".</summary>

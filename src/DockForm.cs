@@ -266,7 +266,7 @@ namespace BetterNotifications
     /// </summary>
     sealed class DockForm : DockLayer
     {
-        public const int RestMs = 200, LeaveMs = 600, SlideMs = 180, SettleMs = 300;
+        public const int RestMs = 200, LeaveMs = 600, SlideMs = 180, SettleMs = 300, SayMs = 4000;
 
         readonly DockService apps;
         readonly DockWatch watch;
@@ -274,7 +274,7 @@ namespace BetterNotifications
         readonly DockLabel label = new DockLabel();
         readonly DockMenu menu = new DockMenu();
         readonly IslandShadow shadow = new IslandShadow();
-        readonly Timer slide = new Timer { Interval = 15 }, leave = new Timer { Interval = LeaveMs }, rest = new Timer { Interval = 40 };
+        readonly Timer slide = new Timer { Interval = 15 }, leave = new Timer { Interval = LeaveMs }, rest = new Timer { Interval = 40 }, away = new Timer { Interval = 250 }, said = new Timer { Interval = SayMs };
         readonly Func<Rectangle, DockPlace> where;
         readonly Func<bool> game;
         readonly Func<Point> mouse;
@@ -286,7 +286,8 @@ namespace BetterNotifications
         DockLayout layout = new DockLayout();
         List<DockApp> shown = new List<DockApp>();       // as laid out
         Surface pic;
-        bool wanted, inFront, inside, stale = true, dropping;
+        bool wanted, inFront, inside, stale = true, dropping, left;       // left: it went while the mouse may still be at the edge
+        int press;
         float now, from;                                  // how much of it is out, 0 to 1
         long slideStart, restStart, quiet;
         int hot = -1;
@@ -296,7 +297,7 @@ namespace BetterNotifications
         /// <param name="game">whether something fills the main screen</param>
         public DockForm(DockService apps, Func<Rectangle, DockPlace> where = null, Func<bool> game = null, Func<Point> mouse = null)
         {
-            this.apps = apps; this.where = where ?? Real; this.game = game ?? IslandForm.GameInFront; this.mouse = mouse ?? (() => Cursor.Position);
+            this.apps = apps; this.where = where ?? Real; this.game = game ?? Covered; this.mouse = mouse ?? (() => Cursor.Position);
             Text = "Better Notifications dock";
             place = this.where(Rectangle.Empty);
             inFront = true;       // nothing is shown before Use
@@ -306,6 +307,9 @@ namespace BetterNotifications
             watch.Fronted += OnFront;
             watch.Moved += OnMoved;
             apps.Changed += OnApps;
+            apps.Says += Say;
+            away.Tick += delegate { if (!StripAt().Contains(this.mouse())) Arm(); };
+            said.Tick += delegate { said.Stop(); label.Off(); };
             strip.Touched += delegate { restStart = Recent.Ticks(); rest.Start(); };
             menu.MouseHere += delegate { leave.Stop(); };
             menu.MouseGone += Leaving;
@@ -315,6 +319,9 @@ namespace BetterNotifications
             Microsoft.Win32.SystemEvents.DisplaySettingsChanged += OnScreen;
             Microsoft.Win32.SystemEvents.UserPreferenceChanged += OnPreference;       // the taskbar moved, or hides itself
         }
+
+        /// <summary>Also a game on the main screen while the keyboard is on another one. The island asks only about the window in front.</summary>
+        static bool Covered() { return IslandForm.GameInFront() || WindowList.Covered(Screen.PrimaryScreen.Bounds); }
 
         public static DockPlace Real(Rectangle taskbar)
         {
@@ -330,7 +337,7 @@ namespace BetterNotifications
         internal DockStrip Strip { get { return strip; } }
         internal string Label_ { get { return label.Text_; } }
         internal float Out { get { return Up ? now : 0; } }
-        internal bool Ticking { get { return slide.Enabled || leave.Enabled || rest.Enabled; } }
+        internal bool Ticking { get { return slide.Enabled || leave.Enabled || rest.Enabled || away.Enabled; } }
         internal Rectangle Area { get { int h = Seen; return new Rectangle(place.Left + (place.Right - place.Left - layout.Size.Width) / 2, place.Floor - h, layout.Size.Width, h); } }
         int Seen { get { return (int)Math.Round(layout.Size.Height * now); } }
 
@@ -366,8 +373,10 @@ namespace BetterNotifications
         [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int RegisterWindowMessage(string name);
         internal static readonly int TaskbarCreated = RegisterWindowMessage("TaskbarCreated");
 
+        int keys;       // the buttons that are down, as the message about the mouse has them
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == 0x200) keys = (int)(long)m.WParam;
             if (m.Msg == TaskbarCreated || m.Msg == 0x2E0 /* WM_DPICHANGED */) OnScreen(this, EventArgs.Empty);      // Explorer started again, and its taskbar is another window
             base.WndProc(ref m);
         }
@@ -405,7 +414,7 @@ namespace BetterNotifications
             if (inFront)
             {
                 // At once, nothing slides over a game
-                slide.Stop(); leave.Stop(); rest.Stop();
+                slide.Stop(); leave.Stop(); rest.Stop(); away.Stop(); said.Stop();
                 now = 0; wanted = false;
                 Hide_(); strip.Off();
                 return;
@@ -413,7 +422,17 @@ namespace BetterNotifications
             if (mode == DockMode.Always) Come(); else if (!wanted) { if (Up) Go(); else Arm(); }
         }
 
-        void Arm() { if (inFront || mode == DockMode.Always || wanted || rest.Enabled) return; strip.Dragged = false; strip.Arm(StripAt()); }
+        void Arm()
+        {
+            away.Stop();
+            if (inFront || mode == DockMode.Always || wanted || rest.Enabled) return;
+            // A mouse left at the edge, beside the dock, would call it back at once and for ever. Looked at now and then instead of
+            // with the strip, which would take the clicks there.
+            if (left && StripAt().Contains(mouse())) { strip.Off(); away.Start(); return; }
+            left = false;
+            strip.Dragged = false;
+            strip.Arm(StripAt());
+        }
 
         /// <summary>At the end of the screen the mouse stops by itself; above a taskbar it needs a little height.</summary>
         Rectangle StripAt()
@@ -435,7 +454,7 @@ namespace BetterNotifications
 
         void Come()
         {
-            strip.Off();
+            strip.Off(); away.Stop();
             if (wanted && Up) return;
             wanted = true;
             apps.LookAgain();
@@ -444,7 +463,7 @@ namespace BetterNotifications
             if (mode == DockMode.Auto) { leave.Stop(); leave.Start(); }       // in case the mouse never gets onto it
         }
 
-        void Go() { wanted = false; menu.Off(); label.Off(); SetHot(-1); Slide(); }
+        void Go() { wanted = false; left = true; menu.Off(); label.Off(); SetHot(-1); Slide(); }
 
         void Slide()
         {
@@ -477,6 +496,7 @@ namespace BetterNotifications
         void Left_()
         {
             leave.Stop();
+            if (said.Enabled) { leave.Start(); return; }       // there is something to read
             var p = mouse();
             var bar = Area;
             bool under = place.Floor < place.Screen.Bottom && watch.Taskbar.Contains(p) && p.X >= bar.Left && p.X < bar.Right;       // on a taskbar that came along with it
@@ -547,7 +567,8 @@ namespace BetterNotifications
         {
             if (n == hot) return;
             hot = n;
-            if (n < 0 || menu.Up || dragging) label.Off();
+            if (n >= 0) said.Stop();
+            if (n < 0 || menu.Up || dragging) { if (!said.Enabled) label.Off(); }
             else if (!slide.Enabled) Name_();
             Again();
         }
@@ -560,6 +581,17 @@ namespace BetterNotifications
             label.Say(apps.NameOf(a) + (apps.Gone(a) ? " \u00B7 " + Lang.T("dock.gone") : ""), bar.X + c.X + c.Width / 2, bar.Y - IslandLayout.S(6, place.K), place);
         }
 
+        /// <summary>A line above the dock, for a few seconds or until the mouse is on an icon.</summary>
+        void Say(string key)
+        {
+            if (inFront) return;
+            menu.Off();
+            hot = -1;
+            label.Say(Lang.T(key), (place.Left + place.Right) / 2, place.Floor - layout.Size.Height - IslandLayout.S(6, place.K), place);
+            said.Stop(); said.Start();
+            Again();
+        }
+
         // ------------------------------------------------------------------ mouse
 
         protected override void OnMouseMove(MouseEventArgs e)
@@ -567,6 +599,8 @@ namespace BetterNotifications
             if (!Up) return;
             inside = true;
             leave.Stop();
+            if (!wanted && !inFront) { wanted = true; Slide(); }       // back on it while it slides away
+            if (down != null && downWith == MouseButtons.Left && (keys & 1) == 0) { if (dragging) EndDrag(false); down = null; }       // let go where we did not hear of it
             if (down != null && downWith == MouseButtons.Left && down.Pin != null && !dragging && Math.Abs(e.X - downAt.X) > IslandLayout.S(6, place.K)) { dragging = true; menu.Off(); label.Off(); }
             if (dragging) { dragX = e.X; Order(); Again(); return; }
             SetHot(layout.At(e.Location));
@@ -584,7 +618,7 @@ namespace BetterNotifications
         {
             int n = layout.At(e.Location);
             down = !Up || n < 0 || Recent.Ticks() < quiet ? null : shown[n];
-            downAt = e.Location; downWith = e.Button;
+            downAt = e.Location; downWith = e.Button; press++;
         }
 
         protected override void OnMouseUp(MouseEventArgs e)
@@ -593,9 +627,12 @@ namespace BetterNotifications
             if (dragging) { EndDrag(true); return; }
             down = null;
             if (!Up || a == null || e.Button != downWith) return;
+            string id = a.Id;
+            apps.Refresh();       // titles change without a word to us, and the menu shows them
             int n = layout.At(e.Location);
-            if (n < 0 || shown[n].Id != a.Id) return;
-            a = shown[n];
+            if (n < 0 || shown[n].Id != id) return;
+            a = apps.Apps.Find(x => x.Id == id);
+            if (a == null) return;
             if (e.Button == MouseButtons.Left)
             {
                 bool open = menu.Up && menu.Id == a.Id;
@@ -608,7 +645,13 @@ namespace BetterNotifications
             else if (e.Button == MouseButtons.Right) Open(n, MenuRows(a));
         }
 
-        protected override void OnMouseCaptureChanged(EventArgs e) { base.OnMouseCaptureChanged(e); if (dragging) BeginInvoke(new Action(() => { if (dragging) EndDrag(false); })); }       // letting go comes first, if that is what it was
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (down == null) return;
+            int which = press;
+            BeginInvoke(new Action(() => { if (which != press) return; if (dragging) EndDrag(false); down = null; }));       // letting go comes first, if that is what it was
+        }
 
         /// <summary>While a pin is dragged the others make room; only letting go changes the pins.</summary>
         void Order()
@@ -682,7 +725,7 @@ namespace BetterNotifications
             try
             {
                 var f = e.Data.GetDataPresent(DataFormats.FileDrop) ? e.Data.GetData(DataFormats.FileDrop) as string[] : null;
-                return f == null ? new string[0] : Array.FindAll(f, DockRules.CanPin);
+                return f ?? new string[0];
             }
             catch (Exception) { return new string[0]; }       // the data comes from another program
         }
@@ -690,7 +733,7 @@ namespace BetterNotifications
         bool takes;
         /// <summary>Never "move": that would delete the file where it was.</summary>
         DragDropEffects Effect(DragEventArgs e) { return !takes ? DragDropEffects.None : (e.AllowedEffect & DragDropEffects.Link) != 0 ? DragDropEffects.Link : e.AllowedEffect & DragDropEffects.Copy; }
-        protected override void OnDragEnter(DragEventArgs e) { takes = Files(e).Length > 0; dropping = true; leave.Stop(); e.Effect = Effect(e); }
+        protected override void OnDragEnter(DragEventArgs e) { takes = Array.Exists(Files(e), DockRules.CanPin); dropping = true; leave.Stop(); e.Effect = Effect(e); }
         protected override void OnDragOver(DragEventArgs e) { e.Effect = Effect(e); }
         protected override void OnDragLeave(EventArgs e) { dropping = false; Leaving(); }
         protected override void OnDragDrop(DragEventArgs e)
@@ -712,9 +755,9 @@ namespace BetterNotifications
             {
                 Microsoft.Win32.SystemEvents.DisplaySettingsChanged -= OnScreen;
                 Microsoft.Win32.SystemEvents.UserPreferenceChanged -= OnPreference;
-                apps.Changed -= OnApps;
+                apps.Changed -= OnApps; apps.Says -= Say;
                 watch.Dispose();
-                slide.Dispose(); leave.Dispose(); rest.Dispose();
+                slide.Dispose(); leave.Dispose(); rest.Dispose(); away.Dispose(); said.Dispose();
                 strip.Dispose(); label.Dispose(); menu.Dispose(); shadow.Dispose();
                 Surface.Drop(ref pic);
             }
@@ -781,7 +824,7 @@ namespace BetterNotifications
         public Func<DockPin, int, Bitmap> Icon = (p, px) => null;
         public Func<string[], List<DockPin>> Shortcuts = f => new List<DockPin>();
         public Action<Action> Post = a => a();
-        public bool Starts = true;
+        public bool Starts = true, Plain = false;
         public long Time = 100000;
         int next = 100;
 
@@ -791,7 +834,7 @@ namespace BetterNotifications
         public void Raise(IntPtr h) { Did.Add("raise " + h); Front = h; }
         public void Minimize(IntPtr h) { Did.Add("minimize " + h); Front = IntPtr.Zero; }
         public void Close(TopWindow w) { Did.Add("close " + w.Handle); }
-        public void Start(DockPin what, Action<bool> done) { Did.Add("start " + (what.AppId.Length > 0 ? what.AppId : what.Path)); Post(() => done(Starts)); }
+        public void Start(DockPin what, Action<DockStart> done) { Did.Add("start " + (what.AppId.Length > 0 ? what.AppId : what.Path)); Post(() => done(!Starts ? DockStart.Failed : Plain ? DockStart.WithoutArgs : DockStart.Done)); }
         public void Look(DockPin what, int px, Action<DockInfo> done) { Post(() => done(new DockInfo { Gone = Missing.Contains(what.Path), Name = what.Name, Icon = px > 0 ? Icon(what, px) : null })); }
         public void Read(string[] files, Action<List<DockPin>> done) { Post(() => done(Shortcuts(files))); }
         public long Now { get { return Time; } }

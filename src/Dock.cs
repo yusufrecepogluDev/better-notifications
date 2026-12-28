@@ -13,12 +13,14 @@ namespace BetterNotifications
     sealed class DockPin
     {
         public string AppId = "", Path = "", Args = "", Name = "";
+        /// <summary>Where it is started, if that is not the program's own folder.</summary>
+        public string Dir = "";
 
         public string Key { get { return DockRules.Key(AppId, Path); } }
         public bool Same(DockPin o) { return o != null && Key == o.Key && Args == o.Args; }
 
         /// <summary>One line of the settings file. A path cannot hold a "|", the other parts are freed of it.</summary>
-        public string Line() { return Part(AppId) + "|" + Part(Path) + "|" + Part(Args) + "|" + Part(Name); }
+        public string Line() { return Part(AppId) + "|" + Part(Path) + "|" + Part(Args) + "|" + Part(Name) + (Dir.Length > 0 ? "|" + Part(Dir) : ""); }
 
         static string Part(string s) { return (s ?? "").Replace("%", "%25").Replace("|", "%7C").Replace("\r", " ").Replace("\n", " "); }
         static string Whole(string s) { return s.Replace("%7C", "|").Replace("%25", "%").Trim(); }
@@ -27,8 +29,8 @@ namespace BetterNotifications
         public static DockPin Parse(string line)
         {
             var p = (line ?? "").Split('|');
-            if (p.Length != 4) return null;
-            var pin = new DockPin { AppId = Whole(p[0]), Path = Whole(p[1]), Args = Whole(p[2]), Name = Whole(p[3]) };
+            if (p.Length != 4 && p.Length != 5) return null;
+            var pin = new DockPin { AppId = Whole(p[0]), Path = Whole(p[1]), Args = Whole(p[2]), Name = Whole(p[3]), Dir = p.Length > 4 ? Whole(p[4]) : "" };
             return pin.Key.Length == 0 ? null : pin;
         }
     }
@@ -98,11 +100,15 @@ namespace BetterNotifications
         {
             var list = new List<DockApp>();
             var by = new Dictionary<string, DockApp>(StringComparer.Ordinal);
+            var ids = new Dictionary<string, DockApp>(StringComparer.OrdinalIgnoreCase);
             foreach (var p in pins)
             {
                 var a = new DockApp { Pin = p, Key = p.Key, AppId = p.AppId, Path = p.Path };
                 list.Add(a);
-                if (!by.ContainsKey(a.Key)) by[a.Key] = a;       // of two, the first gets the windows
+                // With arguments it is one use of a program: only windows that carry its id are its own, the others may be anything
+                bool all = p.Args.Length == 0;
+                if (all && !by.ContainsKey(a.Key)) by[a.Key] = a;
+                if ((!all || p.Path.Length == 0) && p.AppId.Length > 0 && !ids.ContainsKey(p.AppId)) ids[p.AppId] = a;
             }
             var here = new HashSet<IntPtr>();
             foreach (var w in windows) here.Add(w.Handle);
@@ -117,7 +123,7 @@ namespace BetterNotifications
                 string key = Key(w.AppId, w.Path);
                 if (key.Length == 0) continue;
                 DockApp a;
-                if (!by.TryGetValue(key, out a))
+                if ((w.AppId.Length == 0 || !ids.TryGetValue(w.AppId, out a)) && !by.TryGetValue(key, out a))
                 {
                     by[key] = running[key] = a = new DockApp { Key = key, AppId = w.AppId, Path = w.Path };
                     if (!order.Contains(key)) order.Add(key);
@@ -144,7 +150,8 @@ namespace BetterNotifications
         }
 
         /// <summary>The pin for a shortcut's target, or null if it is not a program.</summary>
-        public static DockPin FromTarget(string path, string args, string appId, string name, Func<string, bool> exists)
+        /// <param name="dir">the folder to start it in</param>
+        public static DockPin FromTarget(string path, string args, string appId, string name, Func<string, bool> exists, string dir = "")
         {
             path = path ?? ""; args = (args ?? "").Trim(); appId = appId ?? "";
             var start = Regex.Match(args, "^--processStart[ =]+\"?([^\" \\\\/]+\\.exe)\"?", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -152,9 +159,36 @@ namespace BetterNotifications
                 return new DockPin { AppId = appId, Path = path.Substring(0, path.Length - 11) + AnyVersion + start.Groups[1].Value, Name = name };
             if (ById(appId, path)) return new DockPin { AppId = appId, Path = "", Name = name };
             if (!path.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) || !exists(path)) return null;
-            return new DockPin { AppId = appId, Path = Steady(path, exists), Args = args, Name = name };
+            string steady = Steady(path, exists);
+            dir = (dir ?? "").Trim().Trim('"').TrimEnd('\\');
+            if (dir.EndsWith(":", StringComparison.Ordinal)) dir += "\\";
+            bool own = steady != path || dir.Equals(path.Substring(0, path.LastIndexOf('\\') + 1).TrimEnd('\\'), StringComparison.OrdinalIgnoreCase);
+            return new DockPin { AppId = appId, Path = steady, Args = args, Name = name, Dir = own ? "" : dir };
+        }
+
+        /// <summary>
+        /// Whether something fills the main screen there, whatever has the keyboard: with two screens a game stays on this one while
+        /// the other is used. Front to back; what is small and always on top (a volume bar, a chat over the game) does not decide.
+        /// </summary>
+        public static bool Covered(IEnumerable<ScreenWindow> windows, Rectangle screen)
+        {
+            foreach (var w in windows)
+            {
+                if (!w.Area.IntersectsWith(screen)) continue;
+                bool fills = w.Area.Contains(screen);
+                if (w.Desktop) { if (fills) return false; continue; }      // "Show desktop": what is behind it is not seen
+                if (!w.Counts) continue;
+                if (fills) return !w.Plain;
+                if (!w.OnTop && Rectangle.Intersect(w.Area, screen).Width * 2 > w.Area.Width) return false;      // more than an edge of a window on the other screen
+            }
+            return false;
         }
     }
+
+    /// <summary>A visible window, for DockRules.Covered. Plain: maximised with a title bar.</summary>
+    struct ScreenWindow { public Rectangle Area; public bool Counts, OnTop, Plain, Desktop; }
+
+    enum DockStart { Failed, Done, WithoutArgs }
 
     /// <summary>What the dock needs of Windows. The tests have one of their own.</summary>
     interface IDockWorld
@@ -165,9 +199,10 @@ namespace BetterNotifications
         void Minimize(IntPtr h);
         void Close(TopWindow w);
         /// <summary>Not on this thread; the answers come back on it.</summary>
-        void Start(DockPin what, Action<bool> done);
+        void Start(DockPin what, Action<DockStart> done);
         /// <param name="px">size of the icon, 0: only whether the app is still there</param>
         void Look(DockPin what, int px, Action<DockInfo> done);
+        /// <summary>One answer for each file, null for what cannot be pinned.</summary>
         void Read(string[] files, Action<List<DockPin>> done);
         long Now { get; }
     }
@@ -188,6 +223,7 @@ namespace BetterNotifications
         readonly Dictionary<string, DockInfo> infos = new Dictionary<string, DockInfo>(StringComparer.Ordinal);
         readonly HashSet<string> asked = new HashSet<string>(StringComparer.Ordinal);
         readonly Dictionary<string, long> starting = new Dictionary<string, long>(StringComparer.Ordinal);
+        readonly HashSet<string> launching = new HashSet<string>(StringComparer.Ordinal);
         string lastClick = "", shape = "";
         long lastAt = long.MinValue / 2, looked;
         int px, round;
@@ -196,6 +232,8 @@ namespace BetterNotifications
         public List<DockApp> Apps { get; private set; }
         /// <summary>Icons, order or marks are others now.</summary>
         public event Action Changed;
+        /// <summary>Something the user has to know, the key of a text.</summary>
+        public event Action<string> Says;
 
         public DockService(IDockWorld world, Action<List<DockPin>> save) { this.world = world; this.save = save; Apps = new List<DockApp>(); looked = world.Now; }
 
@@ -328,7 +366,7 @@ namespace BetterNotifications
             return again;
         }
 
-        public bool Starting(DockApp a) { long until; return a.Windows.Count == 0 && starting.TryGetValue(a.Id, out until) && world.Now < until; }
+        public bool Starting(DockApp a) { long until; return launching.Contains(a.Id) || a.Windows.Count == 0 && starting.TryGetValue(a.Id, out until) && world.Now < until; }
 
         /// <returns>Choose: there are several windows, show them</returns>
         public DockAct Click(DockApp a)
@@ -349,9 +387,13 @@ namespace BetterNotifications
             if (Starting(a)) return DockAct.Nothing;
             string id = a.Id;
             starting[id] = world.Now + StartingMs;       // it may take a while until its window is there
-            world.Start(a.Target, ok =>
+            launching.Add(id);                           // and longer until Windows has started it, from a drive that does not answer
+            world.Start(a.Target, how =>
             {
-                if (over || ok) return;
+                if (over) return;
+                launching.Remove(id);
+                if (how == DockStart.WithoutArgs && Says != null) Says("dock.noargs");
+                if (how != DockStart.Failed) { if (starting.ContainsKey(id)) starting[id] = world.Now + StartingMs; return; }
                 starting.Remove(id);
                 foreach (var x in Apps) if (x.Id == id && x.Pin != null) LookAgain(x);
             });
@@ -391,19 +433,23 @@ namespace BetterNotifications
             Saved();
         }
 
-        public void Drop(string[] files, int at) { world.Read(files, found => { if (!over) Add(found, at); }); }
+        public void Drop(string[] files, int at) { world.Read(files, found => { if (!over && !Add(found, at) && Says != null) Says("dock.cannot"); }); }
 
-        void Add(List<DockPin> more, int at)
+        /// <returns>false if something could not be pinned</returns>
+        bool Add(List<DockPin> more, int at)
         {
-            bool any = false;
+            bool any = false, all = true;
             at = Math.Max(0, Math.Min(pins.Count, at));
             foreach (var p in more)
             {
-                if (pins.Count >= MostPins || p.Key.Length == 0 || pins.Exists(p.Same)) continue;
+                if (p == null || p.Key.Length == 0) { all = false; continue; }
+                if (pins.Exists(p.Same)) continue;
+                if (pins.Count >= MostPins) { all = false; continue; }
                 pins.Insert(at++, p);
                 any = true;
             }
             if (any) Saved();
+            return all;
         }
 
         void Saved()

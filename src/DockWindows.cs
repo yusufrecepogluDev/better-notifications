@@ -85,6 +85,18 @@ namespace BetterNotifications
             }
         }
 
+        /// <summary>On a thread of its own: what the user has just asked for does not wait for icons, or for a drive that does not answer.</summary>
+        static void Now_(Action job)
+        {
+            var t = new Thread(() => job()) { IsBackground = true, Name = "Dock start" };
+            t.SetApartmentState(ApartmentState.STA);
+            t.Start();
+        }
+
+        // For the tests, which start nothing
+        internal Func<DockPin, int, DockInfo> Finder = Find;
+        internal Func<DockPin, DockStart> Runner = Run;
+
         // ------------------------------------------------------------------ icon and name
 
         public void Look(DockPin what, int px, Action<DockInfo> done)
@@ -92,7 +104,7 @@ namespace BetterNotifications
             Later(() =>
             {
                 var info = new DockInfo();
-                try { info = Find(what, px); } catch (Exception ex) { Log.Write("Dock: an app could not be looked up: " + ex.GetType().Name); }
+                try { info = Finder(what, px); } catch (Exception ex) { Log.Write("Dock: an app could not be looked up: " + ex.GetType().Name); }
                 post(() => done(info));
             });
         }
@@ -114,9 +126,9 @@ namespace BetterNotifications
 
         /// <summary>
         /// The name of the installed app the id belongs to, else null. Preferred to the program of the window, which may be only a part
-        /// of the app (Steam's windows belong to a helper). A shortcut with arguments of its own is started as it is.
+        /// of the app (Steam's windows belong to a helper). A shortcut with arguments or a folder of its own is started as it is.
         /// </summary>
-        static string Installed(DockPin what) { return what.AppId.Length > 0 && what.Args.Length == 0 ? AppCatalog.NameOf(what.AppId) : null; }
+        static string Installed(DockPin what) { return what.AppId.Length > 0 && what.Args.Length == 0 && what.Dir.Length == 0 ? AppCatalog.NameOf(what.AppId) : null; }
 
         /// <summary>What the program calls itself, if that is a name and not a sentence.</summary>
         static string Title(string file)
@@ -151,14 +163,14 @@ namespace BetterNotifications
 
         // ------------------------------------------------------------------ start
 
-        public void Start(DockPin what, Action<bool> done)
+        public void Start(DockPin what, Action<DockStart> done)
         {
             Native.AllowSetForegroundWindow(-1);       // the click was ours, so we may pass the right on
-            Later(() =>
+            Now_(() =>
             {
-                bool ok = false;
-                try { ok = Run(what); } catch (Exception ex) { Log.Write("Dock: an app could not be started: " + ex.GetType().Name); }
-                post(() => done(ok));
+                var how = DockStart.Failed;
+                try { how = Runner(what); } catch (Exception ex) { Log.Write("Dock: an app could not be started: " + ex.GetType().Name); }
+                post(() => done(how));
             });
         }
 
@@ -175,29 +187,38 @@ namespace BetterNotifications
             get { using (var me = System.Security.Principal.WindowsIdentity.GetCurrent()) return new System.Security.Principal.WindowsPrincipal(me).IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator); }
         }
 
-        /// <summary>With the rights the user has: if we run as administrator, the desktop starts it, and then without arguments.</summary>
-        static bool Run(DockPin what)
+        /// <summary>With the rights the user has: if we run as administrator, the desktop starts it, and it takes no arguments from us.</summary>
+        static DockStart Run(DockPin what)
         {
             string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
             bool installed = Installed(what) != null;
             if (installed || DockRules.ById(what.AppId, what.Path))
             {
-                if (!installed) return false;       // asking for an app that Windows does not know would open a folder window instead
-                if (what.AppId.IndexOf('!') > 0) { Opener.StartApp(what.AppId, null); return true; }
-                return Launch(explorer, "\"shell:AppsFolder\\" + what.AppId + "\"");
+                if (!installed) return DockStart.Failed;       // asking for an app that Windows does not know would open a folder window instead
+                if (what.AppId.IndexOf('!') > 0) { Opener.StartApp(what.AppId, null); return DockStart.Done; }
+                return Did(Launch(explorer, "\"shell:AppsFolder\\" + what.AppId + "\"", ""));
             }
             string file = RealPath(what.Path), folder, program;
-            if (!File.Exists(file)) return false;
-            if (Elevated) return Launch(explorer, "\"" + file + "\"");
-            return DockRules.SplitSteady(what.Path, out folder, out program) ? Launch(folder + @"\Update.exe", "--processStart \"" + program + "\"") : Launch(file, what.Args);
+            if (!File.Exists(file)) return DockStart.Failed;
+            if (Elevated) return !Launch(explorer, "\"" + file + "\"", "") ? DockStart.Failed : what.Args.Length > 0 || what.Dir.Length > 0 ? DockStart.WithoutArgs : DockStart.Done;
+            return DockRules.SplitSteady(what.Path, out folder, out program) ? Did(Launch(folder + @"\Update.exe", "--processStart \"" + program + "\"", "")) : Did(Launch(file, what.Args, what.Dir));
         }
 
-        static bool Launch(string file, string args)
+        static DockStart Did(bool ok) { return ok ? DockStart.Done : DockStart.Failed; }
+
+        /// <summary>The folder to start a program in; its own if the one of the shortcut is not there any more.</summary>
+        internal static string Folder(string file, string dir)
+        {
+            dir = Environment.ExpandEnvironmentVariables(dir ?? "");
+            return dir.Length > 0 && Directory.Exists(dir) ? dir : Path.GetDirectoryName(file);
+        }
+
+        static bool Launch(string file, string args, string start)
         {
             // We run below normal, see Program.GameFirst. A program started the easy way would inherit that, a game too.
             const uint Normal = 0x20;
             const int NeedsElevation = 740;
-            string dir = Path.GetDirectoryName(file);
+            string dir = Folder(file, start);
             var si = new STARTUPINFO();
             si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
             PROCESS_INFORMATION pi;
@@ -218,18 +239,65 @@ namespace BetterNotifications
         interface IShellLink
         {
             [PreserveSig] int GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder file, int max, IntPtr find, int flags);
-            void GetIDList(); void SetIDList(); void GetDescription(); void SetDescription(); void GetWorkingDirectory(); void SetWorkingDirectory();
+            [PreserveSig] int GetIDList(out IntPtr list);
+            void SetIDList(); void GetDescription(); void SetDescription();
+            [PreserveSig] int GetWorkingDirectory([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder dir, int max);
+            void SetWorkingDirectory();
             [PreserveSig] int GetArguments([Out, MarshalAs(UnmanagedType.LPWStr)] StringBuilder args, int max);
+        }
+
+        /// <summary>What a shortcut leads to that has no file: the apps of the Start menu, from the Store or not.</summary>
+        [ComImport, Guid("7e9fb0d3-919f-4307-ab2e-9b1860310c93"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface IShellItem2
+        {
+            void BindToHandler(); void GetParent();
+            [PreserveSig] int GetDisplayName(uint how, out IntPtr name);
+            void GetAttributes(); void Compare();
+            void GetPropertyStore(); void GetPropertyStoreWithCreateObject(); void GetPropertyStoreForKeys(); void GetPropertyDescriptionList(); void Update(); void GetProperty(); void GetCLSID(); void GetFileTime(); void GetInt32();
+            [PreserveSig] int GetString([In] ref PropertyKey key, out IntPtr text);
+        }
+        [StructLayout(LayoutKind.Sequential, Pack = 4)] struct PropertyKey { public Guid Format; public int Id; }
+        [DllImport("shell32.dll")] static extern int SHCreateItemFromIDList(IntPtr list, [In] ref Guid iid, [MarshalAs(UnmanagedType.Interface)] out object item);
+
+        static string Taken(int result, IntPtr text)
+        {
+            if (result != 0 || text == IntPtr.Zero) return "";
+            string s = Marshal.PtrToStringUni(text);
+            Marshal.FreeCoTaskMem(text);
+            return s ?? "";
+        }
+
+        static DockPin FromApps(IShellLink link, string name)
+        {
+            IntPtr list;
+            if (link.GetIDList(out list) != 0 || list == IntPtr.Zero) return null;
+            object o = null;
+            try
+            {
+                var iid = typeof(IShellItem2).GUID;
+                if (SHCreateItemFromIDList(list, ref iid, out o) != 0) return null;
+                var item = (IShellItem2)o;
+                IntPtr text;
+                string id = Taken(item.GetDisplayName(0x80028000, out text), text);       // for these it is the app's id, for others a path or an address
+                if (id.Length == 0 || id.StartsWith("::", StringComparison.Ordinal) || AppCatalog.NameOf(id) == null) return null;
+                // An ordinary program behind it: its windows are told by its path
+                var key = new PropertyKey { Format = new Guid("B9B4B3FC-2B51-4A42-B5D8-324146AFCF25"), Id = 2 };
+                string target = Taken(item.GetString(ref key, out text), text);
+                key = new PropertyKey { Format = new Guid("436F2667-14E2-4FEB-B30A-146C53B5B674"), Id = 100 };
+                string args = Taken(item.GetString(ref key, out text), text);
+                return DockRules.FromTarget(target, args, id, name, File.Exists) ?? new DockPin { AppId = id, Name = name };
+            }
+            finally { if (o != null) Marshal.ReleaseComObject(o); Marshal.FreeCoTaskMem(list); }
         }
 
         public void Read(string[] files, Action<List<DockPin>> done)
         {
-            Later(() =>
+            Now_(() =>
             {
                 var found = new List<DockPin>();
                 foreach (var f in files)
-                    try { var p = ReadOne(f); if (p != null) found.Add(p); }
-                    catch (Exception ex) { Log.Write("Dock: a shortcut could not be read: " + ex.GetType().Name); }
+                    try { found.Add(ReadOne(f)); }
+                    catch (Exception ex) { found.Add(null); Log.Write("Dock: a shortcut could not be read: " + ex.GetType().Name); }
                 post(() => done(found));
             });
         }
@@ -244,10 +312,12 @@ namespace BetterNotifications
             {
                 ((System.Runtime.InteropServices.ComTypes.IPersistFile)o).Load(file, 0);
                 var link = (IShellLink)o;
-                StringBuilder path = new StringBuilder(1024), args = new StringBuilder(4096);
+                StringBuilder path = new StringBuilder(1024), args = new StringBuilder(4096), dir = new StringBuilder(1024);
                 link.GetPath(path, path.Capacity, IntPtr.Zero, 0);
                 link.GetArguments(args, args.Capacity);
-                return DockRules.FromTarget(path.ToString(), args.ToString(), WindowList.AppIdIn(o), Path.GetFileNameWithoutExtension(file), File.Exists);
+                link.GetWorkingDirectory(dir, dir.Capacity);
+                string name = Path.GetFileNameWithoutExtension(file);
+                return DockRules.FromTarget(path.ToString(), args.ToString(), WindowList.AppIdIn(o), name, File.Exists, dir.ToString()) ?? (path.Length == 0 ? FromApps(link, name) : null);
             }
             finally { Marshal.ReleaseComObject(o); }
         }

@@ -17,8 +17,9 @@ namespace BetterNotifications
             try
             {
                 Lang.Use("en");
-                DockKeys(); DockCounting(); DockOrder(); DockPlaces(); DockSettingsKept(); DockClicks(); DockPinning(); DockIcons(); DockEdges(); DockShortcuts(); DockTexts(); DockPage();
+                DockKeys(); DockCounting(); DockOrder(); DockPlaces(); DockCovered(); DockStartsAlone(); DockFolders(); DockSettingsKept(); DockClicks(); DockPinning(); DockIcons(); DockEdges(); DockShortcuts(); DockStoreShortcut(); DockTexts(); DockPage();
                 Unseen(DockWindowSteps);
+                Unseen(DockWindowMore);
                 Eq(0, DockWatch.Hooks, "no hook is left");
                 Eq(false, DockForms().Any(), "and no window");
             }
@@ -85,7 +86,15 @@ namespace BetterNotifications
             w.Open.Remove(a); w.Open.RemoveAll(x => x.Title == "b"); s.Refresh();
             Eq("*c1 *z0 a1", Ids(s), "closed ones go");
             s.Use(new[] { PinOf(@"C:\c.exe"), PinOf(@"C:\c.exe", "-x") });
-            Eq("*c1 *c0 a1", Ids(s), "two pins of a program: the first has the windows");
+            Eq("*c1 *c0 a1", Ids(s), "two pins of a program: the plain one has the windows");
+            s.Use(new[] { PinOf(@"C:\c.exe", "-x") });
+            Eq("*c0 a1 c1", string.Join(" ", Ids(s).Split(' ').OrderBy(x => x[0] == '*' ? "" : x)), "a pin with arguments: the program's other windows are not its own");
+            var mine = w.Add(@"C:\c.exe", "profile", "C.Two");
+            s.Use(new[] { new DockPin { Path = @"C:\c.exe", Args = "-x", AppId = "c.two" }, new DockPin { Path = @"C:\c.exe", Args = "-y", AppId = "C.Three" }, PinOf(@"C:\c.exe") });
+            Eq("*c1 *c0 *c1 a1", Ids(s), "unless the id says so");
+            Eq("profile", s.Apps[0].Windows[0].Title, "that one");
+            s.Use(new[] { new DockPin { AppId = "C.Two", Name = "from the app list" } });
+            Eq("profile", s.Apps[0].Windows.Count == 0 ? "" : s.Apps[0].Windows[0].Title, "a pin that is only an id has the windows with it");
             s.Dispose();
         }
 
@@ -115,6 +124,74 @@ namespace BetterNotifications
             Eq("0 1 3 3", d.Before(0, 3, false) + " " + d.Before(d.Cells[1].X, 3, false) + " " + d.Before(d.Cells[2].Right, 3, false) + " " + d.Before(900, 3, false), "where something is dropped");
             var r = DockLayout.Make(3, 2, 1, 1, 1000, true);
             Eq("3 0", r.Before(0, 3, true) + " " + r.Before(900, 3, true), "the same from the right");
+        }
+
+        static void DockCovered()
+        {
+            var main = new Rectangle(0, 0, 1920, 1080);
+            Func<Rectangle, bool, bool, ScreenWindow> win = (a, top, plain) => new ScreenWindow { Area = a, Counts = true, OnTop = top, Plain = plain };
+            var game = win(main, false, false);
+            var small = win(new Rectangle(100, 100, 600, 400), false, false);
+            var second = win(new Rectangle(1920, 0, 1920, 1080), false, true);
+            var desktop = new ScreenWindow { Area = new Rectangle(0, 0, 3840, 1080), Desktop = true };
+            Func<ScreenWindow[], bool> covered = w => DockRules.Covered(w, main);
+            Eq(true, covered(new[] { second, game, desktop }), "the other screen is used, the game is still there");
+            Eq(false, covered(new[] { second, small, game, desktop }), "a window lies over it");
+            Eq(true, covered(new[] { win(new Rectangle(1700, 20, 200, 90), true, false), game, desktop }), "a small one that is always on top does not count");
+            Eq(false, covered(new[] { second, desktop, game }), "the desktop is shown");
+            Eq(false, covered(new[] { second, desktop }), "nothing but the desktop");
+            Eq(false, covered(new[] { second, win(Rectangle.FromLTRB(-8, -8, 1928, 1088), false, true), game }), "an ordinary maximised window");
+            Eq(true, covered(new[] { win(new Rectangle(1900, 50, 800, 600), false, false), game }), "a window on the other screen that reaches over a little");
+            Eq(true, covered(new[] { new ScreenWindow { Area = new Rectangle(0, 1032, 1920, 48), OnTop = true }, game }), "nor the taskbar");
+            Eq(false, covered(new[] { new ScreenWindow { Area = main, OnTop = true }, small }), "an overlay that lets clicks pass is no game");
+        }
+
+        /// <summary>Icons are looked up on a drive that does not answer: starting does not wait for it, and happens once.</summary>
+        static void DockStartsAlone()
+        {
+            var posted = new System.Collections.Concurrent.BlockingCollection<Action>();
+            using (var stuck = new System.Threading.ManualResetEvent(false))
+            using (var slow = new System.Threading.ManualResetEvent(false))
+            {
+                int ran = 0;
+                var w = new DockWorld(posted.Add) { Finder = (p, px) => { stuck.WaitOne(8000); return new DockInfo(); }, Runner = p => { System.Threading.Interlocked.Increment(ref ran); return DockStart.Done; } };
+                w.Look(PinOf(@"C:\a.exe"), 32, i => { });
+                bool done = false;
+                w.Start(PinOf(@"C:\b.exe"), how => done = how == DockStart.Done);
+                Action a;
+                if (posted.TryTake(out a, 3000)) a();
+                Eq("True 1", done + " " + ran, "started while the lookup hangs");
+                stuck.Set();
+                posted.TryTake(out a, 3000);
+            }
+            var late = new List<Action>();
+            var f = new DockFake { Post = late.Add };
+            using (var s = new DockService(f, p => { }))
+            {
+                s.Use(new[] { PinOf(@"C:\a.exe") });
+                s.Click(s.Apps[0]); f.Time += 20000; s.Click(s.Apps[0]); f.Time += 1000; s.New(s.Apps[0]);
+                Eq(1, f.Did.Count, "Windows is still at it after 20 seconds: not once more");
+                foreach (var a in late.ToArray()) a();
+                f.Time += 1000; s.Click(s.Apps[0]);
+                Eq(1, f.Did.Count, "its window needs a moment too");
+                f.Time += 6000; s.Click(s.Apps[0]);
+                Eq(2, f.Did.Count, "then again");
+            }
+        }
+
+        static void DockFolders()
+        {
+            Func<string, bool> yes = p => true;
+            Eq(@"D:\work", DockRules.FromTarget(@"C:\B\b.exe", "", "", "B", yes, @"D:\work\").Dir, "the folder to start in is kept");
+            Eq("", DockRules.FromTarget(@"C:\B\b.exe", "", "", "B", yes, @"c:\b\").Dir, "not when it is the program's own");
+            Eq(@"D:\", DockRules.FromTarget(@"C:\B\b.exe", "", "", "B", yes, @"D:\").Dir, "a drive");
+            Eq("", DockRules.FromTarget(@"C:\D\app-1.2\b.exe", "", "", "B", yes, @"C:\D\app-1.2").Dir, "nor one with a version");
+            var p2 = new DockPin { Path = @"C:\B\b.exe", Args = "x", Name = "B", Dir = @"%TEMP%\a|b" };
+            Eq(p2.Dir + "|x|B", DockPin.Parse(p2.Line()).Dir + "|" + DockPin.Parse(p2.Line()).Args + "|" + DockPin.Parse(p2.Line()).Name, "through the settings");
+            Eq(@"C:\B\b.exe|x|", Show(DockPin.Parse(@"|C:\B\b.exe|x|B")), "lines from before still count");
+            string temp = Path.GetTempPath().TrimEnd('\\');
+            Eq(temp, DockWorld.Folder(@"C:\B\b.exe", "%TEMP%").TrimEnd('\\'), "with the names Windows has for folders");
+            Eq(@"C:\B", DockWorld.Folder(@"C:\B\b.exe", @"C:\none " + Guid.NewGuid()), "a folder that is gone: the program's own");
         }
 
         static void DockSettingsKept()
@@ -246,10 +323,11 @@ namespace BetterNotifications
                 object link = call(shell, "CreateShortcut", System.Reflection.BindingFlags.InvokeMethod, file);
                 call(link, "TargetPath", System.Reflection.BindingFlags.SetProperty, notepad);
                 call(link, "Arguments", System.Reflection.BindingFlags.SetProperty, "list.txt");
+                call(link, "WorkingDirectory", System.Reflection.BindingFlags.SetProperty, dir);
                 link.GetType().InvokeMember("Save", System.Reflection.BindingFlags.InvokeMethod, null, link, null);
                 Marshal.ReleaseComObject(link); Marshal.ReleaseComObject(shell);
                 var p = DockWorld.ReadOne(file);
-                Eq(notepad.ToLowerInvariant() + "|list.txt|My notes", p.Path.ToLowerInvariant() + "|" + p.Args + "|" + p.Name, "a shortcut is read");
+                Eq(notepad.ToLowerInvariant() + "|list.txt|My notes|" + dir, p.Path.ToLowerInvariant() + "|" + p.Args + "|" + p.Name + "|" + p.Dir, "a shortcut is read");
                 Eq(null, DockWorld.ReadOne(Path.Combine(dir, "none.lnk")), "none there");
                 var info = DockWorld.Find(p, 40);
                 Eq("False 40 True", info.Gone + " " + (info.Icon == null ? 0 : info.Icon.Width) + " " + (info.Name.Length > 0), "icon and name of a program");
@@ -309,6 +387,7 @@ namespace BetterNotifications
 
             public DockWindow(DockMode mode)
             {
+                Application.AddMessageFilter(quietMouse);      // this thread's only
                 World.Add(@"C:\a.exe", "a"); World.Add(@"C:\b.exe", "b1"); World.Add(@"C:\b.exe", "b2");
                 Apps = new DockService(World, p => Saved = string.Join(",", p.Select(x => x.Name)));
                 Form = new DockForm(Apps, r => Place, () => Game, () => Mouse) { Pressed = () => Pressed };
@@ -327,17 +406,106 @@ namespace BetterNotifications
             public void Edge() { var z = Form.Strip.Zone; Mouse = new Point(z.X + z.Width / 2, z.Bottom - 1); Post(Form.Strip, 0x200, 0, new Point(z.Width / 2, z.Height - 1)); }
             public bool Is(float to, int ms = 2000) { return WeatherWindow.WaitFor(() => Form.Out == to, ms); }
             public string Did() { string s = string.Join(",", World.Did); World.Did.Clear(); return s; }
-            public void Dispose() { Form.Dispose(); Apps.Dispose(); }
+            readonly NoRealMouse quietMouse = new NoRealMouse();
+            public void Dispose() { Form.Dispose(); Apps.Dispose(); Application.RemoveMessageFilter(quietMouse); }
         }
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] static extern int WindowLong(IntPtr h, int index);
+
+        /// <summary>Found by the critic.</summary>
+        static void DockWindowMore()
+        {
+            using (var d = new DockWindow(DockMode.Auto))
+            {
+                // Beside the dock but on the strip, and it stays there
+                var z = d.Form.Strip.Zone;
+                d.Mouse = new Point(z.X + 2, z.Bottom - 1);
+                Eq(false, d.Mouse.X >= d.Form.Area.X, "the strip is wider than the dock");
+                int came = 0; bool was = false;
+                var t = System.Diagnostics.Stopwatch.StartNew();
+                while (t.ElapsedMilliseconds < 3500)
+                {
+                    if (d.Form.Strip.Up) PostInput(d.Form.Strip.Handle, 0x200, IntPtr.Zero, (IntPtr)(1 << 16 | 2));      // Windows says so by itself when a window comes under the mouse
+                    WeatherWindow.Wait(20);
+                    bool now = d.Form.Out > 0;
+                    if (now && !was) came++;
+                    was = now;
+                }
+                Eq(1, came, "a mouse that is left at the edge calls the dock once");
+                d.Mouse = new Point(5, 5);
+                Eq(true, WeatherWindow.WaitFor(() => d.Form.Strip.Up && !d.Form.Ticking, 1500), "once it has been away the strip waits again");
+                d.Edge();
+                Eq(true, d.Is(1), "and works");
+                d.MoveTo(d.Icon(0)); WeatherWindow.Wait(300);
+                d.Leave();
+                WeatherWindow.WaitFor(() => d.Form.Out < .8f);
+                d.MoveTo(new Point(d.Icon(0).X, 2));
+                Eq(true, d.Is(1, 600), "back on it while it slides away: it stays");
+                WeatherWindow.Wait(300);
+                Eq(1f, d.Form.Out, "for good");
+            }
+            using (var d = new DockWindow(DockMode.Always))
+            {
+                d.Is(1); WeatherWindow.Wait(400);
+                foreach (var w in d.World.Open.Where(x => x.Title[0] == 'b').ToArray()) { d.World.Open[d.World.Open.IndexOf(w)] = new TopWindow { Handle = w.Handle, Pid = w.Pid, Path = w.Path, Title = "new " + w.Title }; }
+                d.Click(d.Icon(4));
+                Eq("new b1,new b2", d.Form.Menu_.Up ? string.Join(",", d.Form.Menu_.Rows.Select(r => r.Text)) : "", "the list has today's titles");
+                d.Leave(); WeatherWindow.Wait(700);
+
+                var p = d.Icon(0);
+                d.MoveTo(p); PostInput(d.Form.Handle, 0x201, (IntPtr)1, (IntPtr)((long)p.Y << 16 | (uint)p.X)); Application.DoEvents();
+                d.Form.Capture = false; WeatherWindow.Wait(50);
+                PostInput(d.Form.Handle, 0x202, IntPtr.Zero, (IntPtr)((long)p.Y << 16 | (uint)p.X)); Application.DoEvents();
+                Eq("", d.Did(), "a press that was taken away is no click");
+                d.MoveTo(p); PostInput(d.Form.Handle, 0x201, (IntPtr)1, (IntPtr)((long)p.Y << 16 | (uint)p.X)); Application.DoEvents();
+                d.MoveTo(new Point(d.Icon(2).X + 8, p.Y));       // the button is up, and nobody told us
+                PostInput(d.Form.Handle, 0x202, IntPtr.Zero, (IntPtr)((long)p.Y << 16 | (uint)(d.Icon(2).X + 8))); Application.DoEvents();
+                Eq("", d.Saved, "no drag without the button");
+
+                d.World.Shortcuts = f => new List<DockPin> { null };
+                d.Form.Take(new[] { @"C:\folder.lnk" }, new Point(d.Form.Area.X + 9, d.Form.Area.Y + 9));
+                Eq(Lang.T("dock.cannot"), d.Form.Label_, "what cannot be pinned is said");
+                d.World.Plain = true; WeatherWindow.Wait(400); d.Apps.New(d.Apps.Apps[0]);
+                Eq(Lang.T("dock.noargs"), d.Form.Label_, "arguments that were left out are said");
+            }
+        }
+
+        [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+        interface ILinkTo { void a(); void b(); void SetIDList(IntPtr list); }
+        [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHParseDisplayName(string name, IntPtr bind, out IntPtr list, uint a, out uint b);
+
+        /// <summary>A shortcut as Windows makes it for an app from the Store: no path in it.</summary>
+        static void DockStoreShortcut()
+        {
+            const string id = "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel";
+            OnSta(() => WithFolder(dir =>
+            {
+                IntPtr list; uint o;
+                if (AppCatalog.NameOf(id) == null || SHParseDisplayName("shell:AppsFolder\\" + id, IntPtr.Zero, out list, 0, out o) != 0) { Console.WriteLine("(no Settings app here)"); return; }
+                object link = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+                string file = Path.Combine(dir, "Store app.lnk");
+                ((ILinkTo)link).SetIDList(list); Marshal.FreeCoTaskMem(list);
+                ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(file, true);
+                Marshal.ReleaseComObject(link);
+                var p = DockWorld.ReadOne(file);
+                Eq(id, p == null ? "none" : p.AppId.ToLowerInvariant(), "a Store app's shortcut leads to its id");
+                foreach (var no in new[] { dir, "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}" })      // a folder; "This PC"
+                {
+                    if (SHParseDisplayName(no, IntPtr.Zero, out list, 0, out o) != 0) continue;
+                    link = Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("00021401-0000-0000-C000-000000000046")));
+                    ((ILinkTo)link).SetIDList(list); Marshal.FreeCoTaskMem(list);
+                    ((System.Runtime.InteropServices.ComTypes.IPersistFile)link).Save(file, true);
+                    Marshal.ReleaseComObject(link);
+                    Eq(null, DockWorld.ReadOne(file), "that is no app");
+                }
+            }));
+        }
 
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out Native.RECT r);
         static Rectangle RealArea(Form f) { Native.RECT r; GetWindowRect(f.Handle, out r); return Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom); }
 
         static void DockWindowSteps()
         {
-            Application.AddMessageFilter(new NoRealMouse());      // this thread's only
             using (var d = new DockWindow(DockMode.Auto))
             {
                 Eq("0 True", d.Form.Out + " " + d.Form.Strip.Up, "it hides by itself");
